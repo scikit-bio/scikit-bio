@@ -21,7 +21,7 @@ from ._base import (
     _build_results,
     DistanceMatrix,
 )
-from ._gpu import _mark_gpu_unavailable, _numba_gpu_module_for
+from ._gpu import _GpuAttemptSeed, _mark_gpu_unavailable, _numba_gpu_module_for
 from ._permdisp_gpu import (
     _kernel_supports_shape,
     _run_permdisp_centroid_gpu,
@@ -610,9 +610,18 @@ def permdisp(
     if engine == "numba":
         result = None
         if device_buf is not None:
+            attempt_seed = _GpuAttemptSeed(seed)
             result = _try_permdisp_gpu(
-                device_buf, sample_data, grouping, num_groups, permutations, seed, test
+                device_buf,
+                sample_data,
+                grouping,
+                num_groups,
+                permutations,
+                attempt_seed,
+                test,
             )
+            if result is None:
+                seed = attempt_seed.for_fallback()
         if result is None:
             result = _run_permdisp_numba(
                 sample_data, grouping, num_groups, permutations, seed, test
@@ -678,14 +687,15 @@ def _try_permdisp_gpu(buf, sample_data, codes, num_groups, permutations, seed, t
         _run_permdisp_centroid_gpu if test == "centroid" else _run_permdisp_median_gpu
     )
 
+    attempt_seed = seed if isinstance(seed, _GpuAttemptSeed) else _GpuAttemptSeed(seed)
     try:
-        return runner(gpu, sample_data, codes, num_groups, permutations, seed)
+        with attempt_seed.attempt():
+            return runner(
+                gpu, sample_data, codes, num_groups, permutations, attempt_seed
+            )
     except Exception:
         # The fused kernel could not be compiled or launched here. Flag the
         # backend so later calls go straight to the host, and take that now.
-        # Both branches get ``seed`` rather than a live generator, as in mantel
-        # and permanova, so with an integer seed the host path draws the same
-        # permutations the failed attempt did.
         _mark_gpu_unavailable(buf)
         return None
 

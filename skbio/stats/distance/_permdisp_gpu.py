@@ -32,8 +32,7 @@ import math
 
 import numpy as np
 
-from skbio.util import get_rng
-from ._gpu import _get_kernel
+from ._gpu import _get_gpu_rng, _get_kernel
 
 # The same guard as in _permdisp.py, which imports this module.
 try:
@@ -438,7 +437,7 @@ def _permutation_chunks(codes, permutations, seed, chunk):
     order as :func:`._permdisp._run_permdisp_numba` whatever ``chunk`` is, so
     the p-value does not depend on the chunk size.
     """
-    rng = get_rng(seed)
+    rng = _get_gpu_rng(seed)
     n_total = permutations + 1
     start = 0
     while start < n_total:

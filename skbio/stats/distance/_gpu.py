@@ -16,10 +16,13 @@ fallback whenever the fused kernel is unavailable or fails to build on the runni
 stack.
 """
 
+from contextlib import ExitStack, contextmanager
+from copy import deepcopy
 from warnings import warn
 
 import array_api_compat as _aac
 
+from skbio.util import get_rng
 from skbio.util._array import _get_backend_name
 
 # One thread block per permutation; _TPB threads walk the columns (the tile width
@@ -30,6 +33,42 @@ _TPB = 128
 # process. Populated by ``_mark_gpu_unavailable`` so that later calls skip the
 # kernel and take their fallback instead of retrying a failing compilation.
 _unavailable = set()
+
+
+class _GpuAttemptSeed:
+    """Advance the resolved RNG only when the GPU attempt succeeds."""
+
+    def __init__(self, seed):
+        self._seed = seed
+        self._rng = None
+        self._trial = None
+        self._locks = ExitStack()
+
+    @contextmanager
+    def attempt(self):
+        with self._locks:
+            yield
+            if self._trial is not None:
+                self._rng.bit_generator.state = self._trial.bit_generator.state
+
+    def get_rng(self):
+        if self._trial is None:
+            self._rng = get_rng(self._seed)
+            # Serialize snapshot and commit with other consumers. The trial has
+            # its own lock, so its permutation draws can run while this is held.
+            self._locks.enter_context(self._rng.bit_generator.lock)
+            self._trial = deepcopy(self._rng)
+        return self._trial
+
+    def for_fallback(self):
+        # Reuse the resolved RNG to avoid a second draw from legacy state.
+        return self._seed if self._rng is None else self._rng
+
+
+def _get_gpu_rng(seed):
+    if isinstance(seed, _GpuAttemptSeed):
+        return seed.get_rng()
+    return get_rng(seed)
 
 
 def _numba_gpu_module_for(arr):

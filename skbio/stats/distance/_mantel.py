@@ -18,7 +18,7 @@ import scipy.special
 from scipy.stats import kendalltau, ConstantInputWarning, NearConstantInputWarning
 
 from ._cutils import mantel_perm_pearsonr_cy, mantel_perm_pearsonr_condensed_cy
-from ._gpu import _numba_gpu_module_for, _mark_gpu_unavailable
+from ._gpu import _GpuAttemptSeed, _numba_gpu_module_for, _mark_gpu_unavailable
 from ._mantel_gpu import _run_mantel_gpu
 from skbio.stats.distance import DistanceMatrix
 from skbio.util import get_rng
@@ -490,19 +490,22 @@ def mantel(
             # backend-agnostic array-API path.
             gpu = _numba_gpu_module_for(x_data) if engine == "numba" else None
             if gpu is not None:
+                attempt_seed = _GpuAttemptSeed(seed)
                 try:
-                    return _run_mantel_gpu(
-                        gpu,
-                        x_data,
-                        y_data,
-                        permutations,
-                        seed,
-                        alternative,
-                        spearman=(method == "spearman"),
-                    )
+                    with attempt_seed.attempt():
+                        return _run_mantel_gpu(
+                            gpu,
+                            x_data,
+                            y_data,
+                            permutations,
+                            attempt_seed,
+                            alternative,
+                            spearman=(method == "spearman"),
+                        )
                 except Exception:
                     # The fused kernel could not build/run on this stack; record
                     # it and fall back to the array-API path (correct anywhere).
+                    seed = attempt_seed.for_fallback()
                     _mark_gpu_unavailable(x.data)
             return _mantel_stats_pearson_xp(
                 x_data,
