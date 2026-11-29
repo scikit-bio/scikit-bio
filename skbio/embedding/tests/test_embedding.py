@@ -262,6 +262,18 @@ class EmbedVecUtilityTests(TestCase):
         obs = embed_vec_to_ordination(self.seq_vectors, validate=False)
         self.assertIsInstance(obs, OrdinationResults)
 
+    def test_embed_vec_to_ordination_zero_variance(self):
+        # Centering leaves no variance in identical vectors or a single vector.
+        same = [SequenceVector(np.array([1., 2.]), s) for s in ("A", "C")]
+        for vecs in (same, same[:1]):
+            with self.assertRaisesRegex(ValueError, "zero total variance"):
+                embed_vec_to_ordination(vecs)
+            obs = embed_vec_to_ordination(vecs, center=False)
+            self.assertTrue(np.isfinite(obs.proportion_explained).all())
+        zero = [SequenceVector(np.zeros(2), "A")]
+        with self.assertRaisesRegex(ValueError, "zero total variance"):
+            embed_vec_to_ordination(zero, center=False)
+
     def test_iterator_input(self):
         # Each function must consume a one-shot iterator only once.
         vecs = self.seq_vectors

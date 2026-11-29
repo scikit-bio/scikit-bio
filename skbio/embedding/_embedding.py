@@ -336,6 +336,12 @@ def embed_vec_to_ordination(vectors, validate=True, center=True):
     OrdinationResults
         Ordination results with objects as samples and latent variables as features.
 
+    Raises
+    ------
+    ValueError
+        If the (centered) vectors are all zero, e.g., a single vector or identical
+        vectors with ``center=True``.
+
     See Also
     --------
     skbio.stats.ordination.OrdinationResults
@@ -347,6 +353,11 @@ def embed_vec_to_ordination(vectors, validate=True, center=True):
         data = data - data.mean(axis=0)
     u, s, vh = svd(data, full_matrices=False)
     eigvals = s**2
+    if not eigvals.sum():
+        raise ValueError(
+            "Vectors have zero total variance (e.g., a single vector or identical "
+            "vectors), so proportions explained are undefined."
+        )
     short_name = "SVD"
     long_name = "Singular Value Decomposition"
     # note that we are moving half of the singular values
