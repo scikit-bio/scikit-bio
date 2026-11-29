@@ -248,6 +248,18 @@ class EmbedVecUtilityTests(TestCase):
         obs = embed_vec_to_ordination(self.seq_vectors, validate=False)
         self.assertIsInstance(obs, OrdinationResults)
 
+    def test_iterator_input(self):
+        # Each function must consume a one-shot iterator only once.
+        vecs = self.seq_vectors
+        npt.assert_array_equal(embed_vec_to_numpy(iter(vecs)),
+                               embed_vec_to_numpy(vecs))
+        pd.testing.assert_frame_equal(embed_vec_to_dataframe(iter(vecs)),
+                                      embed_vec_to_dataframe(vecs))
+        obs = embed_vec_to_distances(iter(vecs))
+        self.assertEqual(obs.ids, embed_vec_to_distances(vecs).ids)
+        obs = embed_vec_to_ordination(v for v in vecs)
+        self.assertListEqual(obs.samples.index.tolist(), ["ACGT", "GCTA", "TTAG"])
+
     def test_embed_vec_to_dataframe(self):
         # Test if to_dataframe returns a pandas DataFrame object
         obs = embed_vec_to_dataframe(self.seq_vectors)

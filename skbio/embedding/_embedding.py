@@ -254,6 +254,7 @@ def embed_vec_to_numpy(vectors, validate=True):
         If the vectors do not have the same length.
 
     """
+    vectors = list(vectors)
     if validate:
         subcls = [issubclass(type(ev), EmbeddingVector) for ev in vectors]
         if not all(subcls):
@@ -300,6 +301,7 @@ def embed_vec_to_distances(vectors, metric="euclidean", validate=True):
     skbio.stats.distance.DistanceMatrix
 
     """
+    vectors = list(vectors)
     data = embed_vec_to_numpy(vectors, validate=validate)
     ids = [str(ev) for ev in vectors]
     return beta_diversity(metric, data, ids)
@@ -329,6 +331,7 @@ def embed_vec_to_ordination(vectors, validate=True):
     skbio.stats.ordination.OrdinationResults
 
     """
+    vectors = list(vectors)
     data = embed_vec_to_numpy(vectors, validate=validate)
     u, s, vh = svd(data, full_matrices=False)
     eigvals = s**2
@@ -372,5 +375,6 @@ def embed_vec_to_dataframe(vectors, validate=True):
     pd.DataFrame
 
     """
+    vectors = list(vectors)
     data = embed_vec_to_numpy(vectors, validate=validate)
     return pd.DataFrame(data, index=[str(ev) for ev in vectors])
