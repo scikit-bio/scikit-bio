@@ -308,10 +308,12 @@ def embed_vec_to_distances(vectors, metric="euclidean", validate=True):
     return beta_diversity(metric, data, ids)
 
 
-def embed_vec_to_ordination(vectors, validate=True):
+def embed_vec_to_ordination(vectors, validate=True, center=True):
     r"""Convert EmbeddingVector objects to an Ordination object.
 
-    A singular value decomposition (SVD) is performed on the data.
+    A singular value decomposition (SVD) is performed on the data. By default the
+    data are column-centered first, which makes this a principal component analysis
+    (PCA).
 
     Parameters
     ----------
@@ -321,6 +323,13 @@ def embed_vec_to_ordination(vectors, validate=True):
     validate : bool, optional
         If ``True``, validate that all vectors have the same length and are valid
         types.
+    center : bool, optional
+        If ``True`` (default), subtract the mean vector before the decomposition, so
+        that eigenvalues and proportions explained describe variance among objects.
+        If ``False``, decompose the raw vectors; the first axis then mostly captures
+        the mean vector.
+
+        .. versionadded:: 0.7.5
 
     Returns
     -------
@@ -334,6 +343,8 @@ def embed_vec_to_ordination(vectors, validate=True):
     """
     vectors = list(vectors)
     data = embed_vec_to_numpy(vectors, validate=validate)
+    if center:
+        data = data - data.mean(axis=0)
     u, s, vh = svd(data, full_matrices=False)
     eigvals = s**2
     short_name = "SVD"

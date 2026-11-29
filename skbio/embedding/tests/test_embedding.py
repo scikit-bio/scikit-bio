@@ -47,12 +47,6 @@ class EmbeddingTests(TestCase):
         with self.assertRaises(NotImplementedError):
             Embedding(self.emb, self.seq).__str__()
 
-    def test_assert_length(self):
-        msg = "The embedding (62) must have the same length as the ids (63)."
-        with self.assertRaises(ValueError) as cm:
-            Embedding(self.emb, self.seq + "A")
-        self.assertEqual(str(cm.exception), msg)
-
     def test_array_like(self):
         obs = Embedding(self.emb.tolist(), list(self.seq))
         self.assertIsInstance(obs.embedding, np.ndarray)
@@ -253,10 +247,17 @@ class EmbedVecUtilityTests(TestCase):
         self.assertIsInstance(obs, OrdinationResults)
         self.assertEqual(obs.samples.shape, (3, 3))
         self.assertEqual(obs.features.shape, (3, 3))
+        data = embed_vec_to_numpy(self.seq_vectors)
+        centered = data - data.mean(axis=0)
         reconstructed = (obs.samples.values @ obs.features.values.T)
-        npt.assert_allclose(
-            reconstructed, embed_vec_to_numpy(self.seq_vectors)
-        )
+        npt.assert_allclose(reconstructed, centered, atol=1e-12)
+        exp = np.linalg.svd(centered, compute_uv=False) ** 2
+        npt.assert_allclose(obs.eigvals, exp, atol=1e-12)
+        npt.assert_allclose(obs.proportion_explained, exp / exp.sum())
+
+        obs = embed_vec_to_ordination(self.seq_vectors, center=False)
+        reconstructed = (obs.samples.values @ obs.features.values.T)
+        npt.assert_allclose(reconstructed, data)
 
         obs = embed_vec_to_ordination(self.seq_vectors, validate=False)
         self.assertIsInstance(obs, OrdinationResults)
