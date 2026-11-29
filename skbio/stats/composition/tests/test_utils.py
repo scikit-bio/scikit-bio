@@ -662,6 +662,21 @@ class AdjustPvaluesTests(TestCase):
                 npt.assert_array_equal(obs[:, 0], obs[:, 1])
                 self.assertTrue(np.isnan(obs[-1]).all())
 
+    def test_two_stage_rejection_at_threshold(self):
+        # A p-value exactly at the stage-one BH threshold, alpha / fact / total, is
+        # a rejection. Counting rejections from the adjusted p-values misses it,
+        # since p * total rounds to just above alpha / fact; the estimated null
+        # count would then be 11 instead of 10.
+        for method, fact in (("fdr_tsbh", 1.0), ("fdr_tsbky", 1.05)):
+            pval = np.array([0.05 / fact / 11] + [0.5] * 10)
+            obs = _adjust_pvalues(pval, method)
+            exp = np.r_[pval[0] * 11, [0.5] * 10] * (10 / 11) * fact
+            npt.assert_allclose(obs, exp)
+        # the reported case
+        obs = _adjust_pvalues([0.004545454545454546] + [0.5] * 10, "fdr_tsbh")
+        npt.assert_allclose(obs, [0.05 / 1.1] + [0.5 / 1.1] * 10)
+        self.assertLess(obs[0], 0.05)
+
     def test_unknown_method(self):
         msg = "'hello' is not an available multiple testing correction method."
         with self.assertRaisesRegex(ValueError, msg):

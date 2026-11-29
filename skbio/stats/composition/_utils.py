@@ -331,8 +331,13 @@ def _adjust_pvalues(pval, method="bh", *, axis=0, n_tests=None, out=None):
             adjusted = values[order] * (np.float64(total) / np.arange(1, n + 1))
             np.minimum.accumulate(adjusted[::-1], out=adjusted[::-1])
             np.minimum(adjusted, 1, out=adjusted)
-            # Stage 1: BH at alpha / fact estimates the number of true nulls.
-            r1 = np.count_nonzero(adjusted <= alpha / fact)
+            # Stage 1: BH at alpha / fact estimates the number of true nulls. Count
+            # rejections from the raw p-values against the BH thresholds, as
+            # statsmodels does: adjusted p-values are rounded (e.g., p * total can
+            # exceed alpha by one ulp when p = alpha / total), which would miss a
+            # rejection exactly at the threshold.
+            passed = values[order] <= np.arange(1, n + 1) / total * (alpha / fact)
+            r1 = passed.nonzero()[0][-1] + 1 if passed.any() else 0
             if r1 < total:
                 adjusted *= (total - r1) / total
             adjusted *= fact
