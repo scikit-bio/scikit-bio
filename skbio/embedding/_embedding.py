@@ -55,6 +55,7 @@ class Embedding(SkbioObject):
         return self._ids
 
     def __init__(self, embedding, ids, **kwargs):
+        embedding = np.asarray(embedding)
         # make sure that the embedding has the same length as the sequence
         ids_len = len(ids)
         if embedding.shape[0] != ids_len:
@@ -63,7 +64,7 @@ class Embedding(SkbioObject):
                 f"same length as the ids ({ids_len})."
             )
 
-        self._embedding = np.asarray(embedding)
+        self._embedding = embedding
         self._ids = np.asarray(ids)
 
     def __str__(self):
