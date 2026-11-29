@@ -146,7 +146,7 @@ def _chao1_var_uncorrected(singles, doubles):
 
     """
     r = singles / doubles
-    return doubles * (0.5 * r**2 + r**3 + 0.24 * r**4)
+    return doubles * (0.5 * r**2 + r**3 + 0.25 * r**4)
 
 
 def _chao1_var_bias_corrected(s, d):
