@@ -15,6 +15,7 @@
 * Added Numba GPU acceleration for `permdisp` on NVIDIA and AMD devices. With `engine="numba"` and a GPU-resident `DistanceMatrix`, a fused kernel evaluates the permutation loop on the device for both the centroid and median tests, falling back to the host Numba engine when the kernel is unavailable ([#2597](https://github.com/scikit-bio/scikit-bio/pull/2597)).
 * The `permdisp` GPU kernel now reads only each group's samples instead of scanning all of them, so its time grows far less with the number of groups. The 64-group limit is gone and the dimension limit is raised from 64 to 1024 ([#2649](https://github.com/scikit-bio/scikit-bio/pull/2649)).
 * `pcoa` now centers a condensed `DistanceMatrix` or condensed vector in place after expanding it, which saves one full-size copy of the matrix on NumPy ([#2671](https://github.com/scikit-bio/scikit-bio/pull/2671)).
+* Multiple testing correction (the `p_adjust` parameter of `ancom`, `ancombc`, `ancombc2`, `dirmult_ttest` and `dirmult_lme`) no longer relies on statsmodels. Sidak (`"sidak"`), Holm-Sidak (`"holm-sidak"`), Hochberg (`"simes-hochberg"` or `"hochberg"`), Hommel (`"hommel"`), two-stage Benjamini-Hochberg (`"fdr_tsbh"`), two-stage Benjamini-Krieger-Yekutieli (`"fdr_tsbky"`) and adaptive Gavrilov-Benjamini-Sarkar (`"fdr_gbs"`) are now implemented natively, with results matching statsmodels' `multipletests`. Like the existing methods, they omit NaN p-values from each family. The statsmodels method names and aliases (e.g., `"fdr_bh"`, `"hs"`, `"ho"`) remain accepted.
 
 ### Bug Fixes
 
@@ -35,6 +36,7 @@
 
 * Dropped support for Python 3.10 as it has reached end-of-life (EOL). scikit-bio now supports Python 3.11 through 3.14 ([#2601](https://github.com/scikit-bio/scikit-bio/pull/2601)).
 * `GrammaredSequence` subclasses may define only `definite_chars`, without defining gap or degenerate characters. When a subclass defines `gap_chars` but not `default_gap_char`, its first sorted gap character is used as the default.
+* The `p_adjust` parameter no longer accepts statsmodels' local FDR methods (`"lfdr"` and `"lfdr_sl"`). An unrecognized `p_adjust` method now raises `ValueError` before any computation is performed.
 * Clarified the notion of "internal node" in `TreeNode`, which are nodes with at least one child. The root of a tree is an internal node as long as it has any children. Fixed `TreeNode.__repr__` internal node count to match this definition.
 
 
