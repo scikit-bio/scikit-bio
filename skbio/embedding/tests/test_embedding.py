@@ -53,6 +53,19 @@ class EmbeddingTests(TestCase):
             Embedding(self.emb, self.seq + "A")
         self.assertEqual(str(cm.exception), msg)
 
+    def test_array_like(self):
+        obs = Embedding(self.emb.tolist(), list(self.seq))
+        self.assertIsInstance(obs.embedding, np.ndarray)
+        npt.assert_array_equal(obs.embedding, self.emb)
+        obs = SequenceEmbedding(self.emb.tolist(), self.seq)
+        npt.assert_array_equal(obs.embedding, self.emb)
+
+    def test_assert_length(self):
+        msg = "The embedding (62) must have the same length as the ids (63)."
+        with self.assertRaises(ValueError) as cm:
+            Embedding(self.emb, self.seq + "A")
+        self.assertEqual(str(cm.exception), msg)
+
 
 class SequenceEmbeddingTests(TestCase):
     def setUp(self):
