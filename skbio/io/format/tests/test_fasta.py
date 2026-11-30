@@ -486,10 +486,10 @@ class ReaderTests(TestCase):
         # Reference metadata standard). See issue #2644.
         fasta_fp = get_data_path('fasta_leading_comment_lines')
         obs = list(_fasta_to_generator(fasta_fp))
-        exp = [DNA('ACGTACGT', metadata={'id': 'seq1',
-                                         'description': 'first'}),
-               DNA('TTGGCCAA', metadata={'id': 'seq2',
-                                         'description': ''})]
+        exp = [Sequence('ACGTACGT', metadata={'id': 'seq1',
+                                              'description': 'first'}),
+               Sequence('TTGGCCAA', metadata={'id': 'seq2',
+                                              'description': ''})]
         self.assertEqual(obs, exp)
 
         # The sniffer should also positively identify such a file as FASTA.
