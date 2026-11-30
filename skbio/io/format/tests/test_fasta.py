@@ -480,6 +480,22 @@ class ReaderTests(TestCase):
                     for o, e in zip(obs, exp):
                         self.assertEqual(o, e)
 
+    def test_fasta_to_generator_leading_comment_lines(self):
+        # Leading ';' comment lines before the first record should be skipped
+        # (original Pearson FASTA comment form; used by the FAIR Header
+        # Reference metadata standard). See issue #2644.
+        fasta_fp = get_data_path('fasta_leading_comment_lines')
+        obs = list(_fasta_to_generator(fasta_fp))
+        exp = [DNA('ACGTACGT', metadata={'id': 'seq1',
+                                         'description': 'first'}),
+               DNA('TTGGCCAA', metadata={'id': 'seq2',
+                                         'description': ''})]
+        self.assertEqual(obs, exp)
+
+        # The sniffer should also positively identify such a file as FASTA.
+        with open(fasta_fp) as fh:
+            self.assertEqual(_fasta_sniffer(fh), (True, {}))
+
     def test_fasta_to_generator_invalid_files(self):
         for fp, kwargs, error_type, error_msg_regex in self.invalid_fps:
             with self.assertRaisesRegex(error_type, error_msg_regex):
