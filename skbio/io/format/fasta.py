@@ -1005,9 +1005,18 @@ def _parse_fasta_raw(fh, data_parser, error_type, keep_spaces=False):
     the caller to construct the correct in-memory object to hold the data.
 
     """
-    # Skip any blank or whitespace-only lines at beginning of file
+    # Skip any blank/whitespace-only lines at the beginning of the file, as
+    # well as leading comment lines (starting with ';') that appear before the
+    # first record. ';' introduces the original Pearson FASTA comment form and
+    # is used by some metadata standards (e.g. FAIR Header Reference) to store
+    # provenance in a block of ';~' lines at the top of the file. Such lines
+    # only carry meaning before the first record, so skipping them here cannot
+    # change how any file that reads today is parsed.
+    line_gen = _line_generator(fh, skip_blanks=True)
     try:
-        seq_header = next(_line_generator(fh, skip_blanks=True))
+        seq_header = next(line_gen)
+        while seq_header.startswith(";"):
+            seq_header = next(line_gen)
     except StopIteration:
         return
 

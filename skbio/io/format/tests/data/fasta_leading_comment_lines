@@ -1,0 +1,6 @@
+;~schema: https://w3id.org/fair-bioheaders/fhr/v0.4.0
+;~genome: example
+>seq1 first
+ACGTACGT
+>seq2
+TTGGCCAA
