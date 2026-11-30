@@ -64,6 +64,10 @@ def mean_and_std(a, axis=None, weights=None, with_mean=True, with_std=True, ddof
                 a_rolled = np.rollaxis(a, axis)
                 # Numpy doesn't have a weighted std implementation, but this is
                 # stable and fast
+                if weights.ndim > 1:
+                    # `weights` has the same shape as `a`, so it must be rolled
+                    # along with it
+                    weights = np.rollaxis(weights, axis)
                 variance = np.average((a_rolled - avg) ** 2, axis=0, weights=weights)
             if ddof != 0:  # Don't waste time if variance doesn't need scaling
                 if axis is None:
