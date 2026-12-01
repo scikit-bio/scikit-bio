@@ -3,6 +3,7 @@ name: Build Wheels
 on:
   pull_request:
     branches: [ main ]
+    paths-ignore: ["web/**", "**.md", "README.rst"]
   workflow_dispatch:
   workflow_call:
   schedule:
