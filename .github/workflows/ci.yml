@@ -154,7 +154,8 @@ jobs:
     needs: ["conf", "test-latest", "lint"]
     defaults:
       run:
-        shell: bash -l {0}
+        # Conda activates through a login shell. PyPI uses the PATH from setup-python.
+        shell: ${{ matrix.use_conda && 'bash -l {0}' || 'bash' }}
     strategy:
       fail-fast: false
       matrix:
