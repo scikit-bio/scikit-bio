@@ -36,9 +36,11 @@
 * `BPTree.cophenet` with `endpoints` checks the names for duplicates in linear rather than quadratic time ([#2629](https://github.com/scikit-bio/scikit-bio/pull/2629)).
 * `BPTree`'s batch operations and `cophenet` work out their compute engine once per call, and probe for the Numba GPU extension once per process, rather than on every call; for a small batch on a GPU tree, this was a large part of the call ([#2636](https://github.com/scikit-bio/scikit-bio/pull/2636)).
 * The `permdisp` GPU kernel now reads only each group's samples instead of scanning all of them, so its time grows far less with the number of groups. The 64-group limit is gone and the dimension limit is raised from 64 to 1024 ([#2649](https://github.com/scikit-bio/scikit-bio/pull/2649)).
+* `pcoa` now centers a condensed `DistanceMatrix` or condensed vector in place after expanding it, which saves one full-size copy of the matrix on NumPy ([#2671](https://github.com/scikit-bio/scikit-bio/pull/2671)).
 
 ### Bug Fixes
 
+* The Clustal writer now rejects index labels that become duplicates after conversion to strings and removal of trailing whitespace ([#2665](https://github.com/scikit-bio/scikit-bio/pull/2665)).
 * Fixed `checklist.py` raising `UnicodeDecodeError` on platforms whose preferred encoding is not UTF-8, by explicitly reading source files as UTF-8 as declared in `.editorconfig` ([#2607](https://github.com/scikit-bio/scikit-bio/issues/2607)).
 * Fixed `ancombc2` producing NaN results when Gaussian mixture densities underflow to zero during bias estimation ([#2631](https://github.com/scikit-bio/scikit-bio/issues/2631)).
 * Fixed `GrammaredSequence` subclasses with extended alphabets incorrectly inheriting cached character masks from their parent class ([#2620](https://github.com/scikit-bio/scikit-bio/pull/2620)).
@@ -71,9 +73,12 @@
 * Fixed `BPTree`'s Newick reader taking `''` as an apostrophe only inside a fully quoted label: it now reads labels as the `TreeNode` reader does, e.g. `O''Brien` as `O'Brien` ([#2634](https://github.com/scikit-bio/scikit-bio/pull/2634)).
 * Fixed pickling and copying a `BPTree` losing its edge numbers ([#2634](https://github.com/scikit-bio/scikit-bio/pull/2634)).
 * Fixed `BPTree.mincount` and `BPTree.minselect` raising `ValueError`, or counting a negative position from the end, for a position outside the tree, and raising `ValueError` for an empty range (`i > j`). They now return -1 for a position outside the tree, as the other navigation methods and their Numba functions do, and 0 (`mincount`) or -1 (`minselect`) for an empty range ([#2638](https://github.com/scikit-bio/scikit-bio/pull/2638)).
+* Fixed `permanova`, and `mantel` with the pearson or spearman method, raising on a condensed `DistanceMatrix` backed by a non-NumPy array, such as a GPU-resident one. The matrix is now expanded to full form on its own device ([#2664](https://github.com/scikit-bio/scikit-bio/pull/2664)).
+* Fixed `TreeNode.root_at_midpoint` raising `TypeError` when the path from the farther tip to the midpoint passes a branch without a length. Missing lengths are now treated as 0, as elsewhere in the method ([#2680](https://github.com/scikit-bio/scikit-bio/pull/2680)).
 
 ### Miscellaneous
 
+* Dropped support for Python 3.10 as it has reached end-of-life (EOL). scikit-bio now supports Python 3.11 through 3.14 ([#2601](https://github.com/scikit-bio/scikit-bio/pull/2601)).
 * `GrammaredSequence` subclasses may define only `definite_chars`, without defining gap or degenerate characters. When a subclass defines `gap_chars` but not `default_gap_char`, its first sorted gap character is used as the default.
 * Clarified the notion of "internal node" in `TreeNode`, which are nodes with at least one child. The root of a tree is an internal node as long as it has any children. Fixed `TreeNode.__repr__` internal node count to match this definition.
 

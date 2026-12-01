@@ -1210,6 +1210,10 @@ class BPTree(SkbioObject):
             Position of the possible descendant. Either parenthesis of a node
             names it.
 
+        Notes
+        -----
+        False is returned if i == j. A node cannot be an ancestor of itself.
+
         Returns
         -------
         bool
