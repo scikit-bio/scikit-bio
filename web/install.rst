@@ -78,6 +78,8 @@ However, be cautious that the new functionality may not be stable and could be c
 Verifying the installation
 --------------------------
 
+If you installed scikit-bio from a source checkout, change to a directory outside that checkout before verifying the installation. From the checkout root, Python can load the local ``skbio`` source tree first and fail to find compiled extensions such as ``skbio.metadata._intersection``.
+
 After installing scikit-bio, verify the installation by running the following in a Python shell or script::
 
     import skbio
