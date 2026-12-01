@@ -4,7 +4,7 @@
 
 ### Performance enhancements
 
-* Faster FASTA writing for sequences without positional metadata, such as `skbio.io.write(seqs, format="fasta", into=fp)`. The writer no longer creates an empty `pandas.DataFrame` for each sequence when checking for quality scores. Writing sequences is about 21x faster. ([#2690](https://github.com/scikit-bio/scikit-bio/issues/2690)).
+* Improved FASTA writing for sequences without positional metadata, such as `skbio.io.write(seqs, format="fasta", into=fp)` ([#2690](https://github.com/scikit-bio/scikit-bio/issues/2690)).
 
 ### Features
 
