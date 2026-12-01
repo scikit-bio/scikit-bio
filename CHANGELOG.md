@@ -14,9 +14,11 @@
 * Numba GPU kernels now run through numba-cuda-mlir on NVIDIA GPUs when it is installed, and through numba-cuda otherwise. numba-cuda is deprecated and does not support NumPy 2.5 or later ([#2622](https://github.com/scikit-bio/scikit-bio/pull/2622)).
 * Added Numba GPU acceleration for `permdisp` on NVIDIA and AMD devices. With `engine="numba"` and a GPU-resident `DistanceMatrix`, a fused kernel evaluates the permutation loop on the device for both the centroid and median tests, falling back to the host Numba engine when the kernel is unavailable ([#2597](https://github.com/scikit-bio/scikit-bio/pull/2597)).
 * The `permdisp` GPU kernel now reads only each group's samples instead of scanning all of them, so its time grows far less with the number of groups. The 64-group limit is gone and the dimension limit is raised from 64 to 1024 ([#2649](https://github.com/scikit-bio/scikit-bio/pull/2649)).
+* `pcoa` now centers a condensed `DistanceMatrix` or condensed vector in place after expanding it, which saves one full-size copy of the matrix on NumPy ([#2671](https://github.com/scikit-bio/scikit-bio/pull/2671)).
 
 ### Bug Fixes
 
+* The Clustal writer now rejects index labels that become duplicates after conversion to strings and removal of trailing whitespace ([#2665](https://github.com/scikit-bio/scikit-bio/pull/2665)).
 * Fixed `checklist.py` raising `UnicodeDecodeError` on platforms whose preferred encoding is not UTF-8, by explicitly reading source files as UTF-8 as declared in `.editorconfig` ([#2607](https://github.com/scikit-bio/scikit-bio/issues/2607)).
 * Fixed `ancombc2` producing NaN results when Gaussian mixture densities underflow to zero during bias estimation ([#2631](https://github.com/scikit-bio/scikit-bio/issues/2631)).
 * Fixed `GrammaredSequence` subclasses with extended alphabets incorrectly inheriting cached character masks from their parent class ([#2620](https://github.com/scikit-bio/scikit-bio/pull/2620)).
@@ -30,6 +32,7 @@
 * Fixed `Sequence` case conversion altering characters that are not letters. `Sequence.lowercase` (used by the `lowercase` option of the FASTA and FASTQ writers) flipped the case bit of every selected character. When a lowercase mask covered non-letter positions, gaps (`-`), dots (`.`) and stop codons (`*`) were turned into control characters (e.g., `\r` and `\n`), and lowercase letters were converted to uppercase. The `lowercase` parameter of `Sequence` treated every character after `Z` as lowercase, rewriting `[`, `\`, `]`, `^`, `_`, `` ` ``, `{`, `|`, `}` and `~`. Case conversion is now restricted to the letters A-Z and a-z.
 * Fixed `permanova`, and `mantel` with the pearson or spearman method, raising on a condensed `DistanceMatrix` backed by a non-NumPy array, such as a GPU-resident one. The matrix is now expanded to full form on its own device ([#2664](https://github.com/scikit-bio/scikit-bio/pull/2664)).
 * Fixed `ilr` and `ilr_inv` raising on a sparse basis, such as the basis returned by `tree_basis`. The basis is now converted to a dense array ([#2677](https://github.com/scikit-bio/scikit-bio/pull/2677)).
+* Fixed `TreeNode.root_at_midpoint` raising `TypeError` when the path from the farther tip to the midpoint passes a branch without a length. Missing lengths are now treated as 0, as elsewhere in the method ([#2680](https://github.com/scikit-bio/scikit-bio/pull/2680)).
 
 ### Miscellaneous
 
