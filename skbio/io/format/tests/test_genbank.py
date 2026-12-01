@@ -284,6 +284,21 @@ REFERENCE   1  (bases 1 to 154478)
 
         self.assertEqual(exp, obs)
 
+    def test_genbank_to_dna_missing_sequence(self):
+        record = (
+            'LOCUS       SYNTHETIC    4 bp    DNA     linear   SYN 01-JAN-2000\n'
+            'FEATURES             Location/Qualifiers\n'
+            '     source          1..4\n'
+        )
+        for section in ('', 'ORIGIN\n', 'CONTIG      join(TEST0001.1:1..4)\n'):
+            with self.subTest(section=section):
+                with self.assertRaisesRegex(GenBankFormatError, '4.*ORIGIN'):
+                    DNA.read(io.StringIO(record + section + '//\n'))
+
+        seq = DNA.read(io.StringIO(record + 'ORIGIN\n        1 acgt\n//\n'))
+        self.assertEqual(str(seq), 'ACGT')
+        self.assertEqual(seq.interval_metadata.upper_bound, 4)
+
     def test_genbank_to_protein(self):
         i = 0
         exp = self.multi[i]

@@ -145,6 +145,9 @@ The sequence in the ``ORIGIN`` section is always in lowercase for
 the GenBank files downloaded from NCBI. For the RNA molecules, ``t``
 (thymine), instead of ``u`` (uracil) is used in the sequence. All
 GenBank writers follow these conventions while writing GenBank files.
+The reader requires sequence data for a record with a nonzero ``LOCUS`` size.
+For a record with a ``CONTIG`` section and no sequence data, use an export
+that includes the sequence in the ``ORIGIN`` section.
 
 
 Format Parameters
@@ -489,6 +492,12 @@ def _parse_single_genbank(chunks):
             interval_metadata = parsed
         else:
             metadata[header] = parsed
+    locus = metadata.get("LOCUS")
+    if not sequence and locus and locus["size"]:
+        raise GenBankFormatError(
+            f"LOCUS declares {locus['size']} positions, but the ORIGIN section "
+            "contains no sequence data."
+        )
     return sequence, metadata, interval_metadata
 
 
