@@ -18,6 +18,7 @@
 
 ### Bug Fixes
 
+* The Clustal writer now rejects index labels that become duplicates after conversion to strings and removal of trailing whitespace ([#2665](https://github.com/scikit-bio/scikit-bio/pull/2665)).
 * Fixed `checklist.py` raising `UnicodeDecodeError` on platforms whose preferred encoding is not UTF-8, by explicitly reading source files as UTF-8 as declared in `.editorconfig` ([#2607](https://github.com/scikit-bio/scikit-bio/issues/2607)).
 * Fixed `ancombc2` producing NaN results when Gaussian mixture densities underflow to zero during bias estimation ([#2631](https://github.com/scikit-bio/scikit-bio/issues/2631)).
 * Fixed `GrammaredSequence` subclasses with extended alphabets incorrectly inheriting cached character masks from their parent class ([#2620](https://github.com/scikit-bio/scikit-bio/pull/2620)).
@@ -33,6 +34,7 @@
 * Fixed `Embedding` and `SequenceEmbedding` raising `AttributeError` when the embedding is given as a nested list or other non-NumPy array-like.
 * Fixed `embed_vec_to_ordination` decomposing uncentered vectors, so that the first axis mostly captured the mean vector and the proportions explained did not describe variance among objects. The vectors are now column-centered by default (i.e., PCA); pass `center=False` for the previous behavior. Inputs with zero total variance after centering, such as a single vector or identical vectors, now raise a `ValueError` instead of returning NaN proportions explained.
 * Fixed `permanova`, and `mantel` with the pearson or spearman method, raising on a condensed `DistanceMatrix` backed by a non-NumPy array, such as a GPU-resident one. The matrix is now expanded to full form on its own device ([#2664](https://github.com/scikit-bio/scikit-bio/pull/2664)).
+* Fixed `TreeNode.root_at_midpoint` raising `TypeError` when the path from the farther tip to the midpoint passes a branch without a length. Missing lengths are now treated as 0, as elsewhere in the method ([#2680](https://github.com/scikit-bio/scikit-bio/pull/2680)).
 
 ### Miscellaneous
 
