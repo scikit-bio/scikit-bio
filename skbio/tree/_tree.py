@@ -2879,9 +2879,6 @@ class TreeNode(SkbioObject):
         ------
         TreeError
             If a tip ends up being the mid point.
-        LengthError
-            Midpoint rooting requires `length` and will raise (indirectly) if
-            evaluated nodes don't have length.
 
         See Also
         --------
@@ -2891,6 +2888,8 @@ class TreeNode(SkbioObject):
         Notes
         -----
         The midpoint rooting (MPR) method was originally described in [1]_.
+
+        Branches without length are considered as zero-length in the calculation.
 
         Tree caches (see :meth:`details <has_caches>`) will not be retained in the
         returned tree. In in-place mode, they will be cleared prior to rerooting. In
