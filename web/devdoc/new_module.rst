@@ -22,9 +22,6 @@ like this::
     # The full license is in the file LICENSE.txt, distributed with this software.
     # ----------------------------------------------------------------------------
 
-    from skbio.util import TestRunner
-    test = TestRunner(__file__).test
-
 Usually, some functionality from the module will be made accessible by
 importing it in `__init__.py`. It's convenient to use explicit
 relative imports (`from .implementation import compute`), so that
@@ -42,5 +39,9 @@ necessary so that all tests can be run after installation)::
     #
     # The full license is in the file LICENSE.txt, distributed with this software.
     # ----------------------------------------------------------------------------
+
+For a module at ``skbio/module/``, run its tests from the repository root::
+
+    python -m pytest skbio/module/tests
 
 Finally, remember to also follow the :doc:`doc_guide`.
