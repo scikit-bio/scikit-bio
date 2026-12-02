@@ -8,6 +8,9 @@
 
 ### Features
 
+* `skbio.stats.composition.multi_replace` now preserves the input array backend and
+  accepts `axis` and `validate` parameters ([#2661](https://github.com/scikit-bio/scikit-bio/pull/2661)).
+* Added support to `TreeNode.from_taxonomy` for parsing taxonomic lineage strings into trees with an optional `extract_rank` parameter. ([#2406](https://github.com/scikit-bio/scikit-bio/pull/2406))
 * Documented "alignment-like", an abstract for inputs that represent two or more aligned sequences ([#2627](https://github.com/scikit-bio/scikit-bio/pull/2627)). 
 * Alignment encoding now supports arbitrary hashable symbols such as strings, tuples, `None`, and `frozenset` objects while retaining the optimized ASCII path. `bytes` and `bytearray` inputs are handled directly. Documented "sequence-like", an abstract for finite, ordered sequences of hashable symbols. ([#2626](https://github.com/scikit-bio/scikit-bio/pull/2626)).
 * `PairwiseMatrix.from_iterable`, `SymmetricMatrix.from_iterable`, and `DistanceMatrix.from_iterable` accept metric-specific keyword arguments, such as `k` for `kmer_distance` ([#1394](https://github.com/scikit-bio/scikit-bio/issues/1394)).
