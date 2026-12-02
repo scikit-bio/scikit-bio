@@ -2920,6 +2920,15 @@ class TreeTests(TestCase):
         self.assertEqual(t.find_all("y"), [internal])
         self.assertEqual(t.subtree_size, 7)
 
+    def test_subclass_can_set_name_before_initialization(self):
+        class NamedNode(TreeNode):
+            def __init__(self):
+                self.name = "first"
+                self.name = "second"
+                super().__init__(self.name)
+
+        self.assertEqual(NamedNode().name, "second")
+
     def test_find_all(self):
         t = TreeNode.read(["((a,b)c,((d,e)c)c,(f,(g,h)c)a)root;"])
 
