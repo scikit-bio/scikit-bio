@@ -611,8 +611,23 @@ def permanova(
 
     Examples
     --------
-    See :mod:`skbio.stats.distance.anosim` for usage examples (both functions
-    provide similar interfaces).
+    To compare groups of different sizes, build one distance matrix across all
+    samples. Use the same features for every sample, and provide one group
+    label in the same order as each matrix row. The matrix includes distances
+    both within and between groups.
+
+    >>> from scipy.spatial.distance import pdist, squareform
+    >>> from skbio.stats.distance import DistanceMatrix, permanova
+    >>> observations = [[1, 2], [2, 1], [5, 5], [6, 5], [5, 6]]
+    >>> ids = ["a1", "a2", "b1", "b2", "b3"]
+    >>> groups = ["a", "a", "b", "b", "b"]
+    >>> distances = DistanceMatrix(squareform(pdist(observations)), ids=ids)
+    >>> result = permanova(distances, groups, permutations=0)
+    >>> int(result["sample size"]), int(result["number of groups"])
+    (5, 2)
+
+    Use a positive number of permutations (the default is 999) to estimate
+    a p-value.
 
     """
     if not isinstance(distmat, DistanceMatrix):
