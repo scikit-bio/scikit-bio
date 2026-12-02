@@ -118,11 +118,13 @@ class TreeNode(SkbioObject):
         def __getattr__(self, name: str) -> Any:
             raise AttributeError(name)
 
-        def __setattr__(self, name: str, value: Any) -> None:
-            object.__setattr__(self, name, value)
-
         def __delattr__(self, name: str) -> None:
             object.__delattr__(self, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "name" and name in self.__dict__ and self.name != value:
+            self.clear_caches(attr=False)
+        super().__setattr__(name, value)
 
     def __init__(
         self,
@@ -5539,7 +5541,8 @@ class TreeNode(SkbioObject):
         -----
         This method is automatically called during the first search in a tree (methods
         :meth:`find` and :meth:`find_all`). After that, subsequent searches will
-        utilize the constructed lookup table, until it is deleted.
+        utilize the constructed lookup table until it is deleted. Renaming a node
+        clears the lookup table.
 
         This method may be called from any node within a tree. The lookup table will be
         attached to the root node of the tree.
