@@ -1186,16 +1186,14 @@ class BPTree(SkbioObject):
     def is_ancestor(self, i, j):
         """Whether a node is an ancestor of another node.
 
+        A node cannot be an ancestor of itself.
+
         Parameters
         ----------
         i : int
             A node index
         j : int
             A node index
-
-        Notes
-        -----
-        False is returned if i == j. A node cannot be an ancestor of itself.
 
         Returns
         -------
