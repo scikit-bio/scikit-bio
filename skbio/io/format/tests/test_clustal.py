@@ -254,6 +254,19 @@ UGCUGCAUCA---------------- 33
         with self.assertRaisesRegex(ValueError, r"`constructor`"):
             _clustal_to_tabular_msa(self.valid_clustal_out[0])
 
+    def test_atypical_labels(self):
+        for labels in ([1, 2], [1, '2'], ['1 ', 2]):
+            msa = TabularMSA([CustomSequence('foo'),
+                              CustomSequence('bar')], index=labels)
+
+            with StringIO() as fh:
+                _tabular_msa_to_clustal(msa, fh)
+                fh.seek(0)
+                obs = _clustal_to_tabular_msa(fh, constructor=CustomSequence)
+
+            self.assertListEqual(list(obs.index), ['1', '2'])
+            self.assertListEqual(list(map(str, msa)), ['foo', 'bar'])
+
     def test_duplicate_labels(self):
         msa = TabularMSA([CustomSequence('foo'),
                           CustomSequence('bar')], index=['a', 'a'])
@@ -261,6 +274,15 @@ UGCUGCAUCA---------------- 33
         with self.assertRaisesRegex(ClustalFormatError, r"index.*unique"):
             with StringIO() as fh:
                 _tabular_msa_to_clustal(msa, fh)
+
+        for labels in ([1, '1'], ['a', 'a ']):
+            with self.subTest(labels=labels), StringIO() as fh:
+                msa = TabularMSA([CustomSequence('foo'),
+                                  CustomSequence('bar')], index=labels)
+                with self.assertRaisesRegex(
+                    ClustalFormatError, "unique as Clustal identifiers"
+                ):
+                    _tabular_msa_to_clustal(msa, fh)
 
     def test_invalid_lengths(self):
         fh = StringIO(

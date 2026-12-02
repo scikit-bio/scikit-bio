@@ -2,6 +2,10 @@
 
 ## Version 0.7.5-dev
 
+### Performance enhancements
+
+* Improved FASTA writing for sequences without positional metadata, such as `skbio.io.write(seqs, format="fasta", into=fp)` ([#2690](https://github.com/scikit-bio/scikit-bio/issues/2690)).
+
 ### Features
 
 * Documented "alignment-like", an abstract for inputs that represent two or more aligned sequences ([#2627](https://github.com/scikit-bio/scikit-bio/pull/2627)). 
@@ -16,10 +20,15 @@
 * The `permdisp` GPU kernel now reads only each group's samples instead of scanning all of them, so its time grows far less with the number of groups. The 64-group limit is gone and the dimension limit is raised from 64 to 1024 ([#2649](https://github.com/scikit-bio/scikit-bio/pull/2649)).
 * `pcoa` now centers a condensed `DistanceMatrix` or condensed vector in place after expanding it, which saves one full-size copy of the matrix on NumPy ([#2671](https://github.com/scikit-bio/scikit-bio/pull/2671)).
 
+### Performance enhancements
+
+* Accelerated `TabularMSA.iter_positions` with `ignore_metadata=True`, and thereby `TabularMSA.conservation`, `TabularMSA.consensus` and `TabularMSA.gap_frequencies`, by slicing positions from a stacked byte array instead of indexing each sequence at each position ([#2676](https://github.com/scikit-bio/scikit-bio/pull/2676)).
+
 ### Bug Fixes
 
 * Fixed `FirstDifferenceGradientANOVA` and `WindowDifferenceGradientANOVA` raising `KeyError: 1` (or silently computing a wrong trajectory) for a group with exactly two samples: the two-sample branch selected DataFrame columns instead of differencing consecutive rows ([#2689](https://github.com/scikit-bio/scikit-bio/issues/2689)).
 * Fixed `mean_and_std` returning an incorrect weighted standard deviation (or raising `ValueError` for non-square input) when passing same-shape `weights` with `axis != 0`, by rolling the weights along with the data ([#2689](https://github.com/scikit-bio/scikit-bio/issues/2689)).
+* The Clustal writer now rejects index labels that become duplicates after conversion to strings and removal of trailing whitespace ([#2665](https://github.com/scikit-bio/scikit-bio/pull/2665)).
 * Fixed `checklist.py` raising `UnicodeDecodeError` on platforms whose preferred encoding is not UTF-8, by explicitly reading source files as UTF-8 as declared in `.editorconfig` ([#2607](https://github.com/scikit-bio/scikit-bio/issues/2607)).
 * Fixed `ancombc2` producing NaN results when Gaussian mixture densities underflow to zero during bias estimation ([#2631](https://github.com/scikit-bio/scikit-bio/issues/2631)).
 * Fixed `GrammaredSequence` subclasses with extended alphabets incorrectly inheriting cached character masks from their parent class ([#2620](https://github.com/scikit-bio/scikit-bio/pull/2620)).
@@ -32,6 +41,8 @@
 * Fixed the Stockholm reader to forward extra keyword arguments, such as `lowercase`, to the sequence constructor, so that Stockholm files with lowercase characters can be read ([#1543](https://github.com/scikit-bio/scikit-bio/issues/1543)).
 * Fixed `Sequence` case conversion altering characters that are not letters. `Sequence.lowercase` (used by the `lowercase` option of the FASTA and FASTQ writers) flipped the case bit of every selected character. When a lowercase mask covered non-letter positions, gaps (`-`), dots (`.`) and stop codons (`*`) were turned into control characters (e.g., `\r` and `\n`), and lowercase letters were converted to uppercase. The `lowercase` parameter of `Sequence` treated every character after `Z` as lowercase, rewriting `[`, `\`, `]`, `^`, `_`, `` ` ``, `{`, `|`, `}` and `~`. Case conversion is now restricted to the letters A-Z and a-z.
 * Fixed `permanova`, and `mantel` with the pearson or spearman method, raising on a condensed `DistanceMatrix` backed by a non-NumPy array, such as a GPU-resident one. The matrix is now expanded to full form on its own device ([#2664](https://github.com/scikit-bio/scikit-bio/pull/2664)).
+* Fixed `AlignPath.to_indices` with `gap="del"` raising `ValueError` on an alignment of more than 8 sequences ([#2678](https://github.com/scikit-bio/scikit-bio/pull/2678)).
+* Fixed `TreeNode.root_at_midpoint` raising `TypeError` when the path from the farther tip to the midpoint passes a branch without a length. Missing lengths are now treated as 0, as elsewhere in the method ([#2680](https://github.com/scikit-bio/scikit-bio/pull/2680)).
 
 ### Miscellaneous
 
