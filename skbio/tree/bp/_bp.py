@@ -1212,17 +1212,14 @@ class BPTree(SkbioObject):
 
         Notes
         -----
-        False is returned if i == j. A node cannot be an ancestor of itself.
+        False is returned if ``i`` and ``j`` are the same node. A node cannot
+        be an ancestor of itself.
 
         Returns
         -------
         bool
             True if node ``i`` is an ancestor of node ``j``, False otherwise.
 
-        Notes
-        -----
-        False is returned if ``i`` and ``j`` are the same node. A node cannot
-        be an ancestor of itself.
         """
         return self._kernel.is_ancestor(i, j)
 
