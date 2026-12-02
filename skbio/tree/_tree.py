@@ -2879,9 +2879,6 @@ class TreeNode(SkbioObject):
         ------
         TreeError
             If a tip ends up being the mid point.
-        LengthError
-            Midpoint rooting requires `length` and will raise (indirectly) if
-            evaluated nodes don't have length.
 
         See Also
         --------
@@ -2891,6 +2888,8 @@ class TreeNode(SkbioObject):
         Notes
         -----
         The midpoint rooting (MPR) method was originally described in [1]_.
+
+        Branches without length are considered as zero-length in the calculation.
 
         Tree caches (see :meth:`details <has_caches>`) will not be retained in the
         returned tree. In in-place mode, they will be cleared prior to rerooting. In
@@ -2953,13 +2952,13 @@ class TreeNode(SkbioObject):
             climb_node = tip2
 
         dist_climbed = 0.0
-        while (dist_ := dist_climbed + climb_node.length or 0.0) < half_max_dist:
+        while (dist_ := dist_climbed + (climb_node.length or 0.0)) < half_max_dist:
             dist_climbed = dist_
             climb_node = climb_node.parent
 
         # case 1: midpoint is at the climb node's parent
         # make the parent node as the new root
-        if (dist_climbed + climb_node.length or 0.0) == half_max_dist:
+        if (dist_climbed + (climb_node.length or 0.0)) == half_max_dist:
             new_root = climb_node.parent
 
         # case 2: midpoint is on the climb node's branch to its parent
