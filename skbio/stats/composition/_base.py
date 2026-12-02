@@ -123,7 +123,7 @@ def _closure(xp: ModuleType, mat: StdArray, axis: int = -1) -> StdArray:
 
 @aliased("multiplicative_replacement", "0.6.0", True)
 def multi_replace(
-    mat: ArrayLike, delta: float | None = None, validate: bool = True
+    mat: ArrayLike, delta: float | None = None, axis: int = -1, validate: bool = True
 ) -> StdArray:
     r"""Replace all zeros with small non-zero values.
 
@@ -131,25 +131,36 @@ def multi_replace(
     a small positive :math:`\delta` and ensuring that the compositions still
     add up to 1.
 
+    .. versionchanged:: 0.7.5
+        The result now uses the same array backend as the input, following
+        :func:`clr`.
+
     Parameters
     ----------
-    mat : array_like of shape (n_compositions, n_components)
-        A matrix of proportions.
+    mat : array_like of shape (..., n_components, ...)
+        One or more compositions.
     delta : float, optional
         A small number to be used to replace zeros. If not specified, the
         default value is :math:`\delta = \frac{1}{N^2}` where :math:`N` is the
-        number of components.
+        number of components along `axis`.
+    axis : int, optional
+        Axis along which zero replacement is performed. Each vector along this
+        axis is considered a composition. Default is the last axis (-1).
+
+        .. versionadded:: 0.7.5
+
     validate : bool, default True
         Check if the compositions are legitimate.
 
-        .. versionadded:: 0.7.3
+        .. versionadded:: 0.7.5
 
     Returns
     -------
-    ndarray or Series of shape (n_compositions, n_components)
-        The matrix where all of the values are non-zero and each composition
-        (row) adds up to 1. Returns a :class:`pandas.Series` if the input is
-        a :class:`pandas.Series`.
+    array
+        The array with zeros replaced and each composition summing to 1.
+        Singleton dimensions are removed. The result uses the input array's
+        backend (NumPy, CuPy, JAX, PyTorch, or Dask). Other array-like inputs,
+        including pandas Series and DataFrames, return a NumPy array.
 
     Raises
     ------
@@ -159,6 +170,11 @@ def multi_replace(
     Notes
     -----
     This method will result in negative proportions if a large delta is chosen.
+
+    .. note::
+        Starting in version 0.8.0, the result will preserve the input shape,
+        including singleton dimensions. To retain the current behavior, call
+        ``multi_replace(mat).squeeze()``.
 
     References
     ----------
@@ -170,26 +186,20 @@ def multi_replace(
     >>> import numpy as np
     >>> from skbio.stats.composition import multi_replace
     >>> X = np.array([[.2, .4, .4, 0], [0, .5, .5, 0]])
-    >>> multi_replace(X)
-    array([[ 0.1875,  0.375 ,  0.375 ,  0.0625],
-           [ 0.0625,  0.4375,  0.4375,  0.0625]])
+    >>> np.round(multi_replace(X), 4).tolist()
+    [[0.1875, 0.375, 0.375, 0.0625], [0.0625, 0.4375, 0.4375, 0.0625]]
 
     """
-    import pandas as pd
-    _is_series = isinstance(mat, pd.Series)
-    if _is_series:
-        _idx, _name = mat.index, mat.name
-
     xp, mat = ingest_array(mat)
     if validate:
-        _check_composition(xp, mat)
-    mat = _closure(xp, mat)
+        _check_composition(xp, mat, axis=axis)
+    mat = _closure(xp, mat, axis=axis)
 
     z_mat = mat == 0
-    num_feats = mat.shape[-1]
-    tot = xp.sum(z_mat, axis=-1, keepdims=True)
+    tot = xp.sum(z_mat, axis=axis, keepdims=True)
 
     if delta is None:
+        num_feats = mat.shape[axis]
         delta = (1.0 / num_feats) ** 2
 
     zcnts = 1 - tot * delta
@@ -198,11 +208,7 @@ def multi_replace(
             "Multiplicative replacement created negative proportions. Consider "
             "using a smaller `delta`."
         )
-    result = xp.where(z_mat, delta, zcnts * mat).squeeze()
-
-    if _is_series:
-        return pd.Series(np.asarray(result), index=_idx, name=_name)
-    return result
+    return xp.where(z_mat, delta, zcnts * mat).squeeze()
 
 
 def _closure_two(x, y, validate):
