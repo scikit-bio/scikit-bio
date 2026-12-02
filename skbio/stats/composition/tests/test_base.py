@@ -513,14 +513,24 @@ class CompositionTests(TestCase, ArrayAPITestMixin):
         expected = np.moveaxis(multi_replace(np.moveaxis(mat, 1, -1)), -1, 1)
 
         for axis in (1, -2):
-            with self.subTest(axis=axis):
-                obs = multi_replace(mat, axis=axis)
-                npt.assert_allclose(obs, expected)
-                npt.assert_allclose(obs.sum(axis=axis), 1.0)
-                npt.assert_allclose(obs[mat == 0], 1 / 9)
+            obs = multi_replace(mat, axis=axis)
+            npt.assert_allclose(obs, expected)
+            npt.assert_allclose(obs.sum(axis=axis), 1.0)
+            npt.assert_allclose(obs[mat == 0], 1 / 9)
 
-        with self.assertRaisesRegex(ValueError, "compositions with all zeros"):
+        with self.assertRaisesRegex(ValueError, "without observed components"):
             multi_replace([[1, 0], [2, 0], [3, 0]], axis=0)
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_multi_replace_backends(self, xp, device):
+        arr = self.make_array(xp, device, [[0.0, 2.0], [1.0, 0.0], [2.0, 4.0]])
+        expected = np.array([[1 / 9, 8 / 27], [8 / 27, 1 / 9], [16 / 27, 16 / 27]])
+
+        result = multi_replace(arr, axis=0)
+
+        self.assert_type_preserved(result, xp, device)
+        self.assertEqual(result.shape, arr.shape)
+        self.assert_close(result, expected)
 
     def test_clr(self):
         # 2-D matrix

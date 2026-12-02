@@ -144,6 +144,10 @@ def _closure(xp: ModuleType, mat: StdArray, axis: int = -1) -> StdArray:
 
 
 @aliased("multiplicative_replacement", "0.6.0", True)
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax", "dask"],
+    devices=["cpu", "gpu"],
+)
 def multi_replace(
     mat: ArrayLike, delta: float | None = None, axis: int = -1, validate: bool = True
 ) -> StdArray:
@@ -160,7 +164,7 @@ def multi_replace(
     Parameters
     ----------
     mat : array_like of shape (..., n_components, ...)
-        One or more compositions.
+        Input compositions.
     delta : float, optional
         A small number to be used to replace zeros. If not specified, the
         default value is :math:`\delta = \frac{1}{N^2}` where :math:`N` is the
@@ -178,25 +182,19 @@ def multi_replace(
 
     Returns
     -------
-    array
-        The array with zeros replaced and each composition summing to 1.
-        Singleton dimensions are removed. The result uses the input array's
-        backend (NumPy, CuPy, JAX, PyTorch, or Dask). Other array-like inputs,
-        including pandas Series and DataFrames, return a NumPy array.
-
-    Raises
-    ------
-    ValueError
-        If negative proportions are created due to a large ``delta``.
-
-    Notes
-    -----
-    This method will result in negative proportions if a large delta is chosen.
+    ndarray
+        Output compositions with zeros replaced and each composition summing to 1.
+        Singleton dimensions are removed.
 
     .. note::
         Starting in version 0.8.0, the result will preserve the input shape,
         including singleton dimensions. To retain the current behavior, call
         ``multi_replace(mat).squeeze()``.
+
+    Raises
+    ------
+    ValueError
+        If negative proportions are created due to a large ``delta``.
 
     References
     ----------
@@ -208,8 +206,9 @@ def multi_replace(
     >>> import numpy as np
     >>> from skbio.stats.composition import multi_replace
     >>> X = np.array([[.2, .4, .4, 0], [0, .5, .5, 0]])
-    >>> np.round(multi_replace(X), 4).tolist()
-    [[0.1875, 0.375, 0.375, 0.0625], [0.0625, 0.4375, 0.4375, 0.0625]]
+    >>> multi_replace(X)
+    array([[ 0.1875,  0.375 ,  0.375 ,  0.0625],
+           [ 0.0625,  0.4375,  0.4375,  0.0625]])
 
     """
     xp, mat = ingest_array(mat)
