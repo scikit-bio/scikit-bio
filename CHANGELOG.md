@@ -2,6 +2,10 @@
 
 ## Version 0.7.5-dev
 
+### Performance enhancements
+
+* Improved FASTA writing for sequences without positional metadata, such as `skbio.io.write(seqs, format="fasta", into=fp)` ([#2690](https://github.com/scikit-bio/scikit-bio/issues/2690)).
+
 ### Features
 
 * Documented "alignment-like", an abstract for inputs that represent two or more aligned sequences ([#2627](https://github.com/scikit-bio/scikit-bio/pull/2627)). 
@@ -37,6 +41,10 @@
 * `BPTree`'s batch operations and `cophenet` work out their compute engine once per call, and probe for the Numba GPU extension once per process, rather than on every call; for a small batch on a GPU tree, this was a large part of the call ([#2636](https://github.com/scikit-bio/scikit-bio/pull/2636)).
 * The `permdisp` GPU kernel now reads only each group's samples instead of scanning all of them, so its time grows far less with the number of groups. The 64-group limit is gone and the dimension limit is raised from 64 to 1024 ([#2649](https://github.com/scikit-bio/scikit-bio/pull/2649)).
 * `pcoa` now centers a condensed `DistanceMatrix` or condensed vector in place after expanding it, which saves one full-size copy of the matrix on NumPy ([#2671](https://github.com/scikit-bio/scikit-bio/pull/2671)).
+
+### Performance enhancements
+
+* Accelerated `TabularMSA.iter_positions` with `ignore_metadata=True`, and thereby `TabularMSA.conservation`, `TabularMSA.consensus` and `TabularMSA.gap_frequencies`, by slicing positions from a stacked byte array instead of indexing each sequence at each position ([#2676](https://github.com/scikit-bio/scikit-bio/pull/2676)).
 
 ### Bug Fixes
 
@@ -74,6 +82,7 @@
 * Fixed pickling and copying a `BPTree` losing its edge numbers ([#2634](https://github.com/scikit-bio/scikit-bio/pull/2634)).
 * Fixed `BPTree.mincount` and `BPTree.minselect` raising `ValueError`, or counting a negative position from the end, for a position outside the tree, and raising `ValueError` for an empty range (`i > j`). They now return -1 for a position outside the tree, as the other navigation methods and their Numba functions do, and 0 (`mincount`) or -1 (`minselect`) for an empty range ([#2638](https://github.com/scikit-bio/scikit-bio/pull/2638)).
 * Fixed `permanova`, and `mantel` with the pearson or spearman method, raising on a condensed `DistanceMatrix` backed by a non-NumPy array, such as a GPU-resident one. The matrix is now expanded to full form on its own device ([#2664](https://github.com/scikit-bio/scikit-bio/pull/2664)).
+* Fixed `AlignPath.to_indices` with `gap="del"` raising `ValueError` on an alignment of more than 8 sequences ([#2678](https://github.com/scikit-bio/scikit-bio/pull/2678)).
 * Fixed `TreeNode.root_at_midpoint` raising `TypeError` when the path from the farther tip to the midpoint passes a branch without a length. Missing lengths are now treated as 0, as elsewhere in the method ([#2680](https://github.com/scikit-bio/scikit-bio/pull/2680)).
 
 ### Miscellaneous
@@ -81,6 +90,7 @@
 * Dropped support for Python 3.10 as it has reached end-of-life (EOL). scikit-bio now supports Python 3.11 through 3.14 ([#2601](https://github.com/scikit-bio/scikit-bio/pull/2601)).
 * `GrammaredSequence` subclasses may define only `definite_chars`, without defining gap or degenerate characters. When a subclass defines `gap_chars` but not `default_gap_char`, its first sorted gap character is used as the default.
 * Clarified the notion of "internal node" in `TreeNode`, which are nodes with at least one child. The root of a tree is an internal node as long as it has any children. Fixed `TreeNode.__repr__` internal node count to match this definition.
+* Updated the contributor guide for adding a module to show how to run its tests with pytest.
 
 
 ## Version 0.7.4
