@@ -12,8 +12,7 @@ from unittest import TestCase, main
 
 from skbio import TabularMSA
 from skbio.sequence import GrammaredSequence
-from skbio.util import classproperty
-from skbio.util._decorator import overrides
+from skbio.util import classproperty, overrides
 from skbio.io.format.clustal import (
     _clustal_to_tabular_msa, _tabular_msa_to_clustal, _clustal_sniffer,
     _is_clustal_seq_line, _delete_trailing_number, _check_length,
@@ -30,18 +29,8 @@ class CustomSequence(GrammaredSequence):
 
     @classproperty
     @overrides(GrammaredSequence)
-    def default_gap_char(cls):
-        return '-'
-
-    @classproperty
-    @overrides(GrammaredSequence)
     def definite_chars(cls):
         return set(string.ascii_letters)
-
-    @classproperty
-    @overrides(GrammaredSequence)
-    def degenerate_map(cls):
-        return {}
 
 
 class ClustalHelperTests(TestCase):
@@ -226,8 +215,7 @@ UGCUGCAUCA---------------- 33
 *     ***""")]
 
     def test_tabular_msa_to_clustal_with_empty_input(self):
-        result = _clustal_to_tabular_msa(StringIO(),
-                                         constructor=CustomSequence)
+        result = _clustal_to_tabular_msa(StringIO(), constructor=CustomSequence)
         self.assertEqual(dict(result), {})
 
     def test_tabular_msa_to_clustal_with_bad_input(self):
@@ -243,15 +231,13 @@ UGCUGCAUCA---------------- 33
             with StringIO() as fh:
                 _tabular_msa_to_clustal(result_before, fh)
                 fh.seek(0)
-                result_after = _clustal_to_tabular_msa(
-                        fh, constructor=CustomSequence)
+                result_after = _clustal_to_tabular_msa(fh, constructor=CustomSequence)
             self.assertEqual(result_before, result_after)
 
     def test_invalid_tabular_msa_to_clustal_and_clustal_to_tabular_msa(self):
         for invalid_out in self.invalid_clustal_out:
             with self.assertRaises(ClustalFormatError):
-                dict(_clustal_to_tabular_msa(invalid_out,
-                                             constructor=CustomSequence))
+                dict(_clustal_to_tabular_msa(invalid_out, constructor=CustomSequence))
 
     def test_clustal_sniffer_valid_files(self):
         for valid_out in self.valid_clustal_out:
@@ -268,6 +254,19 @@ UGCUGCAUCA---------------- 33
         with self.assertRaisesRegex(ValueError, r"`constructor`"):
             _clustal_to_tabular_msa(self.valid_clustal_out[0])
 
+    def test_atypical_labels(self):
+        for labels in ([1, 2], [1, '2'], ['1 ', 2]):
+            msa = TabularMSA([CustomSequence('foo'),
+                              CustomSequence('bar')], index=labels)
+
+            with StringIO() as fh:
+                _tabular_msa_to_clustal(msa, fh)
+                fh.seek(0)
+                obs = _clustal_to_tabular_msa(fh, constructor=CustomSequence)
+
+            self.assertListEqual(list(obs.index), ['1', '2'])
+            self.assertListEqual(list(map(str, msa)), ['foo', 'bar'])
+
     def test_duplicate_labels(self):
         msa = TabularMSA([CustomSequence('foo'),
                           CustomSequence('bar')], index=['a', 'a'])
@@ -275,6 +274,15 @@ UGCUGCAUCA---------------- 33
         with self.assertRaisesRegex(ClustalFormatError, r"index.*unique"):
             with StringIO() as fh:
                 _tabular_msa_to_clustal(msa, fh)
+
+        for labels in ([1, '1'], ['a', 'a ']):
+            with self.subTest(labels=labels), StringIO() as fh:
+                msa = TabularMSA([CustomSequence('foo'),
+                                  CustomSequence('bar')], index=labels)
+                with self.assertRaisesRegex(
+                    ClustalFormatError, "unique as Clustal identifiers"
+                ):
+                    _tabular_msa_to_clustal(msa, fh)
 
     def test_invalid_lengths(self):
         fh = StringIO(

@@ -7,6 +7,7 @@
 # ----------------------------------------------------------------------------
 
 import unittest
+import warnings
 
 import numpy as np
 import numpy.testing as npt
@@ -19,6 +20,8 @@ from skbio.alignment._utils import (
     prep_gapcost,
     prep_identity_matrix,
     _check_seqtype,
+    _get_seqids,
+    _prep_atol,
 )
 
 
@@ -172,11 +175,44 @@ class UtilsTests(unittest.TestCase):
         self.assertEqual(obs[1][0, 1], mismatch)
         self.assertIsNot(submat, obs[1])
 
+        # arbitrary hashable symbols
+        seq1 = ["abc", None, frozenset({"x"})]
+        seq2 = ["abc", frozenset({"x"})]
+        obs = encode_sequences([seq1, seq2], (match, mismatch))
+        npt.assert_array_equal(obs[0][0], [0, 1, 2])
+        npt.assert_array_equal(obs[0][1], [0, 2])
+        self.assertEqual(obs[1].shape, (3, 3))
+
+        # bytes and bytearray use the ASCII fast path
+        for seq_type in (bytes, bytearray):
+            obs = encode_sequences(
+                [seq_type(b"ACGT"), seq_type(b"AGGT")], (match, mismatch)
+            )
+            npt.assert_array_equal(obs[0][0], [65, 67, 71, 84])
+            self.assertEqual(obs[1].shape, (128, 128))
+
+            # non-ASCII bytes use generic symbol encoding
+            obs = encode_sequences(
+                [seq_type(b"A"), seq_type(b"\xff")], (match, mismatch)
+            )
+            npt.assert_array_equal(obs[0][0], [0])
+            npt.assert_array_equal(obs[0][1], [1])
+            self.assertEqual(obs[1].shape, (2, 2))
+
+        # one-dimensional object arrays support arbitrary hashable symbols
+        seq1 = np.empty(3, dtype=object)
+        seq1[:] = [("codon", "ATG"), frozenset({"modified"}), None]
+        seq2 = np.empty(2, dtype=object)
+        seq2[:] = [None, ("codon", "ATG")]
+        obs = encode_sequences([seq1, seq2], (match, mismatch))
+        npt.assert_array_equal(obs[0][0], [0, 1, 2])
+        npt.assert_array_equal(obs[0][1], [2, 0])
+
         # lists of words
         seq1 = "lorem ipsum sit amet tempor".split()
         seq2 = "ipsum sit dolor sed eiusmod".split()
         obs = encode_sequences([seq1, seq2], (match, mismatch))
-        exp = [[4, 3, 6, 0, 7], [3, 6, 1, 5, 2]]
+        exp = [[0, 1, 2, 3, 4], [1, 2, 5, 6, 7]]
         for o, e in zip(obs[0], exp):
             npt.assert_array_equal(o, e)
         self.assertEqual(obs[1].shape[0], 8)
@@ -197,6 +233,55 @@ class UtilsTests(unittest.TestCase):
         for o, e in zip(obs[0], exp):
             npt.assert_array_equal(o, e)
         self.assertEqual(obs[1].shape[0], 5)
+
+    def test_encode_sequences_hashable_errors(self):
+        msg = "Sequence 1 contains an unhashable symbol at position 0: list."
+        with self.assertRaisesRegex(TypeError, msg):
+            encode_sequences([[['not', 'hashable']], [['also', 'not']]], (1, -1))
+
+        msg = "Sequence-like NumPy arrays must be one-dimensional."
+        with self.assertRaisesRegex(ValueError, msg):
+            encode_sequences([np.array([[1, 2]]), np.array([[1, 2]])], (1, -1))
+
+    def test_encode_sequences_hashable_submat(self):
+        alphabet = ["abc", b"xyz", None, frozenset("x")]
+        submat = SubstitutionMatrix(
+            alphabet,
+            [[0, 1, 2, 3], [1, 0, 4, 5], [2, 4, 0, 6], [3, 5, 6, 0]],
+        )
+        obs = encode_sequences(
+            [["abc", None, frozenset("x")], [b"xyz", None, frozenset("x")]],
+            submat,
+        )
+        npt.assert_array_equal(obs[0][0], [0, 2, 3])
+        npt.assert_array_equal(obs[0][1], [1, 2, 3])
+
+    def test_encode_sequences_hashable_gaps(self):
+        seqs = [
+            [("codon", "ATG"), "-", frozenset({"x"})],
+            [("codon", "ATG"), frozenset({"x"}), "-"],
+        ]
+        _, _, gaps = encode_sequences(seqs, (1, -1), aligned=True)
+        npt.assert_array_equal(gaps, [[False, True, False], [False, False, True]])
+
+        # byte buffers use integer symbols, even with a non-ASCII matrix
+        submat = SubstitutionMatrix([65, None], [[1, -1], [-1, 1]])
+        for seq_type in (bytes, bytearray):
+            seqs, _, gaps = encode_sequences(
+                [seq_type(b"A-"), seq_type(b"AA")], submat, aligned=True
+            )
+            npt.assert_array_equal(seqs[0], [0, -1])
+            npt.assert_array_equal(seqs[1], [0, 0])
+            npt.assert_array_equal(gaps, [[False, True], [False, False]])
+
+        # numeric ASCII sequences retain numeric gap symbols
+        seqs, _, gaps = encode_sequences(
+            [np.array([1, 0]), np.array([1, 2])], (1, -1), aligned=True,
+            gap_chars=[0]
+        )
+        npt.assert_array_equal(seqs[0], [1, 0])
+        npt.assert_array_equal(seqs[1], [1, 2])
+        npt.assert_array_equal(gaps, [[False, True], [False, False]])
 
     def test_encode_sequences_error(self):
         msg = "Sequences are of different types."
@@ -260,9 +345,9 @@ class UtilsTests(unittest.TestCase):
                 "äïï-öëäöö",
                 "äëïööë--ö"]
         obs = encode_alignment(seqs, (match, mismatch))
-        exp0 = np.array([[3, 2, 3, 0, 4, 2, 1, 3, 4],
-                         [1, 3, 3, 0, 4, 2, 1, 4, 4],
-                         [1, 2, 3, 4, 4, 2, 0, 0, 4]])
+        exp0 = np.array([[0, 1, 0, 2, 3, 1, 4, 0, 3],
+                 [4, 0, 0, 2, 3, 1, 4, 3, 3],
+                 [4, 1, 0, 3, 3, 1, 2, 2, 3]])
         npt.assert_array_equal(obs[0], exp0)
 
         # substitution matrix
@@ -403,6 +488,100 @@ class UtilsTests(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             _ = _check_seqtype(TabularMSA([]))
         self.assertEqual(str(cm.exception), msg)
+
+    def test_get_seqids(self):
+        # normal case
+        seqs = [DNA("ACGTC", metadata={"id": "a"}),
+                DNA("TTAGC", metadata={"id": "b"}),
+                DNA("GCTAT", metadata={"id": "c"})]
+        obs = _get_seqids(seqs)
+        exp = list("abc")
+        self.assertListEqual(obs, exp)
+
+        # no "id" in metadata
+        for seq in seqs:
+            seq._metadata = {"description": "whatever"}
+        obs = _get_seqids(seqs)
+        exp = list("012")
+        self.assertListEqual(obs, exp)
+
+        # no metadata
+        for seq in seqs:
+            seq._metadata = None
+        obs = _get_seqids(seqs)
+        self.assertListEqual(obs, exp)
+
+        # not Sequence instances
+        seqs = [str(seq) for seq in seqs]
+        obs = _get_seqids(seqs)
+        self.assertListEqual(obs, exp)
+
+        msg = "Metadata 'id' must be present in every sequence or none."
+        seqs = [DNA("ACGTC", metadata={"id": "a"}),
+                DNA("TTAGC", metadata={"name": "foo"}),
+                DNA("GCTAT")]
+        with self.assertRaises(ValueError) as cm:
+            _get_seqids(seqs)
+        self.assertEqual(str(cm.exception), msg)
+
+        # IDs supplied (override metadata IDs)
+        ids = list("xyz")
+        obs = _get_seqids(seqs, ids=ids)
+        self.assertListEqual(obs, ids)
+
+        for id_, seq in zip("ijk", seqs):
+            seq.metadata["id"] = id_
+        obs = _get_seqids(seqs, ids=ids)
+        self.assertListEqual(obs, ids)
+
+        for id_, seq in zip("ijk", seqs):
+            seq._metadata = None
+        obs = _get_seqids(seqs, ids=ids)
+        self.assertListEqual(obs, ids)
+
+        msg = "`ids` must match the number of sequences."
+        seqs = ["ACCA", "TGTC"]
+        with self.assertRaises(ValueError) as cm:
+            obs = _get_seqids(seqs, ids=list("xyz"))
+        self.assertEqual(str(cm.exception), msg)
+
+        msg = "Sequence IDs must be strings."
+        with self.assertRaises(ValueError) as cm:
+            obs = _get_seqids(seqs, ids=["a", None])
+        self.assertEqual(str(cm.exception), msg)
+
+        msg = "Sequence IDs must be unique."
+        ids = ["a", "a"]
+        with self.assertRaises(ValueError) as cm:
+            obs = _get_seqids(seqs, ids=ids)
+        self.assertEqual(str(cm.exception), msg)
+
+        # Duplicate is okay
+        obs = _get_seqids(seqs, ids=ids, unique=False)
+        self.assertListEqual(obs, ids)
+
+    def test_prep_atol(self):
+        self.assertEqual(_prep_atol(1e-5), 1e-5)
+        self.assertEqual(_prep_atol(0.01), 0.01)
+        self.assertEqual(_prep_atol(0), 0.0)
+        self.assertEqual(_prep_atol(None), 0.0)
+        for dtype in (np.float64, np.float32, np.float16):
+            obs = _prep_atol(1e-3, dtype)
+            self.assertEqual(obs, 1e-3)
+            self.assertEqual(obs.dtype, dtype)
+
+        msg = "`atol` must be finite and non-negative."
+        for atol in (-1.5, np.inf, -np.inf, np.nan):
+            with self.assertRaises(ValueError) as cm:
+                _prep_atol(atol)
+            self.assertEqual(str(cm.exception), msg)
+
+        # overflow after downcasting
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with self.assertRaises(ValueError) as cm:
+                _prep_atol(100000, np.float16)
+            self.assertEqual(str(cm.exception), msg)
 
 
 if __name__ == "__main__":

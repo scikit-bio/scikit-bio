@@ -10,7 +10,10 @@ on:
 
 env:
   latest_python: "3.14"
-  supported_pythons: '["3.10", "3.11", "3.12", "3.13", "3.14"]'
+  supported_pythons: '["3.11", "3.12", "3.13", "3.14"]'
+
+permissions:
+  contents: read
 
 jobs:
   conf:
@@ -36,10 +39,11 @@ jobs:
       run:
         shell: bash -l {0}
     steps:
-      - uses: actions/checkout@v6
-      - uses: conda-incubator/setup-miniconda@v3
+      - uses: actions/checkout@v7
+      - uses: conda-incubator/setup-miniconda@v4
         with:
-          auto-update-conda: true
+          miniforge-version: latest
+          conda-remove-defaults: true
           python-version: ${{ env.latest_python }}
           environment-file: ci/conda_host_env.yml
       - name: Install dependencies
@@ -59,14 +63,14 @@ jobs:
       run:
         shell: bash -l {0}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0  # to prevent a "Git clone too shallow" warning by Sphinx
-      - uses: conda-incubator/setup-miniconda@v3
+      - uses: conda-incubator/setup-miniconda@v4
         with:
-          auto-update-conda: true
-          # Pin to 3.13 for now because no Sphinx is compatible with Python 3.14
-          python-version: "3.13"
+          miniforge-version: latest
+          conda-remove-defaults: true
+          python-version: ${{ env.latest_python }}
           environment-file: ci/conda_host_env.yml
       - name: Install dependencies
         run: |
@@ -103,18 +107,20 @@ jobs:
       # https://docs.github.com/en/actions/using-github-hosted-runners/
       # about-github-hosted-runners/about-github-hosted-runners#standard-
       # github-hosted-runners-for-public-repositories
+      # windows-11-arm is omitted due to lack of conda support.
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest, ubuntu-24.04-arm, macos-15-intel]
+        os: [ubuntu-latest, macos-latest, windows-latest, ubuntu-24.04-arm, macos-26-intel]
     steps:
-      - uses: actions/checkout@v6
-      - uses: conda-incubator/setup-miniconda@v3
+      - uses: actions/checkout@v7
+      - uses: conda-incubator/setup-miniconda@v4
         with:
-          auto-update-conda: true
+          miniforge-version: latest
+          conda-remove-defaults: true
           python-version: ${{ env.latest_python }}
           environment-file: ci/conda_host_env.yml
       - name: Install dependencies
         run: |
-          conda install -q --yes -c conda-forge --file ci/conda_requirements.txt --file ci/requirements.test.txt
+          conda install -q --yes -c conda-forge --file ci/requirements.txt --file ci/requirements.test.txt
           python -m ensurepip
           pip install --no-deps .
           conda list
@@ -133,10 +139,10 @@ jobs:
       - name: Generate coverage reports
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
-          cd ci && coverage lcov --rcfile ../.coveragerc
+          cd ci && coverage lcov --rcfile ../pyproject.toml
       - name: Upload coverage reports to Codecov
         if: runner.os == 'Linux' && runner.arch == 'X64'
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: scikit-bio/scikit-bio
@@ -148,7 +154,8 @@ jobs:
     needs: ["conf", "test-latest", "lint"]
     defaults:
       run:
-        shell: bash -l {0}
+        # Conda activates through a login shell. PyPI uses the PATH from setup-python.
+        shell: ${{ matrix.use_conda && 'bash -l {0}' || 'bash' }}
     strategy:
       fail-fast: false
       matrix:
@@ -156,26 +163,27 @@ jobs:
         python_version: ${{ fromJSON(needs.conf.outputs.supported_pythons) }}
         use_conda: [true, false]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # set up conda environment
       - name: Setup conda environment
         if: ${{ matrix.use_conda }}
-        uses: conda-incubator/setup-miniconda@v3
+        uses: conda-incubator/setup-miniconda@v4
         with:
-          auto-update-conda: true
+          miniforge-version: latest
+          conda-remove-defaults: true
           python-version: ${{ matrix.python_version }}
           environment-file: ci/conda_host_env.yml
       # set up CPython environment (pip)
       - name: Setup CPython environment
         if: ${{ !matrix.use_conda }}
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python_version }}
       # conda installation
       - name: Install dependencies (conda)
         if: ${{ matrix.use_conda }}
         run: |
-          conda install -q --yes -c conda-forge --file ci/conda_requirements.txt --file ci/requirements.test.txt
+          conda install -q --yes -c conda-forge --file ci/requirements.txt --file ci/requirements.test.txt
           python -m ensurepip
           pip install --no-deps .
           conda list
@@ -184,7 +192,7 @@ jobs:
         if: ${{ !matrix.use_conda }}
         run: |
           python -m ensurepip
-          pip install --prefer-binary -r ci/conda_requirements.txt -r ci/requirements.test.txt
+          pip install --prefer-binary -r ci/requirements.txt -r ci/requirements.test.txt
           pip install --no-deps .
           pip list
       - name: Run unit tests
@@ -211,7 +219,7 @@ jobs:
           path: docpack
       # checkout website repo
       - name: Check out website
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: scikit-bio/scikit-bio.github.io
           path: website

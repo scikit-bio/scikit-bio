@@ -44,6 +44,7 @@ compositions.
 
    ancom
    ancombc
+   ancombc2
    dirmult_ttest
    dirmult_lme
    struc_zero
@@ -51,6 +52,15 @@ compositions.
 .. note::
    Differential abundance tests will be moved to a separate module ``differential`` in
    the next release of scikit-bio. The current location will be kept as an alias.
+
+
+Test results
+------------
+
+.. autosummary::
+   :toctree:
+
+   ANCOMBCResult
 
 
 Arithmetic operations
@@ -82,6 +92,8 @@ and statistical analysis.
    alr_inv
    clr
    clr_inv
+   rclr
+   rclr_inv
    ilr
    ilr_inv
 
@@ -162,6 +174,8 @@ from ._base import (
     alr_inv,
     clr,
     clr_inv,
+    rclr,
+    rclr_inv,
     ilr,
     ilr_inv,
     vlr,
@@ -171,7 +185,8 @@ from ._base import (
     tree_basis,
 )
 from ._ancom import ancom
-from ._ancombc import ancombc, struc_zero
+
+from ._ancombc import ancombc, ancombc2, struc_zero, ANCOMBCResult
 from ._dirmult import dirmult_ttest, dirmult_lme
 
 __all__ = [
@@ -185,6 +200,8 @@ __all__ = [
     "alr_inv",
     "clr",
     "clr_inv",
+    "rclr",
+    "rclr_inv",
     "ilr",
     "ilr_inv",
     "vlr",

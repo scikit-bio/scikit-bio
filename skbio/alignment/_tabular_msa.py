@@ -151,6 +151,17 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
     """Default write format for this object: ``fasta``."""
     __hash__ = None  # type: ignore[assignment]
 
+    _reader_kwargs = {
+        "constructor": (
+            "type, required\n"
+            "    The type of sequence to read each alignment entry into. Must be a\n"
+            "    subclass of :class:`~skbio.sequence.GrammaredSequence` (e.g., \n"
+            "    :class:`~skbio.sequence.DNA`, :class:`~skbio.sequence.RNA`,\n"
+            "    :class:`~skbio.sequence.Protein`). Required by most formats that \n"
+            "    read into a ``TabularMSA``."
+        )
+    }
+
     read = Read()
     write = Write()
 
@@ -1346,6 +1357,12 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
         if reverse:
             indices = reversed(indices)
 
+        if ignore_metadata and len(self):
+            # Stack the sequences' bytes once and slice columns from the stack,
+            # rather than indexing every sequence at every position.
+            data = np.vstack([seq._bytes for seq in self._seqs])
+            return (Sequence(data[:, index]) for index in indices)
+
         return (
             self._get_position_(index, ignore_metadata=ignore_metadata)
             for index in indices
@@ -1413,16 +1430,21 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
         if self.has_positional_metadata():
             positional_metadata = self.positional_metadata
 
+        gap_chars = getattr(dtype, "gap_chars", None)
+        has_gap_chars = bool(gap_chars)
+        if has_gap_chars:
+            default_gap_char = dtype.default_gap_char
+
         consensus = []
         for position in self.iter_positions(ignore_metadata=True):
             freqs = position.frequencies()
-
-            gap_freq = 0
-            for gap_char in dtype.gap_chars:
-                if gap_char in freqs:
-                    gap_freq += freqs.pop(gap_char)
-            assert dtype.default_gap_char not in freqs
-            freqs[dtype.default_gap_char] = gap_freq
+            if has_gap_chars:
+                gap_freq = 0
+                for gap_char in gap_chars:
+                    if gap_char in freqs:
+                        gap_freq += freqs.pop(gap_char)
+                assert default_gap_char not in freqs
+                freqs[default_gap_char] = gap_freq
 
             consensus.append(Counter(freqs).most_common(1)[0][0])
 
@@ -1592,7 +1614,7 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
 
         Returns
         -------
-        1D np.ndarray (int or float)
+        1D ndarray (int or float)
             Vector of gap character frequencies across the specified axis. Will
             have ``int`` dtype if ``relative=False`` and ``float`` dtype if
             ``relative=True``.
@@ -1655,8 +1677,10 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
 
         gap_freqs = np.asarray(gap_freqs, dtype=float if relative else int)
 
-        if relative:
+        if relative and length:
             gap_freqs /= length
+        elif relative:
+            gap_freqs.fill(np.nan)
 
         return gap_freqs
 
@@ -2397,7 +2421,8 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
         if label in self.index:
             return self.loc[label]
         else:
-            return self.dtype(self.dtype.default_gap_char * self.shape.position)
+            gap_char = self.dtype._check_default_gap_char()
+            return self.dtype(gap_char * self.shape.position)
 
     def sort(self, level=None, ascending=True):
         """Sort sequences by index label in-place.
@@ -2519,6 +2544,10 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
     def from_path_seqs(cls, path, seqs) -> Self:
         """Create a tabular MSA from an alignment path and the original sequences.
 
+        .. versionchanged:: 0.7.4
+            Metadata of the original sequences will be copied to the new sequences in
+            the tabular MSA.
+
         Parameters
         ----------
         path : AlignPath
@@ -2530,6 +2559,11 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
         -------
         TabularMSA
             The created tabular MSA object.
+
+        Raises
+        ------
+        ValueError
+            If the sequence type does not define a default gap character.
 
         See Also
         --------
@@ -2568,7 +2602,12 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
         if len(seqs) != path._shape[0]:
             raise ValueError("Sequence counts in `path` and `seqs` do not match.")
         seqtype = seqs[0].__class__
-        gap_code = ord(seqtype.default_gap_char)
+        gap_code = ord(seqtype._check_default_gap_char())
         byte_lst = [x._bytes for x in seqs]
         byte_arr = path._to_matrices(byte_lst, gap_code)[0]
-        return cls([seqtype(x) for x in byte_arr])
+        return cls(
+            [
+                seqtype(byte_, metadata=seq.metadata)
+                for byte_, seq in zip(byte_arr, seqs)
+            ]
+        )

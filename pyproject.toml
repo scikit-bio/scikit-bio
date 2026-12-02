@@ -7,7 +7,7 @@ name = "scikit-bio"
 dynamic = ["version"]
 description = "Data structures, algorithms and educational resources for bioinformatics."
 readme = "README.rst"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "BSD-3-Clause"
 license-files = ["LICENSE.txt"]
 authors = [
@@ -23,7 +23,6 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Bio-Informatics",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -36,7 +35,6 @@ classifiers = [
 dependencies = [
     "requests >= 2.20.0",
     "decorator >= 3.4.2",
-    "natsort >= 4.0.3",
     "numpy >= 2.0",
     "pandas >= 1.5.0",
     "scipy >= 1.9.0",
@@ -61,7 +59,7 @@ test = [
     "matplotlib"
 ]
 docs = [
-    "sphinx < 9",
+    "sphinx",
     "sphinx-design",
     "sphinx-copybutton",
     "pydata-sphinx-theme",
@@ -84,7 +82,7 @@ dev = [
     "coverage",
     "responses",
     "matplotlib",
-    "sphinx < 9",
+    "sphinx",
     "sphinx-design",
     "sphinx-copybutton",
     "pydata-sphinx-theme",
@@ -108,6 +106,7 @@ packages = ["skbio"]
 
 [tool.setuptools.package-data]
 "skbio.alignment.tests" = ["data/*"]
+"skbio.tree.tests" = ["data/*"]
 "skbio.diversity.alpha.tests" = ["data/qiime-191-tt/*"]
 "skbio.diversity.beta.tests" = ["data/qiime-191-tt/*"]
 "skbio.io.tests" = ["data/*"]
@@ -117,17 +116,18 @@ packages = ["skbio"]
 "skbio.stats.ordination.tests" = ["data/*"]
 "skbio.metadata.tests" = ["data/invalid/*", "data/valid/*"]
 "skbio.embedding.tests" = ["data/*"]
+"skbio.tree.tests.bp" = ["data/200/*"]
 
 [tool.cibuildwheel]
 # Skip 32-bit builds, PyPy, musllinux and unavailble Win-ARM64 Python builds
-skip = ["*-win32", "*-manylinux_i686", "pp*", "*-musllinux*", "cp39-win_arm64", "cp310-win_arm64"]
+skip = ["*-win32", "*-manylinux_i686", "pp*", "*-musllinux*"]
 
 # Python versions to build
 # UPDATE BEFORE RELEASE
-build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
+build = "cp311-* cp312-* cp313-* cp314-*"
 
 # Test dependencies
-test-requires = ["pytest", "coverage", "responses"]
+test-requires = ["pytest", "coverage", "responses", "matplotlib"]
 
 # Install dependencies before building
 before-build = "pip install numpy cython"
@@ -147,21 +147,24 @@ doctest_optionflags = [
     "NORMALIZE_WHITESPACE",
     "IGNORE_EXCEPTION_DETAIL",
 ]
+markers = [
+    "array_api: tests that exercise the Array API across backends",
+    "numba: tests that exercise optional Numba-accelerated code paths",
+]
 
 [tool.check-manifest]
 ignore = [
-    ".coveragerc",
     ".dockerignore",
     ".editorconfig",
     "checklist.py",
-    # created by conda-incubator/setup-miniconda@v3 action
+    # created by conda-incubator/setup-miniconda@v4 action
     "ci/setup-miniconda-patched-conda_host_env.yml",
 ]
 
 # Basic configurations for Ruff.
 # See https://docs.astral.sh/ruff/configuration/
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 exclude = [
     "skbio/**/tests/*",  # ignoring to be able to implement pydocstyle
     "doc/**",  # documentation
@@ -175,4 +178,28 @@ ignore = [
     "D213",  # puts summary on second line
     "D400",  # redundant with D415 in place
     "D301",  # forces raw string literals
+]
+
+[tool.coverage.run]
+source = ["skbio"]
+branch = true
+relative_files = true
+omit = [
+    "**/tests/**",
+    "**/test_*.py",
+    "**/__init__.py",
+]
+
+[tool.coverage.report]
+omit = [
+    "**/tests/**",
+    "**/test_*.py",
+    "**/__init__.py",
+    "util/_typing.py",
+    "util/_testing.py",
+]
+exclude_also = [
+    "pass",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
 ]

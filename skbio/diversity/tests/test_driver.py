@@ -7,6 +7,7 @@
 # ----------------------------------------------------------------------------
 
 import io
+import warnings
 from unittest import TestCase, main
 
 import pandas as pd
@@ -421,10 +422,14 @@ class BetaDiversityTests(TestCase):
             beta_diversity('weighted_unifrac', [[0, 1, 3], [0, 3, 12]],
                            not_a_real_kwarg=42.0, tree=self.tree1,
                            taxa=['O1', 'O2', 'O3'])
-        with self.assertRaisesRegex(TypeError, error_msg):
-            beta_diversity(weighted_unifrac, [[0, 1, 3], [0, 3, 12]],
-                           not_a_real_kwarg=42.0, tree=self.tree1,
-                           taxa=['O1', 'O2', 'O3'])
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message="Passing `weighted_unifrac` as a callable"
+            )
+            with self.assertRaisesRegex(TypeError, error_msg):
+                beta_diversity(weighted_unifrac, [[0, 1, 3], [0, 3, 12]],
+                               not_a_real_kwarg=42.0, tree=self.tree1,
+                               taxa=['O1', 'O2', 'O3'])
 
         # non-matching id or taxon counts
         msg = "Input table has 3 samples whereas 2 sample IDs were provided."
@@ -433,16 +438,24 @@ class BetaDiversityTests(TestCase):
         self.assertEqual(str(cm.exception), msg)
 
         msg = "Input table has 2 features whereas 3 feature IDs were provided."
-        with self.assertRaises(ValueError) as cm:
-            beta_diversity(weighted_unifrac, example_table, taxa=['foo', 'bar', 'qux'],
-                           tree=self.tree1)
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message="Passing `weighted_unifrac` as a callable"
+            )
+            with self.assertRaises(ValueError) as cm:
+                beta_diversity(weighted_unifrac, example_table,
+                               taxa=['foo', 'bar', 'qux'], tree=self.tree1)
         self.assertEqual(str(cm.exception), msg)
 
         # non-matching taxa and tree
         msg = "2 taxa are not present as tip names in the tree."
-        with self.assertRaises(MissingNodeError) as cm:
-            beta_diversity(weighted_unifrac, example_table, taxa=['foo', 'bar'],
-                           tree=self.tree1)
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message="Passing `weighted_unifrac` as a callable"
+            )
+            with self.assertRaises(MissingNodeError) as cm:
+                beta_diversity(weighted_unifrac, example_table,
+                               taxa=['foo', 'bar'], tree=self.tree1)
         self.assertEqual(str(cm.exception), msg)
 
     def test_invalid_input_mahalanobis(self):
@@ -656,8 +669,9 @@ class BetaDiversityTests(TestCase):
         # expected values calculated by hand
         dm1 = beta_diversity('unweighted_unifrac', self.table1, self.sids1,
                              taxa=self.oids1, tree=self.tree1)
-        dm2 = beta_diversity(unweighted_unifrac, self.table1, self.sids1,
-                             taxa=self.oids1, tree=self.tree1)
+        with self.assertWarnsRegex(UserWarning, "unweighted_unifrac"):
+            dm2 = beta_diversity(unweighted_unifrac, self.table1, self.sids1,
+                                 taxa=self.oids1, tree=self.tree1)
         self.assertEqual(dm1.shape, (3, 3))
         self.assertEqual(dm1, dm2)
         expected_data = [[0.0, 0.0, 0.25],
@@ -675,8 +689,9 @@ class BetaDiversityTests(TestCase):
         # expected values calculated by hand
         dm1 = beta_diversity('weighted_unifrac', self.table1, self.sids1,
                              taxa=self.oids1, tree=self.tree1)
-        dm2 = beta_diversity(weighted_unifrac, self.table1, self.sids1,
-                             taxa=self.oids1, tree=self.tree1)
+        with self.assertWarnsRegex(UserWarning, "weighted_unifrac"):
+            dm2 = beta_diversity(weighted_unifrac, self.table1, self.sids1,
+                                 taxa=self.oids1, tree=self.tree1)
         self.assertEqual(dm1.shape, (3, 3))
         self.assertEqual(dm1, dm2)
         expected_data = [
@@ -696,9 +711,10 @@ class BetaDiversityTests(TestCase):
         dm1 = beta_diversity('weighted_unifrac', self.table1, self.sids1,
                              taxa=self.oids1, tree=self.tree1,
                              normalized=True)
-        dm2 = beta_diversity(weighted_unifrac, self.table1, self.sids1,
-                             taxa=self.oids1, tree=self.tree1,
-                             normalized=True)
+        with self.assertWarnsRegex(UserWarning, "weighted_unifrac"):
+            dm2 = beta_diversity(weighted_unifrac, self.table1, self.sids1,
+                                 taxa=self.oids1, tree=self.tree1,
+                                 normalized=True)
         self.assertEqual(dm1.shape, (3, 3))
         self.assertEqual(dm1, dm2)
         expected_data = [
@@ -739,9 +755,10 @@ class BetaDiversityTests(TestCase):
         expected = DistanceMatrix([[0.0, 42.0], [42.0, 0.0]])
         self.assertEqual(dm1, expected)
 
-        dm1 = beta_diversity(unweighted_unifrac, self.table1,
-                             taxa=self.oids1, tree=self.tree1,
-                             pairwise_func=not_a_real_pdist)
+        with self.assertWarnsRegex(UserWarning, "unweighted_unifrac"):
+            dm1 = beta_diversity(unweighted_unifrac, self.table1,
+                                 taxa=self.oids1, tree=self.tree1,
+                                 pairwise_func=not_a_real_pdist)
         expected = DistanceMatrix([[0.0, 42.0], [42.0, 0.0]])
         self.assertEqual(dm1, expected)
 
@@ -749,6 +766,40 @@ class BetaDiversityTests(TestCase):
                              pairwise_func=not_a_real_pdist)
         expected = DistanceMatrix([[0.0, 42.0], [42.0, 0.0]])
         self.assertEqual(dm1, expected)
+
+    def test_callable_unifrac_warns(self):
+        # Passing the unifrac callables should warn that a faster string-keyed
+        # implementation is available (see issue #1342).
+        for func in (unweighted_unifrac, weighted_unifrac):
+            with self.assertWarnsRegex(UserWarning, func.__name__):
+                beta_diversity(func, self.table1,
+                               taxa=self.oids1, tree=self.tree1)
+
+    def test_string_unifrac_does_not_warn(self):
+        # The recommended string form should not emit the slow-callable warning.
+        for name in ("unweighted_unifrac", "weighted_unifrac"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", UserWarning)
+                beta_diversity(name, self.table1,
+                               taxa=self.oids1, tree=self.tree1)
+
+    def test_custom_callable_does_not_warn(self):
+        # Callables whose __name__ is not in the slow-callables set should
+        # not trigger the slow-callable warning.
+        def custom_metric(u, v):
+            return 0.0
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            beta_diversity(custom_metric, self.table1, self.sids1)
+
+    def test_callable_without_taxa_param(self):
+        # Callables that do not declare a 'taxa' parameter must not have
+        # taxa injected into their kwargs, even when taxa is provided.
+        def no_taxa_metric(u, v):
+            return 0.0
+        dm = beta_diversity(no_taxa_metric, self.table1, self.sids1,
+                            taxa=self.oids1)
+        self.assertEqual(dm.shape, (3, 3))
 
 
 class MetricGetters(TestCase):

@@ -24,8 +24,7 @@ from skbio.io.format.fasta import (
     _tabular_msa_to_fasta, _parse_sequence_data)
 from skbio.sequence import GrammaredSequence
 from skbio.util import get_data_path
-from skbio.util import classproperty
-from skbio.util._decorator import overrides
+from skbio.util import classproperty, overrides
 
 
 class CustomSequence(GrammaredSequence):
@@ -36,18 +35,8 @@ class CustomSequence(GrammaredSequence):
 
     @classproperty
     @overrides(GrammaredSequence)
-    def default_gap_char(cls):
-        return '-'
-
-    @classproperty
-    @overrides(GrammaredSequence)
     def definite_chars(cls):
         return set(string.ascii_letters)
-
-    @classproperty
-    @overrides(GrammaredSequence)
-    def degenerate_map(cls):
-        return {}
 
 
 class SnifferTests(TestCase):
@@ -665,7 +654,7 @@ class ReaderTests(TestCase):
         for read_fn in read_fns:
             with self.assertRaises(ValueError) as e:
                 read_fn(fp, keep_spaces=True, lowercase=True)
-            self.assertTrue(str(e.exception).startswith("Invalid char"))
+            self.assertIn("Invalid char", str(e.exception))
 
         # test generator
         obs = str(next(_fasta_to_generator(fp, keep_spaces=True)))
@@ -674,6 +663,26 @@ class ReaderTests(TestCase):
         # test Sequence
         obs = str(_fasta_to_sequence(fp, keep_spaces=True))
         self.assertEqual(obs, "ACGT - acgt.")
+
+    def test_generator_invalid_record_error_names_record_id(self):
+        # a validation error raised while constructing a record should name
+        # that record's ID, so it's clear which record among many is at
+        # fault (see issue #1470)
+        fh = io.StringIO(">good\nACGT\n>bad\nACGU\n>also_good\nACGT\n")
+        gen = _fasta_to_generator(fh, constructor=DNA)
+        self.assertEqual(str(next(gen)), "ACGT")
+        with self.assertRaisesRegex(ValueError, r"record with ID 'bad'.*"
+                                    r"Invalid character"):
+            next(gen)
+
+    def test_generator_with_qual_invalid_record_error_names_record_id(self):
+        fh = io.StringIO(">good\nACGT\n>bad\nACGU\n")
+        qual_fh = io.StringIO(">good\n40 40 40 40\n>bad\n40 40 40 40\n")
+        gen = _fasta_to_generator(fh, qual=qual_fh, constructor=DNA)
+        self.assertEqual(str(next(gen)), "ACGT")
+        with self.assertRaisesRegex(ValueError, r"record with ID 'bad'.*"
+                                    r"Invalid character"):
+            next(gen)
 
 
 class WriterTests(TestCase):
@@ -999,6 +1008,20 @@ class WriterTests(TestCase):
 
         self.assertEqual(obs_fasta, exp_fasta)
         self.assertEqual(obs_qual, exp_qual)
+
+    def test_lowercase_keeps_non_letters(self):
+        # Gaps, degenerate characters and stop codons covered by the lowercase
+        # mask are written unchanged instead of becoming control characters.
+        seq = DNA('ACGT-NNAC', metadata={'id': 's1'})
+        fh = io.StringIO()
+        seq.write(fh, format='fasta', lowercase=[
+            False, False, True, True, True, True, False, False, False])
+        self.assertEqual(fh.getvalue(), '>s1\nACgt-nNAC\n')
+
+        seq = Protein('MKV*', metadata={'id': 'p1'})
+        fh = io.StringIO()
+        seq.write(fh, format='fasta', lowercase=[False, True, True, True])
+        self.assertEqual(fh.getvalue(), '>p1\nMkv*\n')
 
 
 class RoundtripTests(TestCase):

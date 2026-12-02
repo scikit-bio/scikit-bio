@@ -21,8 +21,7 @@ import scipy.stats
 from skbio import Sequence, DNA, RNA, Protein, TabularMSA
 from skbio.alignment import AlignPath
 from skbio.sequence import GrammaredSequence
-from skbio.util import classproperty
-from skbio.util._decorator import overrides
+from skbio.util import classproperty, overrides
 from skbio.util._testing import ReallyEqualMixin
 from skbio.metadata._testing import (MetadataMixinTests,
                                      PositionalMetadataMixinTests)
@@ -33,6 +32,12 @@ from skbio.util._testing import assert_index_equal
 class TabularMSASubclass(TabularMSA):
     """Used for testing purposes."""
     pass
+
+
+class NoGapSequence(GrammaredSequence):
+    @classproperty
+    def definite_chars(cls):
+        return set("ACGT")
 
 
 class TestTabularMSAMetadata(unittest.TestCase, ReallyEqualMixin,
@@ -906,6 +911,13 @@ class TestTabularMSA(unittest.TestCase, ReallyEqualMixin):
         for o, e in zip(obs, exp):
             self.assertEqual(str(o), e)
 
+        # with metadata
+        for seq, i in zip(seqs, range(len(seqs))):
+            seq.metadata["id"] = "S" + str(i)
+        obs = TabularMSA.from_path_seqs(path, seqs)
+        for seq, i in zip(obs, range(len(seqs))):
+            self.assertEqual(seq.metadata["id"], "S" + str(i))
+
         msg = "`seqs` must be of skbio.Sequence type."
         with self.assertRaises(ValueError) as cm:
             TabularMSA.from_path_seqs(path=path, seqs=[1, 2, 3])
@@ -915,6 +927,13 @@ class TestTabularMSA(unittest.TestCase, ReallyEqualMixin):
         with self.assertRaises(ValueError) as cm:
             TabularMSA.from_path_seqs(path=path, seqs=seqs[:-1])
         self.assertEqual(str(cm.exception), msg)
+
+    def test_from_path_seqs_no_gap_char(self):
+        path = AlignPath.from_bits(np.zeros((2, 2), dtype=bool))
+        seqs = [NoGapSequence("AC"), NoGapSequence("GT")]
+
+        with self.assertRaisesRegex(ValueError, r"does not define a default gap"):
+            TabularMSA.from_path_seqs(path, seqs)
 
 class TestContains(unittest.TestCase):
     def test_no_sequences(self):
@@ -2527,6 +2546,13 @@ class TestJoin(unittest.TestCase):
             TabularMSA([DNA('AC-C'),
                         DNA('G..G')]))
 
+    def test_outer_join_no_gap_char(self):
+        msa1 = TabularMSA([NoGapSequence("AC")], index=["a"])
+        msa2 = TabularMSA([NoGapSequence("GT")], index=["b"])
+
+        with self.assertRaisesRegex(ValueError, r"does not define a default gap"):
+            msa1.join(msa2, how="outer")
+
     def test_ignores_metadata(self):
         msa1 = TabularMSA([DNA('AC', metadata={'id': 'a'}),
                            DNA('G.', metadata={'id': 'b'}),
@@ -3019,6 +3045,11 @@ class TestConsensus(unittest.TestCase):
 
         self.assertEqual(cons, DNA('-'))
 
+    def test_no_gap_chars(self):
+        msa = TabularMSA([NoGapSequence("A"), NoGapSequence("A")])
+
+        self.assertEqual(msa.consensus(), NoGapSequence("A"))
+
     def test_different_dtype(self):
         msa = TabularMSA([RNA('---'),
                           RNA('AG-'),
@@ -3456,8 +3487,9 @@ class TestGapFrequencies(unittest.TestCase):
     def test_no_positions_relative(self):
         msa = TabularMSA([DNA('')])
 
-        seq_freqs = msa.gap_frequencies(axis='sequence', relative=True)
-        pos_freqs = msa.gap_frequencies(axis='position', relative=True)
+        with np.errstate(divide='raise', invalid='raise'):
+            seq_freqs = msa.gap_frequencies(axis='sequence', relative=True)
+            pos_freqs = msa.gap_frequencies(axis='position', relative=True)
 
         npt.assert_array_equal(np.array([]), seq_freqs)
         npt.assert_array_equal(np.array([np.nan]), pos_freqs)
