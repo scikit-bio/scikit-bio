@@ -495,8 +495,8 @@ def _parse_single_genbank(chunks):
     locus = metadata.get("LOCUS")
     if not sequence and locus and locus["size"]:
         raise GenBankFormatError(
-            f"LOCUS declares {locus['size']} positions, but the ORIGIN section "
-            "contains no sequence data."
+            f"LOCUS {locus['locus_name']!r} declares {locus['size']} positions, "
+            "but no sequence data was found in ORIGIN."
         )
     return sequence, metadata, interval_metadata
 
