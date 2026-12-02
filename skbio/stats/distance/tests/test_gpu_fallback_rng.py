@@ -7,13 +7,12 @@
 # ----------------------------------------------------------------------------
 
 from contextlib import nullcontext
-from threading import Event, Thread
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest import TestCase
+from unittest.mock import Mock, patch
 
 import numpy as np
 import numpy.testing as npt
-import pytest
 from scipy.spatial.distance import pdist, squareform
 
 from skbio import DistanceMatrix
@@ -35,128 +34,139 @@ def _seed_and_next_draw(kind):
     return 42, lambda: None
 
 
-@pytest.mark.parametrize("succeeds", [False, True])
-def test_gpu_attempt_preserves_draws_from_shared_generator(succeeds):
-    from skbio.stats.distance._gpu import _GpuAttemptSeed
+class TestGpuFallbackRng(TestCase):
+    def test_success_commits_rng_state_and_releases_lock(self):
+        self._check_rng_transaction(succeeds=True)
 
-    rng = np.random.default_rng(42)
-    reference = np.random.default_rng(42)
-    attempt = _GpuAttemptSeed(rng)
-    started, finished = Event(), Event()
-    draws = []
+    def test_failure_preserves_rng_state_and_releases_lock(self):
+        self._check_rng_transaction(succeeds=False)
 
-    def draw():
-        started.set()
-        draws.append(rng.random())
-        finished.set()
+    def _check_rng_transaction(self, succeeds):
+        from skbio.stats.distance._gpu import _GpuAttemptSeed
 
-    worker = Thread(target=draw, daemon=True)
-    outcome = (
-        nullcontext() if succeeds else pytest.raises(RuntimeError, match="GPU failed")
-    )
-    with outcome, attempt.attempt():
-        trial = attempt.get_rng()
-        npt.assert_array_equal(trial.permutation(20), reference.permutation(20))
-        worker.start()
-        assert started.wait(timeout=5)
-        assert not finished.is_set()
-        if not succeeds:
-            raise RuntimeError("GPU failed")
-
-    worker.join(timeout=5)
-    assert finished.is_set()
-    if not succeeds:
+        rng = np.random.default_rng(42)
         reference = np.random.default_rng(42)
-        assert attempt.for_fallback() is rng
-    assert draws == [reference.random()]
-    assert rng.random() == reference.random()
-
-
-@pytest.mark.parametrize("kind", ["integer", "generator", "randomstate", "global"])
-@pytest.mark.parametrize("method", ["mantel", "permanova"])
-def test_gpu_failure_replays_permutations(method, kind, monkeypatch):
-    data = np.random.default_rng(23)
-    x = DistanceMatrix(squareform(pdist(data.normal(size=(20, 3)))))
-    if method == "mantel":
-        y = DistanceMatrix(squareform(pdist(data.normal(size=(20, 3)))))
-        module, kernel_module, stat, args = _mantel, _mantel_gpu, mantel, (x, y)
-    else:
-        grouping = np.repeat(np.arange(4), 5)
-        module, kernel_module, stat, args = (
-            _permanova,
-            _permanova_gpu,
-            permanova,
-            (x, grouping),
+        attempt = _GpuAttemptSeed(rng)
+        lock = rng.bit_generator.lock
+        outcome = (
+            nullcontext()
+            if succeeds
+            else self.assertRaisesRegex(RuntimeError, "GPU failed")
         )
+        with outcome, attempt.attempt():
+            trial = attempt.get_rng()
+            npt.assert_array_equal(trial.permutation(20), reference.permutation(20))
+            # NumPy may use a reentrant lock. Release and immediately restore
+            # this acquisition to observe ownership without a competing thread.
+            lock.release()
+            self.assertTrue(lock.acquire(blocking=False))
+            if not succeeds:
+                raise RuntimeError("GPU failed")
 
-    # Exercise the device dispatch and actual host-side permutation preparation
-    # with NumPy inputs, then fail before a GPU or optional Numba import is needed.
-    array_api = Mock(wraps=module._aac)
-    array_api.is_numpy_array.return_value = False
-    monkeypatch.setattr(module, "_aac", array_api)
-    monkeypatch.setattr(module, "_resolve_engine", Mock(return_value="numba"))
-    gpu = Mock(return_value=None)
-    monkeypatch.setattr(module, "_numba_gpu_module_for", gpu)
-    compile_kernel = Mock(side_effect=RuntimeError("injected build failure"))
-    monkeypatch.setattr(kernel_module, "_get_kernel", compile_kernel)
-    mark_unavailable = Mock()
-    monkeypatch.setattr(module, "_mark_gpu_unavailable", mark_unavailable)
-    options = {"permutations": 99, "engine": "numba"}
+        with self.assertRaises(RuntimeError):
+            lock.release()
+        if not succeeds:
+            reference = np.random.default_rng(42)
+            self.assertIs(attempt.for_fallback(), rng)
+        self.assertEqual(rng.random(), reference.random())
 
-    global_state = np.random.get_state()
-    try:
-        seed, draw = _seed_and_next_draw(kind)
-        expected = stat(*args, seed=seed, **options)
-        expected_draw = draw()
+    def test_gpu_failure_replays_permutations(self):
+        for method in ("mantel", "permanova"):
+            for kind in ("integer", "generator", "randomstate", "global"):
+                with self.subTest(method=method, seed=kind):
+                    self._check_fallback(method, kind)
 
-        gpu.return_value = object()
-        seed, draw = _seed_and_next_draw(kind)
-        actual = stat(*args, seed=seed, **options)
-        actual_draw = draw()
-    finally:
-        np.random.set_state(global_state)
+    def _check_fallback(self, method, kind):
+        data = np.random.default_rng(23)
+        x = DistanceMatrix(squareform(pdist(data.normal(size=(20, 3)))))
+        if method == "mantel":
+            y = DistanceMatrix(squareform(pdist(data.normal(size=(20, 3)))))
+            module, kernel_module, stat, args = _mantel, _mantel_gpu, mantel, (x, y)
+        else:
+            grouping = np.repeat(np.arange(4), 5)
+            module, kernel_module, stat, args = (
+                _permanova,
+                _permanova_gpu,
+                permanova,
+                (x, grouping),
+            )
 
-    compile_kernel.assert_called_once()
-    mark_unavailable.assert_called_once()
-    if method == "mantel":
-        npt.assert_array_equal(actual, expected)
-    else:
-        assert actual.equals(expected)
-    assert actual_draw == expected_draw
+        # Exercise the device dispatch and actual host-side permutation preparation
+        # with NumPy inputs, then fail before a GPU or optional Numba import is needed.
+        array_api = Mock(wraps=module._aac)
+        array_api.is_numpy_array.return_value = False
+        gpu = Mock(return_value=None)
+        compile_kernel = Mock(side_effect=RuntimeError("injected build failure"))
+        mark_unavailable = Mock()
+        options = {"permutations": 99, "engine": "numba"}
+        global_state = np.random.get_state()
+        with (
+            patch.multiple(
+                module,
+                _aac=array_api,
+                _resolve_engine=Mock(return_value="numba"),
+                _numba_gpu_module_for=gpu,
+                _mark_gpu_unavailable=mark_unavailable,
+            ),
+            patch.object(kernel_module, "_get_kernel", compile_kernel),
+        ):
+            try:
+                seed, draw = _seed_and_next_draw(kind)
+                expected = stat(*args, seed=seed, **options)
+                expected_draw = draw()
 
+                gpu.return_value = object()
+                seed, draw = _seed_and_next_draw(kind)
+                actual = stat(*args, seed=seed, **options)
+                actual_draw = draw()
+            finally:
+                np.random.set_state(global_state)
 
-@numba_code
-def test_permdisp_gpu_failure_replays_permutations(monkeypatch):
-    from skbio.stats.distance import _permdisp, _permdisp_gpu, permdisp
+        compile_kernel.assert_called_once()
+        mark_unavailable.assert_called_once()
+        if method == "mantel":
+            npt.assert_array_equal(actual, expected)
+        else:
+            self.assertTrue(actual.equals(expected))
+        self.assertEqual(actual_draw, expected_draw)
 
-    data = np.random.default_rng(23)
-    dm = DistanceMatrix(squareform(pdist(data.normal(size=(20, 3)))))
-    grouping = np.repeat(np.arange(4), 5)
-    options = {"permutations": 19, "engine": "numba", "test": "centroid"}
+    @numba_code
+    def test_permdisp_gpu_failure_replays_permutations(self):
+        from skbio.stats.distance import _permdisp, _permdisp_gpu, permdisp
 
-    array_api = Mock(wraps=_permdisp._aac)
-    array_api.is_numpy_array.return_value = False
-    monkeypatch.setattr(_permdisp, "_aac", array_api)
-    gpu = Mock(return_value=None)
-    monkeypatch.setattr(_permdisp, "_numba_gpu_module_for", gpu)
-    monkeypatch.setattr(
-        _permdisp_gpu,
-        "_get_kernel",
-        Mock(return_value=SimpleNamespace(centroid=None, median=None)),
-    )
-    order = Mock(side_effect=RuntimeError("injected failure after permutation batch"))
-    monkeypatch.setattr(_permdisp_gpu, "_group_order", order)
-    mark_unavailable = Mock()
-    monkeypatch.setattr(_permdisp, "_mark_gpu_unavailable", mark_unavailable)
+        data = np.random.default_rng(23)
+        dm = DistanceMatrix(squareform(pdist(data.normal(size=(20, 3)))))
+        grouping = np.repeat(np.arange(4), 5)
+        options = {"permutations": 19, "engine": "numba", "test": "centroid"}
 
-    expected_seed = np.random.default_rng(42)
-    expected = permdisp(dm, grouping, seed=expected_seed, **options)
+        array_api = Mock(wraps=_permdisp._aac)
+        array_api.is_numpy_array.return_value = False
+        gpu = Mock(return_value=None)
+        failure = RuntimeError("injected failure after permutation batch")
+        order = Mock(side_effect=failure)
+        mark_unavailable = Mock()
+        kernel = SimpleNamespace(centroid=None, median=None)
+        with (
+            patch.multiple(
+                _permdisp,
+                _aac=array_api,
+                _numba_gpu_module_for=gpu,
+                _mark_gpu_unavailable=mark_unavailable,
+            ),
+            patch.multiple(
+                _permdisp_gpu, _get_kernel=Mock(return_value=kernel), _group_order=order
+            ),
+        ):
+            expected_seed = np.random.default_rng(42)
+            expected = permdisp(dm, grouping, seed=expected_seed, **options)
 
-    gpu.return_value = SimpleNamespace(__name__="fake", to_device=lambda data: data)
-    actual_seed = np.random.default_rng(42)
-    actual = permdisp(dm, grouping, seed=actual_seed, **options)
+            gpu.return_value = SimpleNamespace(
+                __name__="fake", to_device=lambda data: data
+            )
+            actual_seed = np.random.default_rng(42)
+            actual = permdisp(dm, grouping, seed=actual_seed, **options)
 
-    order.assert_called_once()
-    mark_unavailable.assert_called_once()
-    assert actual.equals(expected)
-    assert actual_seed.random() == expected_seed.random()
+        order.assert_called_once()
+        mark_unavailable.assert_called_once()
+        self.assertTrue(actual.equals(expected))
+        self.assertEqual(actual_seed.random(), expected_seed.random())
