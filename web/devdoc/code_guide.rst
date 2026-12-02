@@ -317,10 +317,12 @@ Here is an example of a unit-test module structure:
     # The full license is in the file LICENSE.txt, distributed with this software.
     # ----------------------------------------------------------------------------
 
-    import numpy as np
     import unittest
 
-    from skbio.math.diversity.alpha.ace import ace
+    import numpy as np
+    import numpy.testing as npt
+
+    from skbio.diversity.alpha import ace
 
 
     class AceTests(unittest.TestCase):
@@ -334,11 +336,11 @@ Here is an example of a unit-test module structure:
             self.assertAlmostEqual(ace(np.array([12, 3, 2, 1])), 4.6)
             self.assertAlmostEqual(ace(np.array([12, 3, 6, 1, 10])), 5.62749672)
 
-        # Just returns the number of taxa when all are abundant.
-        assert_almost_equal(ace(np.array([12, 12, 13, 14])), 4.0)
+            # Just returns the number of taxa when all are abundant.
+            npt.assert_almost_equal(ace(np.array([12, 12, 13, 14])), 4.0)
 
-        # Border case: only singletons and 10-tons, no abundant taxa.
-        assert_almost_equal(ace([0, 1, 1, 0, 0, 10, 10, 1, 0, 0]), 9.35681818182)
+            # Border case: only singletons and 10-tons, no abundant taxa.
+            npt.assert_almost_equal(ace([0, 1, 1, 0, 0, 10, 10, 1, 0, 0]), 9.35681818182)
 
         def test_ace_only_rare_singletons(self):
             with self.assertRaises(ValueError):
