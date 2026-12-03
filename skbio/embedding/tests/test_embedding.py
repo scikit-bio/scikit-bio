@@ -47,6 +47,13 @@ class EmbeddingTests(TestCase):
         with self.assertRaises(NotImplementedError):
             Embedding(self.emb, self.seq).__str__()
 
+    def test_array_like(self):
+        obs = Embedding(self.emb.tolist(), list(self.seq))
+        self.assertIsInstance(obs.embedding, np.ndarray)
+        npt.assert_array_equal(obs.embedding, self.emb)
+        obs = SequenceEmbedding(self.emb.tolist(), self.seq)
+        npt.assert_array_equal(obs.embedding, self.emb)
+
     def test_assert_length(self):
         msg = "The embedding (62) must have the same length as the ids (63)."
         with self.assertRaises(ValueError) as cm:
@@ -240,13 +247,44 @@ class EmbedVecUtilityTests(TestCase):
         self.assertIsInstance(obs, OrdinationResults)
         self.assertEqual(obs.samples.shape, (3, 3))
         self.assertEqual(obs.features.shape, (3, 3))
+        data = embed_vec_to_numpy(self.seq_vectors)
+        centered = data - data.mean(axis=0)
         reconstructed = (obs.samples.values @ obs.features.values.T)
-        npt.assert_allclose(
-            reconstructed, embed_vec_to_numpy(self.seq_vectors)
-        )
+        npt.assert_allclose(reconstructed, centered, atol=1e-12)
+        exp = np.linalg.svd(centered, compute_uv=False) ** 2
+        npt.assert_allclose(obs.eigvals, exp, atol=1e-12)
+        npt.assert_allclose(obs.proportion_explained, exp / exp.sum())
+
+        obs = embed_vec_to_ordination(self.seq_vectors, center=False)
+        reconstructed = (obs.samples.values @ obs.features.values.T)
+        npt.assert_allclose(reconstructed, data)
 
         obs = embed_vec_to_ordination(self.seq_vectors, validate=False)
         self.assertIsInstance(obs, OrdinationResults)
+
+    def test_embed_vec_to_ordination_zero_variance(self):
+        # Centering leaves no variance in identical vectors or a single vector.
+        same = [SequenceVector(np.array([1., 2.]), s) for s in ("A", "C")]
+        for vecs in (same, same[:1]):
+            with self.assertRaisesRegex(ValueError, "zero total variance"):
+                embed_vec_to_ordination(vecs)
+            obs = embed_vec_to_ordination(vecs, center=False)
+            self.assertTrue(np.isfinite(obs.proportion_explained).all())
+        zero = [SequenceVector(np.zeros(2), "A")]
+        with self.assertRaisesRegex(ValueError, "zero total variance"):
+            embed_vec_to_ordination(zero, center=False)
+
+    def test_iterator_input(self):
+        # Each function must consume a one-shot iterator only once.
+        vecs = self.seq_vectors
+        npt.assert_array_equal(embed_vec_to_numpy(iter(vecs)),
+                               embed_vec_to_numpy(vecs))
+        pd.testing.assert_frame_equal(embed_vec_to_dataframe(iter(vecs)),
+                                      embed_vec_to_dataframe(vecs))
+        obs = embed_vec_to_distances(iter(vecs))
+        self.assertEqual(obs.ids, embed_vec_to_distances(vecs).ids)
+        obs = embed_vec_to_ordination(v for v in vecs)
+        self.assertListEqual(obs.samples.index.tolist(), ["ACGT", "GCTA", "TTAG"])
 
     def test_embed_vec_to_dataframe(self):
         # Test if to_dataframe returns a pandas DataFrame object
