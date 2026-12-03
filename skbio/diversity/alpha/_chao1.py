@@ -90,6 +90,10 @@ def chao1_ci(counts, bias_corrected=True, zscore=1.96):
     tuple
         Chao1 confidence interval as ``(lower_bound, upper_bound)``.
 
+    .. versionchanged:: 0.7.5
+        Replaced factor 0.24 with 0.25 in the calculation of uncorrected CI to match
+        scientific literature.
+
     See Also
     --------
     chao1
@@ -146,7 +150,7 @@ def _chao1_var_uncorrected(singles, doubles):
 
     """
     r = singles / doubles
-    return doubles * (0.5 * r**2 + r**3 + 0.24 * r**4)
+    return doubles * (0.5 * r**2 + r**3 + 0.25 * r**4)
 
 
 def _chao1_var_bias_corrected(s, d):
