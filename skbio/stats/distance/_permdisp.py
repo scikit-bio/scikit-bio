@@ -497,18 +497,18 @@ def permdisp(
     number of permutations          99
     Name: PERMDISP results, dtype: object
 
-    For a descriptive comparison, calculate the pairwise distances within each group in
-    the original matrix.
+    For a descriptive comparison, one may calculate the pairwise distances within each
+    group in the original matrix. The result shows that microbial communities in forest
+    plots are more similar to each other (smaller mean distance) than in desert plots.
 
     >>> for habitat, samples in metadata.groupby("habitat").groups.items():
     ...     dists = dm.filter(samples).condensed_form()
     ...     print(f"{habitat}: {dists.mean():.3f}")
-    forest: 0.047
     desert: 0.665
+    forest: 0.047
 
-    The pairwise distances show that microbial communities in desert plots are more
-    dissimilar to one another in this example. Also consider using :func:`permanova` to
-    or :func:`anosim` test whether the habitats differ in typical community composition.
+    One may also consider using :func:`permanova` to or :func:`anosim` test whether the
+    habitats differ in typical community composition.
 
     """
     if test not in ("centroid", "median"):
