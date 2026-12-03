@@ -77,6 +77,22 @@ class Chao1Tests(TestCase):
         obs = _chao1_var(self.no_doubles, bias_corrected=False)
         self.assertAlmostEqual(obs, 2.17 ** 2, delta=0.01)
 
+    def test_chao1_var_uncorrected_exact(self):
+        # Chao (1987) Eq. 2 / EstimateS Eq. 5: d * (0.5*r^2 + r^3 + 0.25*r^4)
+        # For self.counts: s=3, d=3, r=1 -> var = 3 * 1.75 = 5.25 (sd = 2.2913)
+        self.assertAlmostEqual(
+            _chao1_var(self.counts, bias_corrected=False), 5.25, places=12
+        )
+        # High singleton-to-doubleton ratio: s=20, d=1, r=20 -> 48200.0
+        high_r_counts = [1] * 20 + [2] + [10] * 10
+        var_obs = _chao1_var(high_r_counts, bias_corrected=False)
+        self.assertAlmostEqual(var_obs, 48200.0, places=12)
+
+        obs_ci = chao1_ci(high_r_counts, bias_corrected=False)
+        t_val = 200.0
+        k_val = np.exp(1.96 * np.sqrt(np.log(1 + 48200.0 / t_val**2)))
+        npt.assert_allclose(obs_ci, (31 + t_val / k_val, 31 + t_val * k_val))
+
 
 if __name__ == '__main__':
     main()
