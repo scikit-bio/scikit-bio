@@ -621,7 +621,8 @@ def permanova(
     Examples
     --------
     >>> import pandas as pd
-    >>> from skbio.stats.distance import DistanceMatrix, permanova
+    >>> from skbio import DistanceMatrix
+    >>> from skbio.stats.distance import permanova
 
     The following synthetic dataset consists of eight soil microbiome samples collected
     from two habitats, and the goal is to assess whether community compositions differ
@@ -647,27 +648,29 @@ def permanova(
     ...     {"habitat": ["forest"] * 4 + ["desert"] * 4}, index=ids
     ... )
 
-    Run PERMANOVA to calculate the observed pseudo-`F` statistic from the original
-    habitat labels.
+    PERMANOVA calculates the observed pseudo-`F` statistic from the original habitat
+    labels. It then compares the observed statistic with those calculated after
+    shuffling the habitat labels to obtain a permutation `p`-value. In this example,
+    the `p`-value provides evidence that community composition differs by habitat.
 
     >>> result = permanova(dm, metadata, column="habitat", permutations=999, seed=42)
-    >>> pseudo_f = result["test statistic"]
-    >>> print(f"{pseudo_f:.2f}")
-    18.04
-
-    PERMANOVA compares the observed statistic with those calculated after shuffling
-    the habitat labels to obtain a permutation `p`-value. In this example, the
-    `p`-value provides evidence that community composition differs by habitat.
-
-    >>> print(f"{result['p-value']:.3f}")
-    0.028
+    >>> result
+    method name               PERMANOVA
+    test statistic name        pseudo-F
+    sample size                       8
+    number of groups                  2
+    test statistic            18.043325
+    p-value                       0.028
+    number of permutations          999
+    Name: PERMANOVA results, dtype: object
 
     To quantify the size of the difference, one can use pseudo-`F`, sample size, and
     number of groups to calculate :math:`R^2`.
 
+    >>> f = result["test statistic"]
     >>> n = result["sample size"]
     >>> g = result["number of groups"]
-    >>> r_squared = (g - 1) * pseudo_f / ((g - 1) * pseudo_f + n - g)
+    >>> r_squared = (g - 1) * f / ((g - 1) * f + n - g)
     >>> print(f"{r_squared:.2f}")
     0.75
 
