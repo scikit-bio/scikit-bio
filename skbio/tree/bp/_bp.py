@@ -1193,8 +1193,8 @@ class BPTree(SkbioObject):
         j : int
             A node index
 
-        Note
-        ----
+        Notes
+        -----
         False is returned if i == j. A node cannot be an ancestor of itself.
 
         Returns
