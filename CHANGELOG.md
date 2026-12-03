@@ -5,6 +5,7 @@
 ### Performance enhancements
 
 * Improved FASTA writing for sequences without positional metadata, such as `skbio.io.write(seqs, format="fasta", into=fp)` ([#2690](https://github.com/scikit-bio/scikit-bio/issues/2690)).
+* The Numba `mantel` kernel for a condensed `DistanceMatrix` with `method="pearson"` now reads rows of the matrix from a dense panel, which is about 5 times faster at 10000 samples and more. It uses 4 bytes per sample per permutation of extra memory ([#2706](https://github.com/scikit-bio/scikit-bio/pull/2706)).
 
 ### Features
 
