@@ -48,13 +48,10 @@
 
 ### Miscellaneous
 
-* Added a soil microbiome example to `skbio.stats.distance.permanova`, showing how to interpret the permutation test and calculate R<sup>2</sup>.
-* Revised the `skbio.stats.distance.permdisp` example to show how to compare variation in soil microbial communities across habitats.
-* Added an example to `skbio.stats.ordination.pcoa` showing how to visualize stream invertebrate communities and interpret the ordination axes.
-* Revised the `skbio.stats.composition.dirmult_ttest` and `skbio.stats.composition.dirmult_lme` examples to show independent RNA-seq samples and longitudinal microbiome sampling, respectively.
 * Dropped support for Python 3.10 as it has reached end-of-life (EOL). scikit-bio now supports Python 3.11 through 3.14 ([#2601](https://github.com/scikit-bio/scikit-bio/pull/2601)).
 * `GrammaredSequence` subclasses may define only `definite_chars`, without defining gap or degenerate characters. When a subclass defines `gap_chars` but not `default_gap_char`, its first sorted gap character is used as the default.
 * Clarified the notion of "internal node" in `TreeNode`, which are nodes with at least one child. The root of a tree is an internal node as long as it has any children. Fixed `TreeNode.__repr__` internal node count to match this definition.
+* Added examples to the documentation of `permanova` and `pcoa`. Revised the examples of the documentation of `permdisp`, `dirmult_ttest` and `dirmult_lme` ([#2710](https://github.com/scikit-bio/scikit-bio/pull/2710)).
 * Updated the contributor guide for adding a module to show how to run its tests with pytest.
 
 
