@@ -5,9 +5,13 @@
 ### Performance enhancements
 
 * Improved FASTA writing for sequences without positional metadata, such as `skbio.io.write(seqs, format="fasta", into=fp)` ([#2690](https://github.com/scikit-bio/scikit-bio/issues/2690)).
+* The Numba `mantel` kernel for a condensed `DistanceMatrix` with `method="pearson"` now reads rows of the matrix from a dense panel, which is about 5 times faster at 10000 samples and more. It uses 4 bytes per sample per permutation of extra memory ([#2706](https://github.com/scikit-bio/scikit-bio/pull/2706)).
 
 ### Features
 
+* `skbio.stats.composition.multi_replace` now preserves the input array backend and
+  accepts `axis` and `validate` parameters ([#2661](https://github.com/scikit-bio/scikit-bio/pull/2661)).
+* Added support to `TreeNode.from_taxonomy` for parsing taxonomic lineage strings into trees with an optional `extract_rank` parameter. ([#2406](https://github.com/scikit-bio/scikit-bio/pull/2406))
 * Documented "alignment-like", an abstract for inputs that represent two or more aligned sequences ([#2627](https://github.com/scikit-bio/scikit-bio/pull/2627)). 
 * Alignment encoding now supports arbitrary hashable symbols such as strings, tuples, `None`, and `frozenset` objects while retaining the optimized ASCII path. `bytes` and `bytearray` inputs are handled directly. Documented "sequence-like", an abstract for finite, ordered sequences of hashable symbols. ([#2626](https://github.com/scikit-bio/scikit-bio/pull/2626)).
 * `PairwiseMatrix.from_iterable`, `SymmetricMatrix.from_iterable`, and `DistanceMatrix.from_iterable` accept metric-specific keyword arguments, such as `k` for `kmer_distance` ([#1394](https://github.com/scikit-bio/scikit-bio/issues/1394)).
@@ -40,6 +44,7 @@
 * Fixed `Sequence` case conversion altering characters that are not letters. `Sequence.lowercase` (used by the `lowercase` option of the FASTA and FASTQ writers) flipped the case bit of every selected character. When a lowercase mask covered non-letter positions, gaps (`-`), dots (`.`) and stop codons (`*`) were turned into control characters (e.g., `\r` and `\n`), and lowercase letters were converted to uppercase. The `lowercase` parameter of `Sequence` treated every character after `Z` as lowercase, rewriting `[`, `\`, `]`, `^`, `_`, `` ` ``, `{`, `|`, `}` and `~`. Case conversion is now restricted to the letters A-Z and a-z.
 * Fixed `permanova`, and `mantel` with the pearson or spearman method, raising on a condensed `DistanceMatrix` backed by a non-NumPy array, such as a GPU-resident one. The matrix is now expanded to full form on its own device ([#2664](https://github.com/scikit-bio/scikit-bio/pull/2664)).
 * Fixed `ace` raising `IndexError` on a sample in which all counts are zero, which aborted `alpha_diversity` for the whole table. It now returns 0 for such a sample ([#2673](https://github.com/scikit-bio/scikit-bio/pull/2673)).
+* Fixed the fourth-order coefficient in `skbio.diversity.alpha.chao1_ci` (`bias_corrected=False`) from `0.24` to `0.25` to match Chao (1987) and EstimateS equation 5.
 * Fixed `AlignPath.to_indices` with `gap="del"` raising `ValueError` on an alignment of more than 8 sequences ([#2678](https://github.com/scikit-bio/scikit-bio/pull/2678)).
 * Fixed `TreeNode.root_at_midpoint` raising `TypeError` when the path from the farther tip to the midpoint passes a branch without a length. Missing lengths are now treated as 0, as elsewhere in the method ([#2680](https://github.com/scikit-bio/scikit-bio/pull/2680)).
 
@@ -48,6 +53,7 @@
 * Dropped support for Python 3.10 as it has reached end-of-life (EOL). scikit-bio now supports Python 3.11 through 3.14 ([#2601](https://github.com/scikit-bio/scikit-bio/pull/2601)).
 * `GrammaredSequence` subclasses may define only `definite_chars`, without defining gap or degenerate characters. When a subclass defines `gap_chars` but not `default_gap_char`, its first sorted gap character is used as the default.
 * Clarified the notion of "internal node" in `TreeNode`, which are nodes with at least one child. The root of a tree is an internal node as long as it has any children. Fixed `TreeNode.__repr__` internal node count to match this definition.
+* Updated the contributor guide for adding a module to show how to run its tests with pytest.
 
 
 ## Version 0.7.4
