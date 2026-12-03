@@ -489,7 +489,7 @@ def permanova(
     :math:`n` is the number of distinct objects and :math:`g` is the number of groups.
 
     Statistical significance is assessed via a permutation test. Objects in the distance
-    matrix are assigned to groups (`grouping`) based on a categorical factor. This
+    matrix are assigned to groups (``grouping``) based on a categorical factor. This
     assignment of groups is permuted a number of times (controlled via `permutations`),
     and a pseudo-`F` statistic is computed for each permutation. Under the null
     hypothesis that the groupings of objects have no effect on the distribution of
@@ -543,14 +543,16 @@ def permanova(
 
     See Also
     --------
-    anosim
+    permdisp
     statsmodels.multivariate.manova.MANOVA
     scipy.stats.permutation_test
 
     Notes
     -----
-    See [1]_ for the original method reference, as well as ``vegan::adonis``,
-    available in R's vegan package [2]_.
+    PERMANOVA was originally introduced in [1]_. This method is also available as
+    ``adonis2`` in the R package vegan [2]_.
+
+    **Statistics**
 
     The precision of the `p`-value is dependent on the number of permutations. The
     default precision is :math:`0.001=1/(1+999)` from the default value
@@ -563,7 +565,7 @@ def permanova(
     `p`-value will be ``np.nan`` if ``permutations`` is zero.
 
     A related statistic reported by some implementations (such as
-    ``vegan::adonis``) is the :math:`R^2` value, which describes the proportion
+    ``vegan::adonis2``) is the :math:`R^2` value, which describes the proportion
     of variance in the data explained by the grouping:
 
     .. math::
@@ -577,6 +579,13 @@ def permanova(
 
     where :math:`F` is the pseudo-`F` statistic, :math:`n` is the number of
     objects, and :math:`g` is the number of groups.
+
+    PERMANOVA assesses differences in group locations (centroids) in the space
+    defined by the distance matrix. Unequal within-group dispersion can affect the
+    result, especially when group sizes differ. Use :func:`permdisp` to test for
+    differences in dispersion. A non-significant PERMDISP result means the data
+    provide limited evidence of unequal dispersion, providing additional evidence of
+    true group location differences.
 
     **Performance**
 
@@ -611,8 +620,63 @@ def permanova(
 
     Examples
     --------
-    See :mod:`skbio.stats.distance.anosim` for usage examples (both functions
-    provide similar interfaces).
+    >>> import pandas as pd
+    >>> from skbio.stats.distance import DistanceMatrix, permanova
+
+    The following synthetic dataset consists of eight soil microbiome samples collected
+    from two habitats, and the goal is to assess whether community compositions differ
+    by habitat. To begin with, we need a pairwise distance matrix between samples. It
+    can be computed from a sample-by-feature table using
+    :func:`~skbio.diversity.beta_diversity`.
+
+    >>> ids = ["f1", "f2", "f3", "f4", "d1", "d2", "d3", "d4"]
+    >>> dm = DistanceMatrix([
+    ...     [0.00, 0.08, 0.14, 0.14, 0.36, 0.40, 0.30, 0.45],
+    ...     [0.08, 0.00, 0.08, 0.18, 0.28, 0.36, 0.24, 0.41],
+    ...     [0.14, 0.08, 0.00, 0.26, 0.25, 0.38, 0.26, 0.43],
+    ...     [0.14, 0.18, 0.26, 0.00, 0.44, 0.35, 0.38, 0.50],
+    ...     [0.36, 0.28, 0.25, 0.44, 0.00, 0.22, 0.07, 0.18],
+    ...     [0.40, 0.36, 0.38, 0.35, 0.22, 0.00, 0.15, 0.15],
+    ...     [0.30, 0.24, 0.26, 0.38, 0.07, 0.15, 0.00, 0.17],
+    ...     [0.45, 0.41, 0.43, 0.50, 0.18, 0.15, 0.17, 0.00],
+    ... ], ids=ids)
+
+    And a metadata table storing habitat labels of the samples.
+
+    >>> metadata = pd.DataFrame(
+    ...     {"habitat": ["forest"] * 4 + ["desert"] * 4}, index=ids
+    ... )
+
+    Run PERMANOVA to calculate the observed pseudo-`F` statistic from the original
+    habitat labels.
+
+    >>> result = permanova(dm, metadata, column="habitat", permutations=999, seed=42)
+    >>> pseudo_f = result["test statistic"]
+    >>> print(f"{pseudo_f:.2f}")
+    18.04
+
+    PERMANOVA compares the observed statistic with those calculated after shuffling
+    the habitat labels to obtain a permutation `p`-value. In this example, the
+    `p`-value provides evidence that community composition differs by habitat.
+
+    >>> print(f"{result['p-value']:.3f}")
+    0.028
+
+    To quantify the size of the difference, one can use pseudo-`F`, sample size, and
+    number of groups to calculate :math:`R^2`.
+
+    >>> n = result["sample size"]
+    >>> g = result["number of groups"]
+    >>> r_squared = (g - 1) * pseudo_f / ((g - 1) * pseudo_f + n - g)
+    >>> print(f"{r_squared:.2f}")
+    0.75
+
+    Therefore, habitat accounts for about 75% of the variation in the observed
+    dissimilarities between samples.
+
+    Given the significant result, one may consider performing :func:`permdisp` with
+    the sample distance matrix and habitat labels to assess whether communities vary
+    more in one habitat than in the other.
 
     """
     if not isinstance(distmat, DistanceMatrix):
