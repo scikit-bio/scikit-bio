@@ -238,7 +238,7 @@ def dirmult_ttest(
 
     See Also
     --------
-    dirmult_ttest
+    dirmult_lme
     scipy.stats.ttest_ind
 
     Notes
@@ -276,27 +276,54 @@ def dirmult_ttest(
     --------
     >>> import pandas as pd
     >>> from skbio.stats.composition import dirmult_ttest
-    >>> table = pd.DataFrame([[20,  110, 100, 101, 100, 103, 104],
-    ...                       [33,  110, 120, 100, 101, 100, 102],
-    ...                       [12,  110, 100, 110, 100, 50,  90],
-    ...                       [202, 201, 9,  10, 10, 11, 11],
-    ...                       [200, 202, 10, 10, 13, 10, 10],
-    ...                       [203, 201, 14, 10, 10, 13, 12]],
-    ...                      index=['s1', 's2', 's3', 's4', 's5', 's6'],
-    ...                      columns=['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7'])
-    >>> grouping = pd.Series(['treatment', 'treatment', 'treatment',
-    ...                       'placebo', 'placebo', 'placebo'],
-    ...                      index=['s1', 's2', 's3', 's4', 's5', 's6'])
-    >>> result = dirmult_ttest(table, grouping, 'treatment', 'placebo', seed=0)
-    >>> result
-        T-statistic  Log2(FC)   CI(2.5)  CI(97.5)    pvalue    qvalue  Signif
-    b1   -17.178600 -4.991987 -7.884498 -2.293463  0.003355  0.020131    True
-    b2   -16.873187 -2.533729 -3.594590 -1.462339  0.001064  0.007446    True
-    b3     6.942727  1.627677 -1.048219  4.750792  0.021130  0.068310   False
-    b4     6.522786  1.707221 -0.467481  4.164998  0.013123  0.065613   False
-    b5     6.654142  1.528243 -1.036910  3.978387  0.019360  0.068310   False
-    b6     3.839520  1.182343 -0.702656  3.556061  0.045376  0.068310   False
-    b7     7.600734  1.480232 -0.601277  4.043888  0.017077  0.068310   False
+
+    An RNA-seq experiment compares gene expression in treated and control cell
+    cultures. The synthetic table contains raw read counts for six genes, with
+    four independently grown cultures per condition. Each row represents one
+    culture and each column represents one gene.
+
+    >>> ids = [f"s{i}" for i in range(1, 9)]
+    >>> genes = [f"gene{i}" for i in range(1, 7)]
+    >>> table = pd.DataFrame(
+    ...     [[132, 101, 16, 55, 226, 16],
+    ...      [190,  89, 15, 50, 273, 28],
+    ...      [154,  61, 12, 46, 284, 18],
+    ...      [194, 111, 15, 71, 242, 37],
+    ...      [130,  20, 10, 89, 680, 16],
+    ...      [129,  21,  6, 48, 712, 20],
+    ...      [192,  19, 11, 71, 890, 27],
+    ...      [100,  17,  6, 61, 652, 18]],
+    ...     index=ids, columns=genes,
+    ... )
+    >>> grouping = pd.Series(["control"] * 4 + ["treated"] * 4, index=ids)
+
+    Execute the function. It uses the read counts to estimate sampling
+    uncertainty and compares the treated group vs. the control group on the
+    CLR scale.
+
+    >>> result = dirmult_ttest(
+    ...     table, grouping, treatment="treated", reference="control", seed=0
+    ... )
+    >>> print(result.to_string(float_format="{:.3g}".format))
+           T-statistic  Log2(FC)  CI(2.5)  CI(97.5)   pvalue  qvalue  Signif
+    gene1      -0.0695   -0.0109   -0.826      0.73    0.644       1   False
+    gene2        -8.92     -1.91    -3.16     -0.66 0.000806 0.00403    True
+    gene3        -1.79     -0.51    -2.92      1.24    0.246   0.738   False
+    gene4         2.68     0.561   -0.465      1.66   0.0777   0.311   False
+    gene5         10.4       1.8    0.981      2.67   0.0006  0.0036    True
+    gene6        0.231    0.0687    -1.56      1.59    0.649       1   False
+
+    The negative Log2(FC) for gene 2 indicates that its relative expression is lower in
+    the treated group than in the control group. Specifically, it is about
+    :math:`2^{1.91} \approx 3.76`-fold lower. This measurement is relative to the
+    geometric mean of the six genes in each sample. Therefore, it does not
+    necessarily suggest a decrease of absolute expression. The 95% confidence interval
+    (CI) of the Log2(FC) estimate lies entirely below zero, showing strong confidence
+    of the decrease. The *q*-value (the *p*-value corrected for testing all six genes)
+    is below 0.05, suggesting statistical significance of this result.
+
+    Meanwhile, the interval for gene 3 spans zero, and its *q*-value is above 0.05,
+    suggesting that the data do not show a clear change in that gene.
 
     """
     from scipy.special import stdtr, stdtrit
@@ -604,42 +631,58 @@ def dirmult_lme(
     --------
     >>> import pandas as pd
     >>> from skbio.stats.composition import dirmult_lme
+
+    In a longitudinal fiber supplement study, each subject provides a stool
+    sample at three weekly visits during the intervention. Use the synthetic
+    count table below to ask which taxa differ between treatment arms while
+    accounting for week and the repeated samples from each subject.
+
+    >>> subjects = ["p1", "p2", "p3", "p4"]
+    >>> weeks = [1, 2, 3]
+    >>> ids = [f"{s}_w{i}" for s in subjects for i in weeks]
     >>> table = pd.DataFrame(
-    ...     [[1.00000053, 6.09924644],
-    ...      [0.99999843, 7.0000045],
-    ...      [1.09999884, 8.08474053],
-    ...      [1.09999758, 1.10000349],
-    ...      [0.99999902, 2.00000027],
-    ...      [1.09999862, 2.99998318],
-    ...      [1.00000084, 2.10001257],
-    ...      [0.9999991, 3.09998418],
-    ...      [0.99999899, 3.9999742],
-    ...      [1.10000124, 5.0001796],
-    ...      [1.00000053, 6.09924644],
-    ...      [1.10000173, 6.99693644]],
-    ...     index=['u1', 'u2', 'u3', 'x1', 'x2', 'x3', 'y1', 'y2', 'y3', 'z1',
-    ...            'z2', 'z3'],
-    ...     columns=['Y1', 'Y2'])
-    >>> metadata = pd.DataFrame(
-    ...     {'patient': [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4],
-    ...      'treatment': [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2],
-    ...      'time': [1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3],},
-    ...     index=['x1', 'x2', 'x3', 'y1', 'y2', 'y3', 'z1', 'z2', 'z3', 'u1',
-    ...            'u2', 'u3'])
-    >>> result = dirmult_lme(table, metadata, formula='time + treatment',
-    ...                      grouping='patient', seed=0, p_adjust='sidak')
-    >>> result
-      FeatureID  Covariate  Reps  Log2(FC)   CI(2.5)  CI(97.5)    pvalue  \
-    0        Y1       time   128 -0.210769 -1.532255  1.123699  0.404007
-    1        Y1  treatment   128 -0.744061 -3.401965  1.500992  0.250282
-    2        Y2       time   128  0.210769 -1.123699  1.532255  0.404007
-    3        Y2  treatment   128  0.744061 -1.500992  3.401965  0.250282
-    <BLANKLINE>
-         qvalue  Signif
-    0  0.644793   False
-    1  0.437922   False
-    2  0.644793   False
-    3  0.437922   False
+    ...     [[260,  830, 910], [530, 775, 695], [ 650, 710, 640],
+    ...      [370,  810, 820], [290, 900, 810], [1080, 525, 395],
+    ...      [175, 1030, 795], [550, 780, 670], [ 425, 895, 680],
+    ...      [420,  770, 810], [830, 645, 525], [ 755, 735, 510]],
+    ...     index=ids, columns=["taxon1", "taxon2", "taxon3"],
+    ... )
+    >>> metadata = pd.DataFrame({
+    ...     "subject": [p for p in subjects for _ in weeks],
+    ...     "week": weeks * len(subjects),
+    ...     "arm": ["control"] * 6 + ["fiber"] * 6
+    ... }, index=ids)
+
+    Execute the function with the formula ``week + arm``, which estimates a common
+    weekly trend for both arms and a difference between arms at the same week.
+    Grouping by subject gives each person a random intercept so their repeated
+    samples share a subject-specific baseline. Use 32 posterior draws to make this
+    example quick.
+
+    >>> result = dirmult_lme(
+    ...     table, metadata, formula="week + arm", grouping="subject",
+    ...     draws=32, seed=0,
+    ... )
+    >>> print(result.to_string(index=False, float_format="{:.3g}".format))
+    FeatureID    Covariate  Reps  Log2(FC)  CI(2.5)  CI(97.5)   pvalue   qvalue  Signif
+       taxon1 arm[T.fiber]    32  -0.00595   -0.926     0.906    0.951    0.951   False
+       taxon1         week    32      0.57    0.164     0.978  0.00103  0.00207    True
+       taxon2 arm[T.fiber]    32    0.0904   -0.454     0.607    0.668    0.668   False
+       taxon2         week    32    -0.202   -0.434    0.0191   0.0303   0.0607   False
+       taxon3 arm[T.fiber]    32   -0.0844   -0.568     0.404    0.675    0.675   False
+       taxon3         week    32    -0.368   -0.583    -0.146 5.78e-05 0.000116    True
+
+    The ``arm[T.fiber]`` rows compare fiber with control at the same week. None of them
+    is statistically significant, and all three confidence intervals (CIs) span zero.
+    This suggests limited evidence of a difference between arms in any taxon.
+
+    The ``week`` rows show the time trend shared by both arms. For taxon 1, a positive
+    Log2(FC) of 0.57 means that its abundance relative to the geometric mean of the
+    three taxa in each sample is :math:`2^{0.57} \approx 1.5` times as large one week
+    later. Its CI sits above zero, suggesting high confidence of the estimated
+    increase. A *q*-value (adjusted *p*-value) of 0.002 indicates statistical
+    significance of this result. It should be noted that this *q*-value accounts for
+    the two tests (week and arm) run within each taxon, but not for testing three taxa.
 
     """
     from scipy.optimize import OptimizeWarning

@@ -116,8 +116,11 @@ if NUMBA_AVAILABLE:
 
         Same as _mantel_perm_pearsonr_nb but accepts x_data in condensed
         form (1D array of length n*(n-1)/2) instead of the full 2D matrix.
-        Uses condensed_index formula to map (vrow, vcol) pairs from the
-        permuted ordering back to the 1D condensed array.
+
+        Rows of x are unpacked into a dense panel a few at a time. For each
+        permutation, only the positions whose permuted row falls in the
+        panel are summed. The inverse of the permutations is held as int32,
+        which adds half the size of perm_order.
 
         Parameters
         ----------
@@ -140,22 +143,47 @@ if NUMBA_AVAILABLE:
         mul = 1.0 / normxm
         add = -xmean / normxm
 
+        # Position of each row of x in each permutation. Stored as int32 to
+        # keep the extra memory at 4 * n_perm * n bytes (n is far below 2**31).
+        inv = np.empty((n_perm, n), dtype=np.int32)
         for p in prange(n_perm):
-            my_ps = 0.0
-            for row in range(n - 1):
-                vrow = perm_order[p, row]
-                row_start = row * (n - 1) - ((row - 1) * row) // 2
-                for icol in range(n - row - 1):
-                    col = icol + row + 1
-                    vcol = perm_order[p, col]
-                    if vrow < vcol:
-                        x_idx = vrow * n + vcol - ((vrow + 2) * (vrow + 1)) // 2
-                    else:
-                        x_idx = vcol * n + vrow - ((vcol + 2) * (vcol + 1)) // 2
-                    yval = ym_normalized[row_start + icol]
-                    xval = x_data[x_idx] * mul + add
-                    my_ps = yval * xval + my_ps
+            for i in range(n):
+                inv[p, perm_order[p, i]] = i
 
+        # Rows of x unpacked per pass; any value gives the same result. Of 32,
+        # 128 and 512, 32 was fastest for n from 2000 to 10000 on 16 cores.
+        # The panel holds panel_rows * n values.
+        panel_rows = 32
+        panel = np.empty((panel_rows, n), dtype=x_data.dtype)
+        acc = np.zeros(n_perm)
+
+        for a0 in range(0, n, panel_rows):
+            a1 = min(a0 + panel_rows, n)
+            for a in prange(a0, a1):
+                r = a - a0
+                for c in range(n):
+                    if c < a:
+                        panel[r, c] = x_data[c * n + a - ((c + 2) * (c + 1)) // 2]
+                    elif c > a:
+                        panel[r, c] = x_data[a * n + c - ((a + 2) * (a + 1)) // 2]
+                    else:
+                        panel[r, c] = 0.0
+
+            for p in prange(n_perm):
+                my_ps = acc[p]
+                for a in range(a0, a1):
+                    row = np.int64(inv[p, a])
+                    if row < n - 1:
+                        row_start = row * (n - 1) - ((row - 1) * row) // 2
+                        for icol in range(n - row - 1):
+                            col = icol + row + 1
+                            yval = ym_normalized[row_start + icol]
+                            xval = panel[a - a0, perm_order[p, col]] * mul + add
+                            my_ps = yval * xval + my_ps
+                acc[p] = my_ps
+
+        for p in range(n_perm):
+            my_ps = acc[p]
             if my_ps > 1.0:
                 my_ps = 1.0
             elif my_ps < -1.0:
@@ -482,16 +510,19 @@ def mantel(
             # ids exactly like the NumPy path; the reorder/filter stays on the
             # input's device (distmat_reorder is array-API aware).
             x, y = _order_dms(x, y, strict=strict, lookup=lookup)
+            # Both paths below need the full matrices; a condensed one is
+            # expanded on its own device.
+            x_data, y_data = x.redundant_form(), y.redundant_form()
             # With engine="numba" and a matching Numba GPU backend, run the fused
             # GPU kernel on the device-resident matrices; otherwise take the
             # backend-agnostic array-API path.
-            gpu = _numba_gpu_module_for(x.data) if engine == "numba" else None
+            gpu = _numba_gpu_module_for(x_data) if engine == "numba" else None
             if gpu is not None:
                 try:
                     return _run_mantel_gpu(
                         gpu,
-                        x.data,
-                        y.data,
+                        x_data,
+                        y_data,
                         permutations,
                         seed,
                         alternative,
@@ -502,8 +533,8 @@ def mantel(
                     # it and fall back to the array-API path (correct anywhere).
                     _mark_gpu_unavailable(x.data)
             return _mantel_stats_pearson_xp(
-                x.data,
-                y.data,
+                x_data,
+                y_data,
                 permutations,
                 seed,
                 alternative,

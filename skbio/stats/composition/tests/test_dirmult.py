@@ -53,7 +53,7 @@ class DirMultTTestTests(TestCase):
         self.grouping2 = pd.Series(['Group1'] * n + ['Group2'] * n)
 
     def test_dirmult_ttest_demo(self):
-        # The same example as in doctest
+        # Check a fixed two-group example with unequal sample totals.
         data = np.array([
             [ 20, 110, 100, 101, 100, 103, 104],
             [ 33, 110, 120, 100, 101, 100, 102],
