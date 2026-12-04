@@ -19,8 +19,9 @@ import numpy.testing as npt
 from skbio import DistanceMatrix, TreeNode
 from skbio.stats.distance import DistanceMatrixError
 from skbio.util import get_data_path
+from skbio.tree import bionj, nj
 from skbio.tree._c_nj import OPENMP, _get_num_threads, nj_minq_cy, nj_minq_cy_p
-from skbio.tree._nj import bionj, nj, _bionj, _nj, _tree_from_linkmat
+from skbio.tree._nj import _bionj, _nj, _tree_from_linkmat
 
 
 class NjTests(TestCase):
@@ -727,7 +728,7 @@ class NjParallelParamTests(TestCase):
 
     def test_default_matches_explicit(self):
         data = self._dm()
-        npt.assert_array_equal(_nj(data.copy()), _nj(data.copy(), parallel=128))
+        npt.assert_array_equal(_nj(data.copy()), _nj(data.copy(), parallel=256))
 
     def test_dispatch_respects_parameter(self):
         # patch the parallel kernel to raise, proving which path runs; on
@@ -745,7 +746,7 @@ class NjParallelParamTests(TestCase):
                 with self.assertRaises(AssertionError):
                     _nj(data.copy(), parallel=True)
                 with self.assertRaises(AssertionError):
-                    _nj(data.copy())  # default threshold 128 <= 600
+                    _nj(data.copy())  # default threshold 256 <= 600
             else:
                 _nj(data.copy(), parallel=True)  # silently serial
 
@@ -831,7 +832,7 @@ def _bionj_reference(data):
         L_i = d_ij / 2 + delta
         L_j = d_ij / 2 - delta
         v_ij = V[(i, j)]
-        if v_ij > 0:
+        if v_ij != 0:
             lam = 0.5 + (vsums[j] - vsums[i]) / (2 * (m - 2) * v_ij)
             lam = min(1.0, max(0.0, lam))
         else:
@@ -1013,6 +1014,35 @@ class BionjTests(TestCase):
             [4.0, 5.0, 0.0, 0.0]])
         npt.assert_array_equal(obs, _nj(np.array(data, float)))
 
+    def test_negative_pair_variance_matches_fastme(self):
+        # severe triangle-inequality violation produces a negative intermediate
+        # variance v_ij < 0 at the second join (n = 5); guarding only v_ij == 0
+        # matches Gascuel's original BIONJ, FastME 2.1.6.3, and DecentTree
+        data = [[0, 64, 125, 125, 64, 8],
+                [64, 0, 27, 27, 27, 1],
+                [125, 27, 0, 125, 125, 27],
+                [125, 27, 125, 0, 125, 27],
+                [64, 27, 125, 125, 0, 1],
+                [8, 1, 27, 27, 1, 0]]
+        names = list("abcdef")
+        dm = DistanceMatrix(data, names)
+        obs = bionj(dm, neg_as_zero=False)
+        exp = TreeNode.read(io.StringIO(
+            "(((b:-31.39467558,d:58.39467558):3.83007812,c:58.66992187):"
+            "24.82747396,(e:26.5,a:37.5):10.44791667,f:-37.60416667);"
+        ))
+        self.assertEqual(obs.compare_rfd(exp, rooted=False), 0.0)
+        npt.assert_allclose(
+            obs.cophenet(endpoints=names).data,
+            exp.cophenet(endpoints=names).data,
+            atol=1e-6,
+        )
+        npt.assert_allclose(
+            _bionj(np.array(data, float)),
+            _bionj_reference(np.array(data, float)),
+            rtol=1e-9, atol=1e-9,
+        )
+
     def test_exact_ties(self):
         # with all distances equal, every pair ties and the variance sums are
         # equal, so the weighting is 1/2 and the result matches NJ
@@ -1038,13 +1068,27 @@ class BionjTests(TestCase):
             self.assertGreaterEqual(node.length, 0)
 
     def test_float32(self):
+        # exact integer additive fixture reproduces full linkage to float32
         data = np.array(self.dm1, np.float64)
         exp = _bionj(data.copy())
         obs = _bionj(data.astype(np.float32).copy())
-        # single precision reproduces the join order and the lengths to its
-        # own precision; the topology is identical
+        self.assertEqual(obs.dtype, np.float32)
         npt.assert_array_equal(obs[:, :2], exp[:, :2])
         npt.assert_allclose(obs, exp, rtol=1e-5, atol=1e-5)
+
+        # larger non-additive fixture preserves dtype, matches joins down to
+        # n = 5 (n = 4 has the complementary-pair tie), and matches topology
+        noisy = self._noisy(25, 100)
+        exp_n = _bionj(noisy.copy())
+        obs_n = _bionj(noisy.astype(np.float32).copy())
+        self.assertEqual(obs_n.dtype, np.float32)
+        k = noisy.shape[0] - 4
+        npt.assert_array_equal(obs_n[:k, :2], exp_n[:k, :2])
+        npt.assert_allclose(obs_n[:k], exp_n[:k], rtol=1e-4, atol=1e-4)
+        names = [str(i) for i in range(noisy.shape[0])]
+        t1 = _tree_from_linkmat(obs_n, names, rooted=False)
+        t2 = _tree_from_linkmat(exp_n, names, rooted=False)
+        self.assertEqual(t1.compare_rfd(t2, rooted=False), 0.0)
 
     def test_inplace(self):
         dm = DistanceMatrix(self.dm3, [str(i) for i in range(6)])

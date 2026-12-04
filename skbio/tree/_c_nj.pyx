@@ -16,15 +16,11 @@ cdef extern from *:
     """
     #ifdef _OPENMP
         #include <omp.h>
-        int _nj_get_max_threads() { return omp_get_max_threads(); }
+        #define SKBIO_NJ_OPENMP 1
+        static inline int _nj_get_max_threads(void) { return omp_get_max_threads(); }
     #else
-        int _nj_get_max_threads() { return 1; }
-    #endif
-
-    #ifdef _OPENMP
-    #define SKBIO_NJ_OPENMP 1
-    #else
-    #define SKBIO_NJ_OPENMP 0
+        #define SKBIO_NJ_OPENMP 0
+        static inline int _nj_get_max_threads(void) { return 1; }
     #endif
     """
     int _nj_get_max_threads()
@@ -115,14 +111,19 @@ cdef inline void _row_min(floating[:, :] dm, floating[::1] sums, Py_ssize_t i,
     cdef Py_ssize_t j
     cdef floating q_plus
     cdef floating min_v = <floating>INFINITY
-    cdef Py_ssize_t min_j = i + 1
+    # Writing to vals[i] / jidx[i] inside the branch prevents GCC from
+    # if-converting the check into a branchless minsd/cmova pair, whose
+    # loop-carried 4-cycle minsd latency cuts per-thread throughput roughly in
+    # half. Updates occur only O(log n) times per row, so the conditional
+    # branch predicts nearly perfectly.
+    vals[i] = min_v
+    jidx[i] = i + 1
     for j in range(i + 1, n):
         q_plus = dm[i, j] * n_2 - sums[j]
         if q_plus < min_v:
             min_v = q_plus
-            min_j = j
-    vals[i] = min_v
-    jidx[i] = min_j
+            vals[i] = q_plus
+            jidx[i] = j
 
 
 def nj_minq_cy_p(floating[:, :] dm, floating[::1] sums,
@@ -136,7 +137,7 @@ def nj_minq_cy_p(floating[:, :] dm, floating[::1] sums,
     sums : (N,) ndarray
         Distance sum vector.
     vals : (N,) ndarray
-        Scratch space for per-row minimum q values. May be reused across calls;
+        Scratch space for per-row minimum q values. May be reused across calls.
     jidx : (N,) ndarray
         Scratch space for per-row minimum positions.
 
@@ -161,10 +162,10 @@ def nj_minq_cy_p(floating[:, :] dm, floating[::1] sums,
     Rows of the upper triangle are processed in mirrored pairs: group ``g``
     scans rows ``g`` and ``n - 2 - g`` together, whose combined length is
     ``n`` regardless of ``g``, so every group carries the same amount of work
-    and can be handed to threads in round-robin order (static scheduling with
-    a chunk size of one, which measured fastest among static, dynamic and
-    chunked-static schedules). Each group writes one slot per row; nothing is
-    shared or reduced inside the parallel loop.
+    and can be partitioned into contiguous static chunks across threads
+    (avoiding false sharing on adjacent slots of ``vals`` and ``jidx``). Each
+    group writes one slot per row; nothing is shared or reduced inside the
+    parallel loop.
 
     The row slots are then combined by a serial loop over rows in increasing
     order, which replays exactly the comparisons and floating-point
@@ -180,7 +181,7 @@ def nj_minq_cy_p(floating[:, :] dm, floating[::1] sums,
     cdef floating min_q = <floating>INFINITY
     cdef floating min_q_plus
 
-    for g in prange(n // 2, nogil=True, schedule='static', chunksize=1):
+    for g in prange(n // 2, nogil=True, schedule='static'):
         _row_min(dm, sums, g, n_2, vals, jidx)
         i2 = n - 2 - g
         if i2 != g:

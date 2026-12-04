@@ -17,10 +17,11 @@ from ._utils import _validate_dm
 
 # Minimum number of active clusters for the parallel Q-minimum kernel to pay
 # off over the serial one; the default value of the hidden `parallel` parameter
-# of nj. Measured on paired-row OpenMP scans (see benchmarks in the NJ/BioNJ
-# project): below this size, the parallel region and per-row slot overheads
-# exceed the parallel savings at every tested thread count (2, 4 and 8).
-_PARALLEL_MIN_N = 128
+# of nj and bionj. Measured on mirrored-row OpenMP scans across 2 to 32
+# threads: at 256 active clusters every tested thread count beats serial, while
+# below 256 OpenMP fork/join overhead can outweigh the parallel savings on
+# multi-core systems.
+_PARALLEL_MIN_N = 256
 
 
 @params_aliased([("neg_as_zero", "disallow_negative_branch_length", "0.6.3", True)])
@@ -70,6 +71,7 @@ def nj(
 
     See Also
     --------
+    bionj
     bme
     upgma
     TreeNode.root_at_midpoint
@@ -107,7 +109,7 @@ def nj(
 
     This function utilizes parallelization to improve efficiency. By default, it
     parallelizes the minimum-Q search when the number of remaining clusters is at least
-    128, an empirically determined threshold that can be modified by setting the hidden
+    256, an empirically determined threshold that can be modified by setting the hidden
     parameter ``parallel`` (e.g., ``parallel=1000``). Setting it to ``True`` always
     enables parallelization regardless of problem size. Setting it to ``False``
     disables parallelization completely. Parallelization requires scikit-bio to be
@@ -168,16 +170,7 @@ def nj(
         )
         _warn_deprecated(nj, "0.6.3", msg)
 
-    _validate_dm(dm)
-    taxa = list(dm.ids)
-
-    # convert to redundant form for now
-    if dm._flags["CONDENSED"]:
-        dm = DistanceMatrix(dm)
-
-    dm_ = dm.data
-    if not inplace:
-        dm_ = dm_.copy()
+    dm_, taxa = _prepare_dm(dm, inplace)
 
     lm = _nj(dm_, **kwargs)
 
@@ -188,7 +181,7 @@ def nj(
 
 
 def bionj(dm, neg_as_zero=True, inplace=False, **kwargs):
-    r"""Perform balanced neighbor joining (BioNJ) for phylogenetic reconstruction.
+    r"""Perform BioNJ for phylogenetic reconstruction.
 
     .. versionadded:: 0.7.5
 
@@ -217,13 +210,13 @@ def bionj(dm, neg_as_zero=True, inplace=False, **kwargs):
 
     Notes
     -----
-    Balanced neighbor joining (BioNJ) [1]_ is a variant of neighbor joining
-    (:func:`nj`) that accounts for the expected variance of evolutionary distance
-    estimates. Both methods select the pair of clusters to join by minimizing the
-    same Q criterion. They differ in how the distance matrix is reduced after a
-    join: NJ averages the distances of the two joined clusters, while BioNJ takes a
-    weighted average whose weighting factor is chosen to minimize the variance of
-    the new cluster's distances, thereby down-weighting less reliable estimates.
+    BioNJ [1]_ is a variant of neighbor joining (:func:`nj`) that accounts for the
+    expected variance of evolutionary distance estimates. Both methods select the pair
+    of clusters to join by minimizing the same Q criterion. They differ in how the
+    distance matrix is reduced after a join: NJ averages the distances of the two
+    joined clusters, while BioNJ takes a weighted average whose weighting factor is
+    chosen to minimize the variance of the new cluster's distances, thereby
+    down-weighting less reliable estimates.
 
     Under the simple variance model of [1]_, the variance of a distance estimate is
     proportional to the distance itself, so the distance matrix doubles as the
@@ -264,20 +257,51 @@ def bionj(dm, neg_as_zero=True, inplace=False, **kwargs):
     >>> ids = list('abcde')
     >>> dm = DistanceMatrix(data, ids)
 
-    Construct the balanced neighbor joining tree representing the relationship
-    between those taxa. This is returned as a TreeNode object.
+    Construct the BioNJ tree representing the relationship between those taxa.
+    This is returned as a TreeNode object.
 
     >>> tree = bionj(dm)
     >>> print(tree.ascii_art())
-                              /-a
-                    /--------|
-          /--------|          \-b
-         |         |
-         |          \-c
+                                  /-a
+                        /--------|
+              /--------|          \-b
+             |         |
+             |          \-c
     ---------|
-         |--e
-         |
-          \-d
+             |--e
+             |
+              \-d
+
+    """
+    dm_, taxa = _prepare_dm(dm, inplace)
+
+    lm = _bionj(dm_, **kwargs)
+
+    tree = _tree_from_linkmat(lm, taxa, rooted=False, neg_as_zero=neg_as_zero)
+    return tree
+
+
+def _prepare_dm(dm, inplace):
+    r"""Validate a distance matrix and prepare working data for tree building.
+
+    Parameters
+    ----------
+    dm : DistanceMatrix
+        Input distance matrix.
+    inplace : bool
+        Whether the working data may be the caller's own buffer.
+
+    Returns
+    -------
+    (ndarray, list of str)
+        The working data (the caller's buffer if ``inplace`` is True, otherwise
+        an independent copy), and the taxon names in matrix order.
+
+    Notes
+    -----
+    A condensed distance matrix is expanded into a new redundant-form matrix
+    first, so the working data is always square; with ``inplace``, only the
+    expanded copy may be mutated, never the caller's condensed buffer.
 
     """
     _validate_dm(dm)
@@ -290,11 +314,125 @@ def bionj(dm, neg_as_zero=True, inplace=False, **kwargs):
     dm_ = dm.data
     if not inplace:
         dm_ = dm_.copy()
+    return dm_, taxa
 
-    lm = _bionj(dm_, **kwargs)
 
-    tree = _tree_from_linkmat(lm, taxa, rooted=False, neg_as_zero=neg_as_zero)
-    return tree
+def _agglomerate(dm, sums, reduce, parallel=_PARALLEL_MIN_N, state=()):
+    r"""Shared agglomeration driver for the NJ family of algorithms.
+
+    Parameters
+    ----------
+    dm : (N, N) ndarray
+        Distance matrix. Manipulated in place.
+    sums : (N,) ndarray
+        Distance sums. Manipulated in place.
+    reduce : callable
+        Method-specific reduction, called once per iteration as
+        ``reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_, *state)`` with the
+        active memory views ``dm_ = dm[:n, :n]`` and ``sums_ = sums[:n]``,
+        the selected pair ``(i, j)``, and the branch lengths of the two
+        joined clusters, all computed from the pre-merge matrices. It must
+        update ``dm_`` and ``sums_`` in place, keeping the merged cluster in
+        slot ``i`` and moving the last active cluster into slot ``j``.
+    parallel : bool or int, optional
+        Control the parallel minimum-Q search: an integer is the number of
+        active clusters beyond which the parallel kernel is used (4 means
+        always, as the agglomeration loop starts at four clusters), ``True``
+        means always, and a falsy value disables parallelization. The
+        setting is honored only when scikit-bio is built with OpenMP and
+        more than one thread is available; the number of threads itself is
+        controlled by the environment, not by this parameter.
+    state : tuple, optional
+        Extra per-method arrays forwarded to ``reduce`` after the common
+        arguments (the variance matrix and its sums for BioNJ).
+
+    Returns
+    -------
+    ndarray of shape (N - 1, 4)
+        Linkage matrix representing the tree.
+
+    Notes
+    -----
+    This driver holds everything the NJ-family methods share: the iterative
+    minimum-Q pair selection (the same Cython kernels and dispatch as the
+    public functions), the branch lengths computed from the pre-merge
+    distances and row sums, the linkage and cluster-index bookkeeping, and
+    the final-three-taxon construction. It reuses ``dm`` in place during
+    iteration, allocating only *O*\ (*N*) scratch arrays for the linkage matrix
+    and (when parallelized) per-row Q minima. Method-specific arithmetic lives
+    entirely in the ``reduce`` callable.
+
+    """
+    N = n = dm.shape[0]  # dimension
+    idxs = np.arange(N)  # cluster indices
+    lm = np.empty((N - 1, 4), dtype=dm.dtype)  # linkage matrix
+
+    # Determine the parallelization plan: with OpenMP compiled in and more
+    # than one thread available, the parallel Q-minimum kernel is used once
+    # the active dimension reaches `parallel` clusters (4 means always, as
+    # the agglomeration loop starts at four). A falsy `parallel` disables
+    # parallelization entirely. The check and the scratch buffers are hoisted
+    # out of the agglomeration loop; the per-iteration dispatch then only
+    # compares the active dimension against the threshold. The thread count
+    # itself is not managed here; it follows OpenMP's environment settings.
+    if OPENMP and _get_num_threads() > 1 and parallel:
+        par_n = max(4, parallel)
+        if par_n <= N:
+            qmin = np.empty(N, dtype=dm.dtype)
+            qarg = np.empty(N, dtype=np.intp)
+    else:
+        par_n = N + 1  # above any active dimension: never parallel
+
+    # Iteratively merge taxa until there are three left.
+    while n > 3:
+        # Create memory views of currently relevant array areas.
+        dm_ = dm[:n, :n]
+        sums_ = sums[:n]
+        idxs_ = idxs[:n]
+
+        # Find the minimum value of the Q-matrix and return its position (i, j).
+        #   Q(i, j) = (n - 2) d(i, j) - \sum d(i) - \sum d(j)
+        # The function call avoids constructing the entire Q-matrix, but instead
+        # computes values and finds the minimum as the computation goes. The
+        # parallel kernel computes the same quantity on mirrored row pairs and
+        # returns the identical selection; it is used while the active
+        # dimension is at or above the parallelization threshold.
+        if n >= par_n:
+            i, j = nj_minq_cy_p(dm_, sums_, qmin, qarg)
+        else:
+            i, j = nj_minq_cy(dm_, sums_)
+
+        # Compute the branch lengths of taxa i and j from the pre-merge
+        # distances and row sums, before the reduction writes anything:
+        #   \delta = (\sum d(i) - \sum d(j)) / (2(n - 2))
+        #   L(i) = d(i, j) / 2 + \delta
+        #   L(j) = d(i, j) / 2 - \delta
+        d_ij_ = dm_[i, j] / 2
+        delta_ = (sums_[i] - sums_[j]) / (2 * n - 4)
+        L_i = d_ij_ + delta_
+        L_j = d_ij_ - delta_
+
+        # Hand over to the method-specific reduction.
+        reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_, *state)
+
+        # Store the taxa and branch lengths to the linkage matrix.
+        lm[N - n] = idxs_[i], idxs_[j], L_i, L_j
+
+        # Update cluster indices. Specifically, position i will have the new
+        # cluster index. Meanwhile, position j will be replaced with the last
+        # cluster.
+        idxs_[i] = 2 * N - n
+        idxs_[j] = idxs_[n - 1]
+
+        n -= 1
+
+    # Perform final calculation on the three remaining taxa. They will become
+    # children of the root node, and the entire tree is unrooted.
+    L_0 = (dm[0, 1] + dm[0, 2] - dm[1, 2]) / 2
+    lm[N - 3] = idxs[1], idxs[2], dm[0, 1] - L_0, dm[0, 2] - L_0
+    lm[N - 2] = idxs[0], 2 * N - 3, L_0, 0
+
+    return lm
 
 
 def _nj(dm, parallel=_PARALLEL_MIN_N):
@@ -325,118 +463,64 @@ def _nj(dm, parallel=_PARALLEL_MIN_N):
     preserved.
 
     """
-    # This function re-uses the original array space during iteration, without creating
-    # additional intermediate arrays. Therefore, it is memory-efficient, and avoids the
-    # time overhead of allocating new memory space.
+    return _agglomerate(dm, dm.sum(axis=0), _nj_reduce, parallel)
 
-    # This function only operates on arrays of numbers, therefore it can be further
-    # Cythonized. However, Cythonization did not bring significant performance gain in
-    # tests, likely because all operations already utilize NumPy APIs. That being said,
-    # further optimization and testing should be convenient.
 
-    N = n = dm.shape[0]  # dimension
-    sums = dm.sum(axis=0)  # distance sums
-    idxs = np.arange(N)  # cluster indices
-    lm = np.empty((N - 1, 4), dtype=dm.dtype)  # linkage matrix
+def _nj_reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_):
+    r"""Reduce the active matrices after a canonical NJ join.
 
-    # Determine the parallelization plan: with OpenMP compiled in and more
-    # than one thread available, the parallel Q-minimum kernel is used once
-    # the active dimension reaches `parallel` clusters (4 means always, as
-    # the agglomeration loop starts at four). A falsy `parallel` disables
-    # parallelization entirely. The check and the scratch buffers are hoisted
-    # out of the agglomeration loop; the per-iteration dispatch then only
-    # compares the active dimension against the threshold. The thread count
-    # itself is not managed here; it follows OpenMP's environment settings.
-    if OPENMP and _get_num_threads() > 1 and parallel:
-        par_n = max(4, parallel)
-        qmin = np.empty(N, dtype=dm.dtype)
-        qarg = np.empty(N, dtype=np.intp)
-    else:
-        par_n = N + 1  # above any active dimension: never parallel
+    Parameters
+    ----------
+    dm_, sums_ : ndarray
+        Active memory views of the distance matrix and its row sums.
+    i, j : int
+        Positions of the joined pair; the merged cluster stays in slot ``i``.
+    n : int
+        Current number of active clusters.
+    L_i, L_j : float
+        Branch lengths of the two joined clusters (already recorded in the
+        linkage matrix; not needed by this reduction).
+    d_ij_ : float
+        Half the pre-merge distance d(i, j).
 
-    # Iteratively merge taxa until there are three left.
-    while n > 3:
-        # Create memory views of currently relevant array areas.
-        dm_ = dm[:n, :n]
-        sums_ = sums[:n]
-        idxs_ = idxs[:n]
+    Notes
+    -----
+    Taxa i and j are merged into a cluster {i, j}. The updated distance from
+    the cluster to any other taxon k is:
+        d({i, j}, k) = (d(i, k) + d(j, k) - d(i, j)) / 2
+    We first compute (d(i, k) + d(j, k)) / 2 and save the results in row i.
+    """
+    dm_[i] += dm_[j]
+    dm_[i] /= 2
 
-        # Find the minimum value of the Q-matrix and return its position (i, j).
-        #   Q(i, j) = (n - 2) d(i, j) - \sum d(i) - \sum d(j)
-        # The function call avoids constructing the entire Q-matrix, but instead
-        # computes values and finds the minimum as the computation goes. The
-        # parallel kernel computes the same quantity on mirrored row pairs and
-        # returns the identical selection; it is used while the active
-        # dimension is at or above the parallelization threshold.
-        if n >= par_n:
-            i, j = nj_minq_cy_p(dm_, sums_, qmin, qarg)
-        else:
-            i, j = nj_minq_cy(dm_, sums_)
+    # The previously calculated sums can be updated for re-use. Specifically, for
+    # taxon k, there is:
+    #   new sum = old sum - d(i, k) - d(j, k) + d({i,j}, k)
+    #           = old sum - d(i, k) - d(j, k) + (d(i, k) + d(j, k) - d(i, j)) / 2
+    #           = old sum - (d(i, k) + d(j, k)) / 2 - d(i, j) / 2
+    # We already have (d(i, k) + d(j, k)) / 2 stored in row i, therefore:
+    sums_[:] -= dm_[i]
+    sums_[:] -= d_ij_
 
-        # Get half of the original distance at (i, j).
-        d_ij_ = dm[i, j] / 2
+    # Now complete the calculation of the updated distances d({i, j}, k).
+    dm_[i] -= d_ij_
 
-        # Taxa i and j will be merged into a cluster {i, j}. The updated distance from
-        # cluster to any other taxon k is:
-        #   d({i, j}, k) = (d(i, k) + d(j, k) - d(i, j)) / 2
-        # We first compute (d(i, k) + d(j, k)) / 2 and save the results in row i.
-        dm_[i] += dm_[j]
-        dm_[i] /= 2
+    # Update column i to match row i.
+    dm_[:, i] = dm_[i]
 
-        # Compute branch lengths of taxa i and j.
-        #   \delta = (\sum d(i) - \sum d(j)) / (2(n - 2))
-        #   L(i) = d(i, j) / 2 + \delta
-        #   L(j) = d(i, j) / 2 - \delta
-        delta_ = (sums_[i] - sums_[j]) / (2 * n - 4)
-        L_i = d_ij_ + delta_
-        L_j = d_ij_ - delta_
+    # Because two taxa have been merged into one cluster, we will shrink the
+    # distance matrix from (n, n) to (n - 1, n - 1). Specifically, we will move
+    # the last row/column (index: n - 1) to row/column j.
+    n_1 = n - 1
+    dm_[j] = dm_[n_1]
+    dm_[:, j] = dm_[:, n_1]
 
-        # The previously calculated sums can be updated for re-use. Specifically, for
-        # taxon k, there is:
-        #   new sum = old sum - d(i, k) - d(j, k) + d({i,j}, k)
-        #           = old sum - d(i, k) - d(j, k) + (d(i, k) + d(j, k) - d(i, j)) / 2
-        #           = old sum - (d(i, k) + d(j, k)) / 2 - d(i, j) / 2
-        # We already have (d(i, k) + d(j, k)) / 2 stored in row i, therefore:
-        sums_[:] -= dm_[i]
-        sums_[:] -= d_ij_
+    # Also move the last sum to j.
+    sums_[j] = sums_[n_1]
 
-        # Now complete the calculation of the updated distances d({i, j}, k).
-        dm_[i] -= d_ij_
-
-        # Update column i to match row i.
-        dm_[:, i] = dm_[i]
-
-        # Because two taxa have been merged into one cluster, we will shrink the
-        # distance matrix from (n, n) to (n - 1, n - 1). Specifically, we will move
-        # the last row/column (index: n - 1) to row/column j.
-        n_1 = n - 1
-        dm_[j] = dm_[n_1]
-        dm_[:, j] = dm_[:, n_1]
-
-        # Also move the last sum to j.
-        sums_[j] = sums_[n_1]
-
-        # Then calculate the updated sum at i (now cluster {i, j}), which is the sum
-        # of the updated distances.
-        sums_[i] = dm_[i, :n_1].sum()
-
-        # Store the taxa and branch lengths to the linkage matrix.
-        lm[N - n] = idxs_[i], idxs_[j], L_i, L_j
-
-        # Update cluster indices. Specifically, position i will have the new cluster
-        # index. Meanwhile, position j will be replaced with the last cluster.
-        idxs_[i] = 2 * N - n
-        idxs_[j] = idxs_[n_1]
-
-        n -= 1
-
-    # Perform final calculation on the three remaining taxa. They will become children
-    # of the root node, and the entire tree is unrooted.
-    L_0 = (dm[0, 1] + dm[0, 2] - dm[1, 2]) / 2
-    lm[N - 3] = idxs[1], idxs[2], dm[0, 1] - L_0, dm[0, 2] - L_0
-    lm[N - 2] = idxs[0], 2 * N - 3, L_0, 0
-
-    return lm
+    # Then calculate the updated sum at i (now cluster {i, j}), which is the sum
+    # of the updated distances.
+    sums_[i] = dm_[i, :n_1].sum()
 
 
 def _bionj(dm, parallel=_PARALLEL_MIN_N):
@@ -468,132 +552,111 @@ def _bionj(dm, parallel=_PARALLEL_MIN_N):
     and never aliases the distance matrix.
 
     """
-    N = n = dm.shape[0]  # dimension
     sums = dm.sum(axis=0)  # distance sums
-    idxs = np.arange(N)  # cluster indices
-    lm = np.empty((N - 1, 4), dtype=dm.dtype)  # linkage matrix
 
     # Estimated variances of the distances between clusters. Under the simple
     # model of Gascuel (1997), the variance of a distance estimate is
-    # proportional to the distance itself. The proportionality constant cancels
-    # out of the weighting factor below, so the distance matrix doubles as the
-    # initial variance matrix.
+    # proportional to the distance itself. The proportionality constant
+    # cancels out of the weighting factor of the reduction, so the distance
+    # matrix doubles as the initial variance matrix.
     var = dm.copy()
-    vsums = var.sum(axis=0)  # variance sums
+    vsums = sums.copy()  # variance sums (initially identical to distance sums)
 
-    # Parallelization plan, as in _nj.
-    if OPENMP and _get_num_threads() > 1 and parallel:
-        par_n = max(4, parallel)
-        qmin = np.empty(N, dtype=dm.dtype)
-        qarg = np.empty(N, dtype=np.intp)
+    return _agglomerate(dm, sums, _bionj_reduce, parallel, state=(var, vsums))
+
+
+def _bionj_reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_, var, vsums):
+    r"""Reduce the active matrices after a BioNJ join.
+
+    Parameters
+    ----------
+    dm_, sums_ : ndarray
+        Active memory views of the distance matrix and its row sums.
+    i, j : int
+        Positions of the joined pair; the merged cluster stays in slot ``i``.
+    n : int
+        Current number of active clusters.
+    L_i, L_j : float
+        Branch lengths of the two joined clusters, needed for the weighted
+        reduction below.
+    d_ij_ : float
+        Half the pre-merge distance d(i, j) (not needed by this reduction;
+        kept for signature uniformity with the NJ reduction).
+    var, vsums : ndarray
+        The full variance matrix and its row sums, sliced to the active
+        window here and updated in place alongside the distances.
+
+    Notes
+    -----
+    Weighting factor: among all reductions of the form
+        d(u, k) = lam * d(i, k) + (1 - lam) * d(j, k)
+                  - lam * L_i - (1 - lam) * L_j
+    the one that minimizes the variance of the new cluster's distances is
+    (Gascuel, 1997):
+        lam = 1/2 + (vsum_j - vsum_i) / (2 * (n - 2) * v_ij)
+    restricted to [0, 1]. When ``v_ij == 0``, the reduction falls back to the
+    plain NJ average (``lam = 0.5``) to avoid division by zero, matching the
+    original BIONJ implementation, FastME, and DecentTree.
+    """
+    var_ = var[:n, :n]
+    vsums_ = vsums[:n]
+    v_ij = var_[i, j]
+
+    if v_ij != 0:
+        lam = 0.5 + (vsums_[j] - vsums_[i]) / (2 * (n - 2) * v_ij)
+        lam = min(1.0, max(0.0, lam))
     else:
-        par_n = N + 1  # above any active dimension: never parallel
+        lam = 0.5
 
-    # Iteratively merge taxa until there are three left.
-    while n > 3:
-        # Create memory views of currently relevant array areas.
-        dm_ = dm[:n, :n]
-        sums_ = sums[:n]
-        var_ = var[:n, :n]
-        vsums_ = vsums[:n]
-        idxs_ = idxs[:n]
+    # Reduced distances and variances from the new cluster u (kept in slot
+    # i) to every other cluster, following Gascuel (1997):
+    #   d(u, k) = lam * d(i, k) + (1 - lam) * d(j, k)
+    #             - (lam * L_i + (1 - lam) * L_j)
+    #   v(u, k) = lam * v(i, k) + (1 - lam) * v(j, k)
+    #             - lam * (1 - lam) * v(i, j)
+    # The entries at k = i, j are placeholders; they are fixed by the
+    # zeroing, mirroring and compaction below.
+    c = lam * L_i + (1 - lam) * L_j
+    row_d = lam * dm_[i] + (1 - lam) * dm_[j] - c
+    row_v = lam * var_[i] + (1 - lam) * var_[j] - lam * (1 - lam) * v_ij
 
-        # Find the minimum value of the Q-matrix and return its position (i, j).
-        # This is the same selection as in neighbor joining: BioNJ differs from
-        # NJ only in the reduction that follows.
-        if n >= par_n:
-            i, j = nj_minq_cy_p(dm_, sums_, qmin, qarg)
-        else:
-            i, j = nj_minq_cy(dm_, sums_)
+    # Update the sums of every surviving cluster while rows i and j still
+    # hold the pre-merge values:
+    #   s_k = s_k - d(i, k) - d(j, k) + d(u, k)
+    # The entries this leaves in slots i and j are meaningless; both slots
+    # are overwritten below. The same applies to the variance sums.
+    sums_ -= dm_[i]
+    sums_ -= dm_[j]
+    sums_ += row_d
+    vsums_ -= var_[i]
+    vsums_ -= var_[j]
+    vsums_ += row_v
 
-        # Save every scalar needed from the pre-merge matrices before any
-        # in-place writes.
-        d_ij = dm_[i, j]
-        d_ij_ = d_ij / 2
-        delta_ = (sums_[i] - sums_[j]) / (2 * n - 4)
-        L_i = d_ij_ + delta_
-        L_j = d_ij_ - delta_
-        v_ij = var_[i, j]
+    # Write the merged cluster into row i, enforce zero diagonals, and
+    # mirror row i into column i.
+    dm_[i] = row_d
+    var_[i] = row_v
+    dm_[i, i] = 0.0
+    var_[i, i] = 0.0
+    dm_[:, i] = dm_[i]
+    var_[:, i] = var_[i]
 
-        # Weighting factor: among all reductions of the form
-        #   d(u, k) = lam * d(i, k) + (1 - lam) * d(j, k)
-        #             - lam * L_i - (1 - lam) * L_j
-        # the one that minimizes the variance of the new cluster's distances is
-        # (Gascuel, 1997):
-        #   lam = 1/2 + (vsum_j - vsum_i) / (2 * (n - 2) * v_ij)
-        # restricted to [0, 1]. A zero (or negative, hence meaningless)
-        # variance carries no information; the reduction then falls back to the
-        # plain NJ average.
-        if v_ij > 0:
-            lam = 0.5 + (vsums_[j] - vsums_[i]) / (2 * (n - 2) * v_ij)
-            lam = min(1.0, max(0.0, lam))
-        else:
-            lam = 0.5
+    # Because two clusters have been merged into one, shrink the matrices
+    # from (n, n) to (n - 1, n - 1): move the last row/column (index: n - 1)
+    # to row/column j, exactly as in NJ.
+    n_1 = n - 1
+    dm_[j] = dm_[n_1]
+    dm_[:, j] = dm_[:, n_1]
+    var_[j] = var_[n_1]
+    var_[:, j] = var_[:, n_1]
 
-        # Reduced distances and variances from the new cluster u (kept in slot
-        # i) to every other cluster, following Gascuel (1997):
-        #   d(u, k) = lam * d(i, k) + (1 - lam) * d(j, k)
-        #             - (lam * L_i + (1 - lam) * L_j)
-        #   v(u, k) = lam * v(i, k) + (1 - lam) * v(j, k)
-        #             - lam * (1 - lam) * v(i, j)
-        # The entries at k = i, j are placeholders; they are fixed by the
-        # zeroing, mirroring and compaction below.
-        c = lam * L_i + (1 - lam) * L_j
-        row_d = lam * dm_[i] + (1 - lam) * dm_[j] - c
-        row_v = lam * var_[i] + (1 - lam) * var_[j] - lam * (1 - lam) * v_ij
+    # Also move the last sums to j.
+    sums_[j] = sums_[n_1]
+    vsums_[j] = vsums_[n_1]
 
-        # Update the sums of every surviving cluster while rows i and j still
-        # hold the pre-merge values:
-        #   s_k = s_k - d(i, k) - d(j, k) + d(u, k)
-        # The entries this leaves in slots i and j are meaningless; both slots
-        # are overwritten below. The same applies to the variance sums.
-        sums_ -= dm_[i]
-        sums_ -= dm_[j]
-        sums_ += row_d
-        vsums_ -= var_[i]
-        vsums_ -= var_[j]
-        vsums_ += row_v
-
-        # Write the merged cluster into row i, enforce zero diagonals, and
-        # mirror row i into column i.
-        dm_[i] = row_d
-        var_[i] = row_v
-        dm_[i, i] = 0.0
-        var_[i, i] = 0.0
-        dm_[:, i] = dm_[i]
-        var_[:, i] = var_[i]
-
-        # Because two clusters have been merged into one, shrink the matrices
-        # from (n, n) to (n - 1, n - 1): move the last row/column (index: n - 1)
-        # to row/column j, exactly as in NJ.
-        n_1 = n - 1
-        dm_[j] = dm_[n_1]
-        dm_[:, j] = dm_[:, n_1]
-        var_[j] = var_[n_1]
-        var_[:, j] = var_[:, n_1]
-
-        # Also move the last sums to j.
-        sums_[j] = sums_[n_1]
-        vsums_[j] = vsums_[n_1]
-
-        # Then recompute the merged cluster's sums from its finished row.
-        sums_[i] = dm_[i, :n_1].sum()
-        vsums_[i] = var_[i, :n_1].sum()
-
-        # Store the taxa and branch lengths to the linkage matrix, and update
-        # the cluster indices, as in NJ.
-        lm[N - n] = idxs_[i], idxs_[j], L_i, L_j
-        idxs_[i] = 2 * N - n
-        idxs_[j] = idxs_[n_1]
-
-        n -= 1
-
-    # Perform the final calculation on the three remaining taxa, as in NJ.
-    L_0 = (dm[0, 1] + dm[0, 2] - dm[1, 2]) / 2
-    lm[N - 3] = idxs[1], idxs[2], dm[0, 1] - L_0, dm[0, 2] - L_0
-    lm[N - 2] = idxs[0], 2 * N - 3, L_0, 0
-
-    return lm
+    # Then recompute the merged cluster's sums from its finished row.
+    sums_[i] = dm_[i, :n_1].sum()
+    vsums_[i] = var_[i, :n_1].sum()
 
 
 def _tree_from_linkmat(lm, taxa, rooted=True, neg_as_zero=True):
