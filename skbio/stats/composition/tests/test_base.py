@@ -489,6 +489,49 @@ class CompositionTests(TestCase, ArrayAPITestMixin):
         multi_replace(self.cdata4)
         npt.assert_allclose(self.cdata4, np.array([1, 2, 3, 0, 5]))
 
+        # validation can be skipped
+        exp_1d = np.array([0.087273, 0.174545, 0.261818, 0.04, 0.436364])
+        obs = multi_replace(closure(self.cdata4), delta=0.04, validate=False)
+        npt.assert_allclose(obs, exp_1d, rtol=1e-5, atol=1e-5)
+
+        # pandas Series and DataFrame inputs return NumPy arrays
+        s = pd.Series(self.cdata4.astype(float), name="s1")
+        obs = multi_replace(s)
+        self.assertIsInstance(obs, np.ndarray)
+        npt.assert_allclose(obs, exp_1d, rtol=1e-5, atol=1e-5)
+
+        exp_2d = np.array([[0.087273, 0.174545, 0.261818, 0.04, 0.436364],
+                           [0.092, 0.04, 0.04, 0.368, 0.46],
+                           [0.066667, 0.133333, 0.2, 0.266667, 0.333333]])
+        df = pd.DataFrame(self.cdata3.astype(float))
+        obs = multi_replace(df)
+        self.assertIsInstance(obs, np.ndarray)
+        npt.assert_allclose(obs, exp_2d, rtol=1e-5, atol=1e-5)
+
+    def test_multi_replace_axis(self):
+        mat = np.array([[[0, 2], [1, 0], [2, 4]], [[2, 0], [0, 3], [4, 6]]])
+        expected = np.moveaxis(multi_replace(np.moveaxis(mat, 1, -1)), -1, 1)
+
+        for axis in (1, -2):
+            obs = multi_replace(mat, axis=axis)
+            npt.assert_allclose(obs, expected)
+            npt.assert_allclose(obs.sum(axis=axis), 1.0)
+            npt.assert_allclose(obs[mat == 0], 1 / 9)
+
+        with self.assertRaisesRegex(ValueError, "without observed components"):
+            multi_replace([[1, 0], [2, 0], [3, 0]], axis=0)
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_multi_replace_backends(self, xp, device):
+        arr = self.make_array(xp, device, [[0.0, 2.0], [1.0, 0.0], [2.0, 4.0]])
+        expected = np.array([[1 / 9, 8 / 27], [8 / 27, 1 / 9], [16 / 27, 16 / 27]])
+
+        result = multi_replace(arr, axis=0)
+
+        self.assert_type_preserved(result, xp, device)
+        self.assertEqual(result.shape, arr.shape)
+        self.assert_close(result, expected)
+
     def test_clr(self):
         # 2-D matrix
         mat = self.cdata1
