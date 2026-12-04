@@ -10,6 +10,7 @@
 
 ### Features
 
+* Added `skbio.tree.bionj`, which performs balanced neighbor joining (BioNJ; Gascuel 1997). BioNJ selects pairs by the same criterion as `skbio.tree.nj`, but reduces distances with a variance-based weighting that down-weights less reliable estimates, often improving accuracy on noisy distance matrices. On additive distances the result is identical to `nj`; on non-additive data the topology may differ. Validated against FastME 2.1.6.3's BIONJ. Accepts the same options as `nj`, including the hidden `parallel` parameter.
 * `skbio.stats.composition.multi_replace` now preserves the input array backend and
   accepts `axis` and `validate` parameters ([#2661](https://github.com/scikit-bio/scikit-bio/pull/2661)).
 * Added support to `TreeNode.from_taxonomy` for parsing taxonomic lineage strings into trees with an optional `extract_rank` parameter. ([#2406](https://github.com/scikit-bio/scikit-bio/pull/2406))

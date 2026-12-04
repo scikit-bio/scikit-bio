@@ -20,7 +20,7 @@ from skbio import DistanceMatrix, TreeNode
 from skbio.stats.distance import DistanceMatrixError
 from skbio.util import get_data_path
 from skbio.tree._c_nj import OPENMP, _get_num_threads, nj_minq_cy, nj_minq_cy_p
-from skbio.tree._nj import nj, _nj, _tree_from_linkmat
+from skbio.tree._nj import bionj, nj, _bionj, _nj, _tree_from_linkmat
 
 
 class NjTests(TestCase):
@@ -795,6 +795,301 @@ class NjParallelParamTests(TestCase):
             thread.join()
         for obs in results:
             npt.assert_array_equal(obs, exp)
+
+
+def _bionj_reference(data):
+    r"""Naive BioNJ reference, independent of the in-place implementation.
+
+    Active clusters are tracked by label with plain dictionaries; the
+    distance sums, the variance sums and the Q criterion are recomputed from
+    scratch at every step, and the Q scan is a plain double loop rather than
+    the Cython kernel. To make results comparable, cluster slots follow the
+    same order as the in-place implementation (the merged cluster stays in
+    slot i, the last active cluster moves into slot j, lexicographically
+    first on ties), and the linkage matrix uses the same conventions.
+    """
+    N = data.shape[0]
+    D = {(a, b): float(data[a, b]) for a in range(N) for b in range(N)}
+    V = {(a, b): float(data[a, b]) for a in range(N) for b in range(N)}
+    order = list(range(N))  # cluster label per slot
+    lm = np.empty((N - 1, 4), dtype=float)
+    m = N
+    while m > 3:
+        sums = {x: sum(D[(x, y)] for y in order) for x in order}
+        vsums = {x: sum(V[(x, y)] for y in order) for x in order}
+        best = None
+        for pos_a in range(m):
+            for pos_b in range(pos_a + 1, m):
+                a, b = order[pos_a], order[pos_b]
+                q = (m - 2) * D[(a, b)] - sums[a] - sums[b]
+                if best is None or q < best[0]:
+                    best = (q, a, b)
+        i, j = best[1], best[2]
+        i_pos, j_pos = order.index(i), order.index(j)
+        d_ij = D[(i, j)]
+        delta = (sums[i] - sums[j]) / (2 * (m - 2))
+        L_i = d_ij / 2 + delta
+        L_j = d_ij / 2 - delta
+        v_ij = V[(i, j)]
+        if v_ij > 0:
+            lam = 0.5 + (vsums[j] - vsums[i]) / (2 * (m - 2) * v_ij)
+            lam = min(1.0, max(0.0, lam))
+        else:
+            lam = 0.5
+        c = lam * L_i + (1 - lam) * L_j
+        u = 2 * N - m  # label of the merged cluster
+        for k in order:
+            if k in (i, j):
+                continue
+            D[(u, k)] = D[(k, u)] = (
+                lam * D[(i, k)] + (1 - lam) * D[(j, k)] - c
+            )
+            V[(u, k)] = V[(k, u)] = (
+                lam * V[(i, k)] + (1 - lam) * V[(j, k)]
+                - lam * (1 - lam) * v_ij
+            )
+        D[(u, u)] = V[(u, u)] = 0.0
+        lm[N - m] = i, j, L_i, L_j
+        order[i_pos] = u
+        order[j_pos] = order[-1]
+        order.pop()
+        m -= 1
+    a, b, c = order
+    L_0 = (D[(a, b)] + D[(a, c)] - D[(b, c)]) / 2
+    lm[N - 3] = b, c, D[(a, b)] - L_0, D[(a, c)] - L_0
+    lm[N - 2] = a, 2 * N - 3, L_0, 0.0
+    return lm
+
+
+class BionjTests(TestCase):
+    r"""BioNJ: variance-weighted neighbor joining (Gascuel 1997).
+
+    Validation happens at three independent levels: (1) a naive reference
+    implementation (below) that recomputes the sums, variance sums and the Q
+    scan from scratch at every step, with dict-based bookkeeping and no
+    in-place tricks, must reproduce the in-place linkage matrix; (2) on
+    additive distances BioNJ and NJ must return identical trees, because any
+    weighting reduces additive distances identically; (3) on real data
+    (mp100) the topology must match a reference tree generated with FastME
+    2.1.6.3's BIONJ. Mathematical equivalence is the standard, not bit
+    identity.
+    """
+
+    def setUp(self):
+        self.dm1 = [[0, 5, 9, 9, 8],
+                    [5, 0, 10, 10, 9],
+                    [9, 10, 0, 8, 7],
+                    [9, 10, 8, 0, 3],
+                    [8, 9, 7, 3, 0]]
+        self.dm3 = [[0, 5, 4, 7, 6, 8],
+                    [5, 0, 7, 10, 9, 11],
+                    [4, 7, 0, 7, 6, 8],
+                    [7, 10, 7, 0, 5, 8],
+                    [6, 9, 6, 5, 0, 8],
+                    [8, 11, 8, 8, 8, 0]]
+        self.dm4 = [[0, 5, 9, 9, 800],
+                    [5, 0, 10, 10, 9],
+                    [9, 10, 0, 8, 7],
+                    [9, 10, 8, 0, 3],
+                    [800, 9, 7, 3, 0]]
+        # hand-designed clip case: at the first join (0, 1), the variance
+        # sums differ far more than the pair variance, so the raw weighting
+        # factor exceeds 1 and must be clipped
+        self.clip = [[0, 1, 1, 1],
+                     [1, 0, 100, 100],
+                     [1, 100, 0, 1],
+                     [1, 100, 1, 0]]
+
+    def _noisy(self, n, seed, sigma=0.12):
+        """Random non-additive matrix (seed 0 differs between nj and bionj)."""
+        base = np.random.default_rng(seed).uniform(0.1, 1.0, (n, n))
+        base = (base + base.T) / 2
+        np.fill_diagonal(base, 0.0)
+        noise = np.random.default_rng(seed + 10000).normal(0.0, sigma, (n, n))
+        out = base + (noise + noise.T) / 2
+        np.fill_diagonal(out, 0.0)
+        return out
+
+    def test_matches_reference(self):
+        # the in-place implementation must agree with the naive reference on
+        # every fixture class: additive, non-additive, ties, duplicates, the
+        # lambda clip, the zero-variance fallback, and both odd and even sizes
+        fixtures = [
+            np.array(self.dm1, float),
+            np.array(self.dm3, float),
+            np.array(self.clip, float),
+            np.where(np.eye(5, dtype=bool), 0.0, 2.0),
+            np.array([[0, 0, 0, 1], [0, 0, 0, 1],
+                      [0, 0, 0, 1], [1, 1, 1, 0]], float),
+            np.array([[0, 3, 2], [3, 0, 3], [2, 3, 0]], float),
+            self._noisy(12, 0),
+            self._noisy(12, 3),
+            self._noisy(13, 7),
+            self._noisy(25, 100),
+            _random_additive_tree(10, 42).cophenet(
+                endpoints=[str(i) for i in range(10)]
+            ).data,
+        ]
+        for data in fixtures:
+            n = data.shape[0]
+            obs = _bionj(np.array(data, float).copy())
+            exp = _bionj_reference(np.array(data, float))
+            # All joins down to n = 5 must agree exactly. The final Q join
+            # runs at n = 4, where complementary pairs tie in Q as an
+            # algebraic identity (for any symmetric hollow 4x4 matrix,
+            # s_a + s_b - s_c - s_d = 2d(a,b) - 2d(c,d)), so which pair wins
+            # is decided by the rounding of the sums and may legitimately
+            # differ between the two implementations. The topology is the
+            # same either way; the lengths are too when the pick agrees, but
+            # on non-additive data the two complementary joins are genuinely
+            # different reductions, so lengths are compared only then.
+            k = max(n - 4, 0)
+            npt.assert_array_equal(obs[:k, :2], exp[:k, :2])
+            npt.assert_allclose(obs[:k], exp[:k], rtol=1e-9, atol=1e-9)
+            names = [str(i) for i in range(n)]
+            t1 = _tree_from_linkmat(obs, names, rooted=False)
+            t2 = _tree_from_linkmat(exp, names, rooted=False)
+            self.assertEqual(t1.compare_rfd(t2, rooted=False), 0.0)
+            if np.array_equal(obs[k:, :2], exp[k:, :2]):
+                npt.assert_allclose(
+                    t1.cophenet(endpoints=names).data,
+                    t2.cophenet(endpoints=names).data,
+                    rtol=1e-9, atol=1e-9,
+                )
+
+    def test_additive_matches_nj(self):
+        # On additive distances the weighting is irrelevant: BioNJ and NJ
+        # return the same tree, and it reproduces the input distances. The
+        # hand fixtures are compared exactly; the generated ones at tree
+        # level, because their join order can flip on 1-ulp Q ties (the
+        # (10, 42) tree has two cherries whose Q values differ by one ulp,
+        # while the two methods' active matrices agree within 2e-16).
+        hand = [np.array(self.dm1, float),
+                np.array([[0, 3, 8, 9], [3, 0, 9, 10],
+                          [8, 9, 0, 9], [9, 10, 9, 0]], float)]
+        for data in hand:
+            obs = _bionj(data.copy())
+            npt.assert_allclose(obs, _nj(data.copy()), rtol=1e-9, atol=1e-9)
+        for n, seed in ((10, 42), (12, 7)):
+            names = [str(i) for i in range(n)]
+            data = _random_additive_tree(n, seed).cophenet(endpoints=names).data
+            t1 = bionj(DistanceMatrix(data, names))
+            t2 = nj(DistanceMatrix(data, names))
+            self.assertEqual(t1.compare_rfd(t2, rooted=False), 0.0)
+            npt.assert_allclose(t1.cophenet(endpoints=names).data, data, atol=1e-9)
+            npt.assert_allclose(t2.cophenet(endpoints=names).data, data, atol=1e-9)
+
+    def test_noisy_differs_from_nj(self):
+        # the required fixture class on which the variance weighting actually
+        # changes the joins; both results are correct for their method
+        data = self._noisy(12, 0)
+        self.assertFalse(
+            np.array_equal(_bionj(data.copy())[:, :2], _nj(data.copy())[:, :2])
+        )
+
+    def test_linkage_dm3(self):
+        # hand-verified trace: dm3's offsets make the first two reductions
+        # weighting-invariant, so the first three joins match NJ exactly,
+        # including their lengths; the final star over (3, 4) then differs
+        # because the third reduction is lambda-weighted. (NJ's own linkage
+        # for this matrix is pinned in NjLinkageTests.)
+        obs = _bionj(np.array(self.dm3, float))
+        npt.assert_array_equal(obs[:3], [
+            [0.0, 1.0, 1.0, 4.0],
+            [6.0, 2.0, 1.0, 2.0],
+            [7.0, 5.0, 1.25, 4.75]])
+        npt.assert_array_equal(obs[3:], [
+            [3.0, 4.0, 2.84185606060606, 2.15814393939394],
+            [8.0, 9.0, 0.75, 0.0]])
+
+    def test_zero_variance_fallback(self):
+        # duplicate taxa give a zero pair variance: the weighting falls back
+        # to the plain NJ average, reproducing NJ's linkage exactly
+        data = [[0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1], [1, 1, 1, 0]]
+        obs = _bionj(np.array(data, float))
+        npt.assert_array_equal(obs, [
+            [0.0, 1.0, 0.0, 0.0],
+            [3.0, 2.0, 1.0, 0.0],
+            [4.0, 5.0, 0.0, 0.0]])
+        npt.assert_array_equal(obs, _nj(np.array(data, float)))
+
+    def test_exact_ties(self):
+        # with all distances equal, every pair ties and the variance sums are
+        # equal, so the weighting is 1/2 and the result matches NJ
+        data = np.full((5, 5), 2.0)
+        np.fill_diagonal(data, 0.0)
+        npt.assert_array_equal(_bionj(data.copy()), _nj(data.copy()))
+
+    def test_negative_branch_lengths(self):
+        # dm4 drives negative raw branch lengths; neg_as_zero clips them at
+        # tree construction, exactly as in nj
+        data = np.array(self.dm4, float)
+        obs = _bionj(data.copy())
+        npt.assert_array_equal(obs, [
+            [0.0, 1.0, 134.0, -129.0],
+            [5.0, 2.0, 135.0, 4.0],
+            [4.0, 3.0, 1.0000000000000036, 1.9999999999999964],
+            [6.0, 7.0, 2.0000000000000036, 0.0]])
+        dm = DistanceMatrix(self.dm4, list("abcde"))
+        tree = bionj(dm, neg_as_zero=False)
+        self.assertTrue(tree.find("b").length < 0)
+        tree = bionj(dm)
+        for node in tree.postorder(include_self=False):
+            self.assertGreaterEqual(node.length, 0)
+
+    def test_float32(self):
+        data = np.array(self.dm1, np.float64)
+        exp = _bionj(data.copy())
+        obs = _bionj(data.astype(np.float32).copy())
+        # single precision reproduces the join order and the lengths to its
+        # own precision; the topology is identical
+        npt.assert_array_equal(obs[:, :2], exp[:, :2])
+        npt.assert_allclose(obs, exp, rtol=1e-5, atol=1e-5)
+
+    def test_inplace(self):
+        dm = DistanceMatrix(self.dm3, [str(i) for i in range(6)])
+        before = dm.data.copy()
+        t1 = str(bionj(dm))
+        npt.assert_array_equal(dm.data, before)
+        t2 = str(bionj(dm, inplace=True))
+        self.assertEqual(t1, t2)
+        with self.assertRaises(AssertionError):
+            npt.assert_array_equal(dm.data, before)
+
+    def test_condensed(self):
+        full = DistanceMatrix(self.dm1, list("abcde"))
+        condensed = DistanceMatrix(self.dm1, list("abcde"), condensed=True)
+        self.assertEqual(str(bionj(full)), str(bionj(condensed)))
+
+    def test_parallel_parameter(self):
+        # results never depend on the parallelization setting
+        data = self._noisy(600, 5, sigma=0.2)
+        exp = _bionj(data.copy())
+        for parallel in (False, True, 128):
+            npt.assert_array_equal(_bionj(data.copy(), parallel=parallel), exp)
+
+    def test_trivial(self):
+        data = [[0, 3, 2], [3, 0, 3], [2, 3, 0]]
+        exp = TreeNode.read(["(b:2.000000, a:1.000000, c:1.000000);"])
+        obs = bionj(DistanceMatrix(data, list("abc")))
+        self.assertAlmostEqual(obs.compare_cophenet(exp), 0.0)
+
+    def test_error(self):
+        with self.assertRaises(ValueError):
+            bionj(DistanceMatrix([[0, 1], [1, 0]], list("ab")))
+
+    def test_real_data_matches_fastme(self):
+        # the reference tree was generated from this matrix with FastME
+        # 2.1.6.3 (fastme -m I, i.e. BIONJ). Mathematical equivalence, not
+        # bit identity, is required: topologies must match, and lengths are
+        # compared within the reference's output precision
+        dm = DistanceMatrix.read(get_data_path("mp100.phy"))
+        obs = bionj(dm)
+        exp = TreeNode.read(get_data_path("mp100.bionj.nwk"))
+        self.assertEqual(obs.compare_rfd(exp), 0.0)
+        patr = obs.cophenet(endpoints=dm.ids).data
+        pexp = exp.cophenet(endpoints=dm.ids).data
+        npt.assert_array_less(np.abs(patr - pexp).max(), 1e-6)
 
 
 if __name__ == "__main__":
