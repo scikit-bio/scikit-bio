@@ -19,7 +19,7 @@ import numpy.testing as npt
 from skbio import DistanceMatrix, TreeNode
 from skbio.stats.distance import DistanceMatrixError
 from skbio.util import get_data_path
-from skbio.tree._c_nj import nj_minq_cy, nj_minq_cy_p
+from skbio.tree._c_nj import OPENMP, _get_num_threads, nj_minq_cy, nj_minq_cy_p
 from skbio.tree._nj import nj, _nj, _tree_from_linkmat
 
 
@@ -697,6 +697,104 @@ class NjParallelTests(TestCase):
                 check=True,
             )
             self.assertEqual(proc.stdout.strip(), expected)
+
+
+class NjParallelParamTests(TestCase):
+    r"""The hidden ``parallel`` parameter of nj: control without changing results.
+
+    Mirrors the semantics of bme's hidden parameter: an integer is the
+    cluster-count threshold at which the parallel minimum-Q kernel starts
+    being used (4 means always, as the agglomeration loop starts at four
+    clusters), ``True`` means always, and any falsy value disables
+    parallelization. The thread count is not managed by the parameter; it
+    follows the documented OpenMP environment variables. The selected pair --
+    and therefore the result -- never depends on the setting, on any build.
+    """
+
+    def _dm(self, n=600, seed=31):
+        rng = np.random.default_rng(seed)
+        data = rng.uniform(0.05, 1.0, (n, n))
+        data = (data + data.T) / 2
+        np.fill_diagonal(data, 0.0)
+        return data
+
+    def test_results_unchanged(self):
+        # every meaningful setting produces the identical linkage matrix
+        data = self._dm()
+        exp = _nj(data.copy())
+        for parallel in (False, True, 0, 1, 4, 128, 10**6):
+            npt.assert_array_equal(_nj(data.copy(), parallel=parallel), exp)
+
+    def test_default_matches_explicit(self):
+        data = self._dm()
+        npt.assert_array_equal(_nj(data.copy()), _nj(data.copy(), parallel=128))
+
+    def test_dispatch_respects_parameter(self):
+        # patch the parallel kernel to raise, proving which path runs; on
+        # builds without usable OpenMP, both settings run serially
+        import skbio.tree._nj as nj_module
+
+        def _boom(*args, **kwargs):
+            raise AssertionError("the parallel kernel was used")
+
+        data = self._dm()
+        with mock.patch.object(nj_module, "nj_minq_cy_p", _boom):
+            # falsy: never the parallel kernel, on any build
+            _nj(data.copy(), parallel=False)
+            if nj_module.OPENMP and _get_num_threads() > 1:
+                with self.assertRaises(AssertionError):
+                    _nj(data.copy(), parallel=True)
+                with self.assertRaises(AssertionError):
+                    _nj(data.copy())  # default threshold 128 <= 600
+            else:
+                _nj(data.copy(), parallel=True)  # silently serial
+
+    def test_invalid_value(self):
+        # a non-numeric threshold raises TypeError where parallelism is
+        # available; builds without OpenMP never evaluate the threshold
+        if not (OPENMP and _get_num_threads() > 1):
+            self.skipTest("requires OpenMP with more than one thread")
+        with self.assertRaises(TypeError):
+            _nj(self._dm(200), parallel="many")
+
+    def test_thread_settings_untouched(self):
+        # per-call settings must not alter process-wide OpenMP state
+        before = _get_num_threads()
+        data = self._dm(300)
+        for parallel in (False, True, 128):
+            _nj(data.copy(), parallel=parallel)
+        self.assertEqual(_get_num_threads(), before)
+
+    def test_public_api(self):
+        # the parameter passes through nj (and its deprecation shim) and the
+        # resulting trees are identical regardless of the setting
+        data = self._dm(400, seed=55)
+        dm = DistanceMatrix(data, [str(i) for i in range(400)])
+        exp = str(nj(dm))
+        self.assertEqual(str(nj(dm, parallel=False)), exp)
+        self.assertEqual(str(nj(dm, parallel=True)), exp)
+        # unknown keyword arguments still raise, as before **kwargs existed
+        with self.assertRaises(TypeError):
+            nj(dm, inplce=True)
+
+    def test_concurrent_calls(self):
+        # independent concurrent calls are safe: each thread computes the
+        # same tree as a serial run
+        from threading import Thread
+
+        exp = _nj(self._dm(400, seed=9))
+        results = []
+
+        def run():
+            results.append(_nj(self._dm(400, seed=9).copy()))
+
+        threads = [Thread(target=run) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for obs in results:
+            npt.assert_array_equal(obs, exp)
 
 
 if __name__ == "__main__":

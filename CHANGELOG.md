@@ -4,7 +4,7 @@
 
 ### Performance enhancements
 
-* `skbio.tree.nj` now selects the minimum-Q pair in parallel using OpenMP when the distance matrix is large, when scikit-bio is built with OpenMP, and when more than one thread is available. The result is identical to the serial implementation for every input and thread count. On a quad-core machine, neighbor joining of 5,000 taxa runs about twice as fast. The thread count follows the `OMP_NUM_THREADS` environment variable; builds without OpenMP fall back to the serial kernel.
+* `skbio.tree.nj` now selects the minimum-Q pair in parallel using OpenMP when the distance matrix is large, when scikit-bio is built with OpenMP, and when more than one thread is available. The result is identical to the serial implementation for every input and thread count. On a quad-core machine, neighbor joining of 5,000 taxa runs about twice as fast. A hidden `parallel` parameter controls when the parallel kernel is used, as in `bme`: `False` disables it, `True` forces it, and an integer sets the cluster-count threshold (default 128). The thread count follows the `OMP_NUM_THREADS` environment variable; builds without OpenMP fall back to the serial kernel.
 * Improved FASTA writing for sequences without positional metadata, such as `skbio.io.write(seqs, format="fasta", into=fp)` ([#2690](https://github.com/scikit-bio/scikit-bio/issues/2690)).
 * The Numba `mantel` kernel for a condensed `DistanceMatrix` with `method="pearson"` now reads rows of the matrix from a dense panel, which is about 5 times faster at 10000 samples and more. It uses 4 bytes per sample per permutation of extra memory ([#2706](https://github.com/scikit-bio/scikit-bio/pull/2706)).
 

@@ -16,10 +16,10 @@ from ._c_nj import OPENMP, _get_num_threads, nj_minq_cy, nj_minq_cy_p
 from ._utils import _validate_dm
 
 # Minimum number of active clusters for the parallel Q-minimum kernel to pay
-# off over the serial one. Measured on paired-row OpenMP scans (see
-# benchmarks in the NJ/BioNJ project): below this size, the parallel region
-# and per-row slot overheads exceed the parallel savings at every tested
-# thread count (2, 4 and 8).
+# off over the serial one; the default value of the hidden `parallel` parameter
+# of nj. Measured on paired-row OpenMP scans (see benchmarks in the NJ/BioNJ
+# project): below this size, the parallel region and per-row slot overheads
+# exceed the parallel savings at every tested thread count (2, 4 and 8).
 _PARALLEL_MIN_N = 128
 
 
@@ -29,6 +29,7 @@ def nj(
     neg_as_zero=True,
     result_constructor=None,
     inplace=False,
+    **kwargs,
 ):
     r"""Perform neighbor joining (NJ) for phylogenetic reconstruction.
 
@@ -61,6 +62,11 @@ def nj(
             from the previous version in root placement, node ordering, and the numeric
             precision of branch lengths. However, the overall tree topology and branch
             lengths should remain the same.
+
+        .. versionchanged:: 0.7.5
+            The minimum-Q search is parallelized using OpenMP where available. The
+            result is identical to the serial computation. The hidden ``parallel``
+            parameter controls when parallelization is used.
 
     See Also
     --------
@@ -96,6 +102,19 @@ def nj(
     of its biological relevance and limitations [2]_. They proved that NJ is a greedy
     heuristic to the balanced minimum evolution (BME) problem. An alternative heuristic
     solution to this problem is provided by :func:`bme`.
+
+    **Parallelization**
+
+    This function utilizes parallelization to improve efficiency. By default, it
+    parallelizes the minimum-Q search when the number of remaining clusters is at least
+    128, an empirically determined threshold that can be modified by setting the hidden
+    parameter ``parallel`` (e.g., ``parallel=1000``). Setting it to ``True`` always
+    enables parallelization regardless of problem size. Setting it to ``False``
+    disables parallelization completely. Parallelization requires scikit-bio to be
+    built with OpenMP and more than one thread to be available; otherwise the
+    computation silently runs serially, with the identical result. See also
+    `this section <https://scikit.bio/install.html#parallelization>`_ on how to
+    specify the number of threads to use for parallelization.
 
     The example presented here is derived from the Wikipedia page on neighbor joining
     [3]_.
@@ -160,7 +179,7 @@ def nj(
     if not inplace:
         dm_ = dm_.copy()
 
-    lm = _nj(dm_)
+    lm = _nj(dm_, **kwargs)
 
     tree = _tree_from_linkmat(lm, taxa, rooted=False, neg_as_zero=neg_as_zero)
     if result_constructor is not None:
@@ -168,13 +187,21 @@ def nj(
     return tree
 
 
-def _nj(dm):
+def _nj(dm, parallel=_PARALLEL_MIN_N):
     r"""Perform neighbor joining (NJ) for phylogenetic reconstruction.
 
     Parameters
     ----------
     dm : (N, N) ndarray
         Input distance matrix.
+    parallel : bool or int, optional
+        Control the parallel minimum-Q search: an integer is the number of
+        active clusters beyond which the parallel kernel is used (4 means
+        always, as the agglomeration loop starts at four clusters), ``True``
+        means always, and a falsy value disables parallelization. The
+        setting is honored only when scikit-bio is built with OpenMP and
+        more than one thread is available; the number of threads itself is
+        controlled by the environment, not by this parameter.
 
     Returns
     -------
@@ -202,14 +229,20 @@ def _nj(dm):
     idxs = np.arange(N)  # cluster indices
     lm = np.empty((N - 1, 4), dtype=dm.dtype)  # linkage matrix
 
-    # Parallel pair selection requires an OpenMP build with more than one
-    # thread. The check and the scratch buffers are hoisted out of the
-    # agglomeration loop; the per-iteration dispatch then only compares the
-    # active dimension against the threshold.
-    use_parallel = OPENMP and _get_num_threads() > 1
-    if use_parallel:
+    # Determine the parallelization plan: with OpenMP compiled in and more
+    # than one thread available, the parallel Q-minimum kernel is used once
+    # the active dimension reaches `parallel` clusters (4 means always, as
+    # the agglomeration loop starts at four). A falsy `parallel` disables
+    # parallelization entirely. The check and the scratch buffers are hoisted
+    # out of the agglomeration loop; the per-iteration dispatch then only
+    # compares the active dimension against the threshold. The thread count
+    # itself is not managed here; it follows OpenMP's environment settings.
+    if OPENMP and _get_num_threads() > 1 and parallel:
+        par_n = max(4, parallel)
         qmin = np.empty(N, dtype=dm.dtype)
         qarg = np.empty(N, dtype=np.intp)
+    else:
+        par_n = N + 1  # above any active dimension: never parallel
 
     # Iteratively merge taxa until there are three left.
     while n > 3:
@@ -223,9 +256,9 @@ def _nj(dm):
         # The function call avoids constructing the entire Q-matrix, but instead
         # computes values and finds the minimum as the computation goes. The
         # parallel kernel computes the same quantity on mirrored row pairs and
-        # returns the identical selection; it is used once the active
-        # dimension is large enough for parallelism to pay off.
-        if use_parallel and n >= _PARALLEL_MIN_N:
+        # returns the identical selection; it is used while the active
+        # dimension is at or above the parallelization threshold.
+        if n >= par_n:
             i, j = nj_minq_cy_p(dm_, sums_, qmin, qarg)
         else:
             i, j = nj_minq_cy(dm_, sums_)
