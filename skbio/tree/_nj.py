@@ -12,8 +12,15 @@ from skbio.tree import TreeNode
 from skbio.util._decorator import params_aliased
 from skbio.util._warning import _warn_deprecated
 from skbio.stats.distance import DistanceMatrix
-from ._c_nj import nj_minq_cy
+from ._c_nj import OPENMP, _get_num_threads, nj_minq_cy, nj_minq_cy_p
 from ._utils import _validate_dm
+
+# Minimum number of active clusters for the parallel Q-minimum kernel to pay
+# off over the serial one. Measured on paired-row OpenMP scans (see
+# benchmarks in the NJ/BioNJ project): below this size, the parallel region
+# and per-row slot overheads exceed the parallel savings at every tested
+# thread count (2, 4 and 8).
+_PARALLEL_MIN_N = 128
 
 
 @params_aliased([("neg_as_zero", "disallow_negative_branch_length", "0.6.3", True)])
@@ -195,6 +202,15 @@ def _nj(dm):
     idxs = np.arange(N)  # cluster indices
     lm = np.empty((N - 1, 4), dtype=dm.dtype)  # linkage matrix
 
+    # Parallel pair selection requires an OpenMP build with more than one
+    # thread. The check and the scratch buffers are hoisted out of the
+    # agglomeration loop; the per-iteration dispatch then only compares the
+    # active dimension against the threshold.
+    use_parallel = OPENMP and _get_num_threads() > 1
+    if use_parallel:
+        qmin = np.empty(N, dtype=dm.dtype)
+        qarg = np.empty(N, dtype=np.intp)
+
     # Iteratively merge taxa until there are three left.
     while n > 3:
         # Create memory views of currently relevant array areas.
@@ -205,8 +221,14 @@ def _nj(dm):
         # Find the minimum value of the Q-matrix and return its position (i, j).
         #   Q(i, j) = (n - 2) d(i, j) - \sum d(i) - \sum d(j)
         # The function call avoids constructing the entire Q-matrix, but instead
-        # computes values and finds the minimum as the computation goes.
-        i, j = nj_minq_cy(dm_, sums_)
+        # computes values and finds the minimum as the computation goes. The
+        # parallel kernel computes the same quantity on mirrored row pairs and
+        # returns the identical selection; it is used once the active
+        # dimension is large enough for parallelism to pay off.
+        if use_parallel and n >= _PARALLEL_MIN_N:
+            i, j = nj_minq_cy_p(dm_, sums_, qmin, qarg)
+        else:
+            i, j = nj_minq_cy(dm_, sums_)
 
         # Get half of the original distance at (i, j).
         d_ij_ = dm[i, j] / 2

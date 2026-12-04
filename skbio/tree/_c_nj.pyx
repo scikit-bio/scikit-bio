@@ -9,7 +9,40 @@
 # cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 
 from cython cimport floating
+from cython.parallel cimport prange
 from libc.math cimport INFINITY
+
+cdef extern from *:
+    """
+    #ifdef _OPENMP
+        #include <omp.h>
+        int _nj_get_max_threads() { return omp_get_max_threads(); }
+    #else
+        int _nj_get_max_threads() { return 1; }
+    #endif
+
+    #ifdef _OPENMP
+    #define SKBIO_NJ_OPENMP 1
+    #else
+    #define SKBIO_NJ_OPENMP 0
+    #endif
+    """
+    int _nj_get_max_threads()
+    int SKBIO_NJ_OPENMP
+
+
+#: Whether this module was compiled with OpenMP, in which case the parallel
+#: kernel (``nj_minq_cy_p``) actually runs on multiple threads.
+OPENMP = bool(SKBIO_NJ_OPENMP)
+
+
+def _get_num_threads():
+    """Determine the number of threads that will be used by OpenMP.
+
+    If OpenMP is not installed in the system, it will return 1.
+
+    """
+    return _nj_get_max_threads()
 
 
 def nj_minq_cy(floating[:, :] dm, floating[::1] sums):
@@ -67,4 +100,96 @@ def nj_minq_cy(floating[:, :] dm, floating[::1] sums):
                 min_q = q_plus - sums[i]
                 min_i, min_j = i, j
 
+    return min_i, min_j
+
+
+cdef inline void _row_min(floating[:, :] dm, floating[::1] sums, Py_ssize_t i,
+                          floating n_2, floating[::1] vals,
+                          Py_ssize_t[::1] jidx) noexcept nogil:
+    """Scan row ``i`` of the upper triangle and slot its minimum.
+
+    Stores the row's minimum q value and the position of its first occurrence
+    (lexicographically first on ties, as in ``nj_minq_cy``).
+    """
+    cdef Py_ssize_t n = dm.shape[0]
+    cdef Py_ssize_t j
+    cdef floating q_plus
+    cdef floating min_v = <floating>INFINITY
+    cdef Py_ssize_t min_j = i + 1
+    for j in range(i + 1, n):
+        q_plus = dm[i, j] * n_2 - sums[j]
+        if q_plus < min_v:
+            min_v = q_plus
+            min_j = j
+    vals[i] = min_v
+    jidx[i] = min_j
+
+
+def nj_minq_cy_p(floating[:, :] dm, floating[::1] sums,
+                 floating[::1] vals, Py_ssize_t[::1] jidx):
+    r"""Find the Q-matrix minimum during the NJ algorithm, in parallel.
+
+    Parameters
+    ----------
+    dm : (N, N) ndarray
+        Distance matrix.
+    sums : (N,) ndarray
+        Distance sum vector.
+    vals : (N,) ndarray
+        Scratch space for per-row minimum q values. May be reused across calls;
+    jidx : (N,) ndarray
+        Scratch space for per-row minimum positions.
+
+    Returns
+    -------
+    (int, int)
+        Row and column indices of the minimum value.
+
+    See Also
+    --------
+    nj_minq_cy
+
+    Notes
+    -----
+    This is a parallel counterpart of ``nj_minq_cy`` computing the same
+    quantity:
+
+    .. math::
+
+        Q(i, j) = (n - 2) d(i, j) - \sum d(i) - \sum d(j)
+
+    Rows of the upper triangle are processed in mirrored pairs: group ``g``
+    scans rows ``g`` and ``n - 2 - g`` together, whose combined length is
+    ``n`` regardless of ``g``, so every group carries the same amount of work
+    and can be handed to threads in round-robin order (static scheduling with
+    a chunk size of one, which measured fastest among static, dynamic and
+    chunked-static schedules). Each group writes one slot per row; nothing is
+    shared or reduced inside the parallel loop.
+
+    The row slots are then combined by a serial loop over rows in increasing
+    order, which replays exactly the comparisons and floating-point
+    operations of the serial kernel -- ``min_q_plus = min_q + sums[i]``
+    followed by a strict comparison against the row's slotted value. The
+    selected pair is therefore identical to the serial kernel's result, for
+    every input and every number of threads.
+
+    """
+    cdef Py_ssize_t n = dm.shape[0]
+    cdef Py_ssize_t g, i2, i, min_i = 0, min_j = 1
+    cdef floating n_2 = n - 2.0
+    cdef floating min_q = <floating>INFINITY
+    cdef floating min_q_plus
+
+    for g in prange(n // 2, nogil=True, schedule='static', chunksize=1):
+        _row_min(dm, sums, g, n_2, vals, jidx)
+        i2 = n - 2 - g
+        if i2 != g:
+            _row_min(dm, sums, i2, n_2, vals, jidx)
+
+    for i in range(n - 1):
+        min_q_plus = min_q + sums[i]
+        if vals[i] < min_q_plus:
+            min_q = vals[i] - sums[i]
+            min_i = i
+            min_j = jidx[i]
     return min_i, min_j
