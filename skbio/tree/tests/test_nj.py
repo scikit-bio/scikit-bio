@@ -11,17 +11,23 @@ import io
 import os
 import subprocess
 import sys
-from unittest import TestCase, main, mock
+from unittest import TestCase, main, mock, skipIf
 
 import numpy as np
 import numpy.testing as npt
 
-from skbio import DistanceMatrix, TreeNode
+from skbio import DistanceMatrix, TreeNode, get_config, set_config
 from skbio.stats.distance import DistanceMatrixError
-from skbio.util import get_data_path
+from skbio.util import get_data_path, numba_code
 from skbio.tree import bionj, nj
-from skbio.tree._c_nj import OPENMP, _get_num_threads, nj_minq_cy, nj_minq_cy_p
-from skbio.tree._nj import _bionj, _nj, _tree_from_linkmat
+from skbio.tree._c_nj import _get_num_threads, nj_minq_cy, nj_minq_cy_p
+from skbio.tree._nj import (
+    NUMBA_AVAILABLE,
+    _bionj,
+    _nj,
+    _resolve_nj_engine,
+    _tree_from_linkmat,
+)
 
 
 class NjTests(TestCase):
@@ -523,21 +529,45 @@ class NjCorpusTests(TestCase):
         self.assertEqual(obs.compare_rfd(exp, rooted=False), 0.0)
 
     def test_kernel_accepts_strided_view(self):
-        # the Cython Q-minimum kernel takes general (strided) memoryviews; a
-        # padded, non-contiguous view must yield the same selection as the
-        # equivalent contiguous matrix. This pins the memoryview contract of
-        # the kernel signature against accidental contiguity requirements
+        # the Cython Q-minimum kernels require row-contiguous views
+        # (``[:, ::view.contiguous]``): top-left submatrix slices ``dm[:n, :n]``
+        # and row-strided views are accepted without copying, while
+        # column-strided views are rejected
         rng = np.random.default_rng(99)
         x = rng.random((7, 4))
         dm = np.sqrt(((x[:, None] - x[None]) ** 2).sum(-1))
         np.fill_diagonal(dm, 0)
         sums = dm.sum(axis=0)
+        vals = np.empty(7)
+        jidx = np.empty(7, dtype=np.intp)
         self.assertEqual(nj_minq_cy(dm, sums), (2, 4))
+        self.assertEqual(nj_minq_cy_p(dm, sums, vals, jidx), (2, 4))
+
+        # top-left submatrix slice (production call pattern: non-C-contiguous
+        # overall, but each row is contiguous)
+        padded = np.zeros((16, 16))
+        padded[:7, :7] = dm
+        sub = padded[:7, :7]
+        self.assertFalse(sub.flags["C_CONTIGUOUS"])
+        self.assertEqual(nj_minq_cy(sub, sums), (2, 4))
+        self.assertEqual(nj_minq_cy_p(sub, sums, vals, jidx), (2, 4))
+
+        # row-strided view (contiguous rows, strided along axis 0)
+        tall = np.zeros((14, 16))
+        tall[::2, :7] = dm
+        row_strided = tall[::2, :7]
+        self.assertFalse(row_strided.flags["C_CONTIGUOUS"])
+        self.assertEqual(nj_minq_cy(row_strided, sums), (2, 4))
+        self.assertEqual(nj_minq_cy_p(row_strided, sums, vals, jidx), (2, 4))
+
+        # column-strided view is rejected by ``::view.contiguous``
         wide = np.zeros((7, 16))
         wide[:, ::2][:, :7] = dm
-        view = wide[:, ::2][:, :7]
-        self.assertFalse(view.flags["C_CONTIGUOUS"])
-        self.assertEqual(nj_minq_cy(view, sums), (2, 4))
+        col_strided = wide[:, ::2][:, :7]
+        with self.assertRaises(ValueError):
+            nj_minq_cy(col_strided, sums)
+        with self.assertRaises(ValueError):
+            nj_minq_cy_p(col_strided, sums, vals, jidx)
 
     def test_condensed_inplace_leaves_caller_data_intact(self):
         # a condensed matrix is expanded into a new redundant-form matrix
@@ -663,7 +693,7 @@ class NjParallelTests(TestCase):
         n = 1000
         data = self._random_dm(n, 19)
         lm_default = _nj(data.copy())
-        with mock.patch.object(nj_module, "OPENMP", False):
+        with mock.patch.object(nj_module, "_get_num_threads", return_value=1):
             lm_serial = _nj(data.copy())
         npt.assert_array_equal(lm_default, lm_serial)
 
@@ -742,7 +772,7 @@ class NjParallelParamTests(TestCase):
         with mock.patch.object(nj_module, "nj_minq_cy_p", _boom):
             # falsy: never the parallel kernel, on any build
             _nj(data.copy(), parallel=False)
-            if nj_module.OPENMP and _get_num_threads() > 1:
+            if _get_num_threads() > 1:
                 with self.assertRaises(AssertionError):
                     _nj(data.copy(), parallel=True)
                 with self.assertRaises(AssertionError):
@@ -753,7 +783,7 @@ class NjParallelParamTests(TestCase):
     def test_invalid_value(self):
         # a non-numeric threshold raises TypeError where parallelism is
         # available; builds without OpenMP never evaluate the threshold
-        if not (OPENMP and _get_num_threads() > 1):
+        if _get_num_threads() <= 1:
             self.skipTest("requires OpenMP with more than one thread")
         with self.assertRaises(TypeError):
             _nj(self._dm(200), parallel="many")
@@ -1134,6 +1164,213 @@ class BionjTests(TestCase):
         patr = obs.cophenet(endpoints=dm.ids).data
         pexp = exp.cophenet(endpoints=dm.ids).data
         npt.assert_array_less(np.abs(patr - pexp).max(), 1e-6)
+
+
+class NjNumbaEngineTests(TestCase):
+    r"""Optional Numba CPU backend and ``engine`` dispatch for NJ and BioNJ."""
+
+    def setUp(self):
+        self._orig_engine = get_config("compute_engine")
+        set_config("compute_engine", "cython")
+        self.dm1 = DistanceMatrix(
+            [[0, 5, 9, 9, 8],
+             [5, 0, 10, 10, 9],
+             [9, 10, 0, 8, 7],
+             [9, 10, 8, 0, 3],
+             [8, 9, 7, 3, 0]],
+            list("abcde"),
+        )
+
+    def tearDown(self):
+        set_config("compute_engine", self._orig_engine)
+
+    def _random_dm(self, n, seed, dtype=np.float64):
+        rng = np.random.default_rng(seed)
+        dm = rng.uniform(0.05, 1.0, (n, n))
+        dm = (dm + dm.T) / 2
+        np.fill_diagonal(dm, 0.0)
+        return dm.astype(dtype)
+
+    @numba_code
+    def test_numba_kernels_match_cython_fixtures(self):
+        from skbio.tree._nj import _nj_minq_nb, _nj_minq_nb_p
+
+        for dtype in (np.float64, np.float32):
+            ulp = 2.0**-52 if dtype == np.float64 else 2.0**-23
+            fixtures = [
+                np.where(np.eye(8, dtype=bool), 0.0, 2.0).astype(dtype),
+                np.where(np.eye(9, dtype=bool), 0.0, 2.0).astype(dtype),
+                np.zeros((6, 6), dtype=dtype),
+                np.array([[0, 1, 8, 8], [1, 0, 8, 8],
+                          [8, 8, 0, 2], [8, 8, 2, 0]], dtype=dtype),
+                np.array([[0, 0, 0, 1], [0, 0, 0, 1],
+                          [0, 0, 0, 1], [1, 1, 1, 0]], dtype=dtype),
+            ]
+            for k in (0, 1, -1, 2, -2, 4):
+                fixtures.append(_near_tie_matrix(k * ulp).astype(dtype))
+            for n in (5, 6, 7, 8, 9, 33, 128):
+                dm = self._random_dm(n, 42 + n, dtype)
+                fixtures.append(dm)
+                dm2 = dm.copy()
+                dm2[n - 2, n - 1] = dm2[n - 1, n - 2] = np.asarray(
+                    1e-6, dtype=dtype
+                )
+                fixtures.append(dm2)
+
+            for dm in fixtures:
+                sums = dm.sum(axis=0)
+                vals = np.empty(dm.shape[0], dtype=dtype)
+                jidx = np.empty(dm.shape[0], dtype=np.intp)
+                exp = nj_minq_cy(dm, sums)
+                self.assertEqual(_nj_minq_nb(dm, sums), exp)
+                self.assertEqual(_nj_minq_nb_p(dm, sums, vals, jidx), exp)
+
+            # production top-left slice view
+            big = self._random_dm(200, 77, dtype)
+            sums = big.sum(axis=0)
+            vals = np.empty(200, dtype=dtype)
+            jidx = np.empty(200, dtype=np.intp)
+            for k in (5, 73, 199):
+                exp = nj_minq_cy(big[:k, :k], sums[:k])
+                self.assertEqual(_nj_minq_nb(big[:k, :k], sums[:k]), exp)
+                self.assertEqual(
+                    _nj_minq_nb_p(big[:k, :k], sums[:k], vals[:k], jidx[:k]),
+                    exp,
+                )
+
+    @numba_code
+    def test_nj_and_bionj_numba_match_cython(self):
+        for dtype in (np.float64, np.float32):
+            for n, seed in ((12, 3), (300, 19)):
+                data = self._random_dm(n, seed, dtype)
+                for fn in (_nj, _bionj):
+                    exp = fn(data.copy(), engine="cython")
+                    for parallel in (False, True, 256):
+                        obs = fn(
+                            data.copy(), parallel=parallel, engine="numba"
+                        )
+                        npt.assert_array_equal(obs, exp)
+
+        # public API with real data
+        dm = DistanceMatrix.read(get_data_path("mp100.phy"))
+        self.assertEqual(
+            str(nj(dm, engine="numba")), str(nj(dm, engine="cython"))
+        )
+        self.assertEqual(
+            str(bionj(dm, engine="numba")), str(bionj(dm, engine="cython"))
+        )
+
+    @numba_code
+    def test_numba_parallel_dispatch(self):
+        import skbio.tree._nj as nj_module
+        from numba import get_num_threads as nb_threads
+
+        def _boom(*args, **kwargs):
+            raise AssertionError("parallel numba kernel was called")
+
+        data = self._random_dm(300, 11)
+        with mock.patch.object(nj_module, "_nj_minq_nb_p", _boom):
+            _nj(data.copy(), parallel=False, engine="numba")
+            if nb_threads() > 1:
+                with self.assertRaises(AssertionError):
+                    _nj(data.copy(), parallel=True, engine="numba")
+                with self.assertRaises(AssertionError):
+                    _nj(data.copy(), engine="numba")
+            else:
+                _nj(data.copy(), parallel=True, engine="numba")
+
+    @numba_code
+    def test_numba_nonfloating_raises(self):
+        dm = self.dm1.copy()
+        dm._data = dm._data.astype("int32")
+        with self.assertRaises(TypeError):
+            nj(dm, engine="numba")
+        with self.assertRaises(TypeError):
+            bionj(dm, engine="numba")
+
+    def test_engine_fast_policy(self):
+        import skbio.tree._nj as nj_module
+
+        # Multithreaded OpenMP Cython wins even when Numba is available.
+        with mock.patch.object(nj_module, "_get_num_threads", return_value=4), \
+             mock.patch.object(nj_module, "NUMBA_AVAILABLE", True):
+            self.assertEqual(_resolve_nj_engine("fast"), "cython")
+
+        # Single-thread Cython (e.g., no OpenMP) falls back to Numba if installed.
+        if NUMBA_AVAILABLE:
+            with mock.patch.object(nj_module, "_get_num_threads", return_value=1):
+                self.assertEqual(_resolve_nj_engine("fast"), "numba")
+
+        # Without Numba installed, fast always resolves to Cython.
+        with mock.patch.object(nj_module, "_get_num_threads", return_value=1), \
+             mock.patch.object(nj_module, "NUMBA_AVAILABLE", False):
+            self.assertEqual(_resolve_nj_engine("fast"), "cython")
+
+    def test_engine_fast_end_to_end(self):
+        self.assertEqual(
+            str(nj(self.dm1, engine="fast")),
+            str(nj(self.dm1, engine="cython")),
+        )
+        self.assertEqual(
+            str(bionj(self.dm1, engine="fast")),
+            str(bionj(self.dm1, engine="cython")),
+        )
+
+    def test_engine_global_config(self):
+        set_config("compute_engine", "fast")
+        self.assertEqual(str(nj(self.dm1)), str(nj(self.dm1, engine="cython")))
+        self.assertEqual(
+            str(bionj(self.dm1)), str(bionj(self.dm1, engine="cython"))
+        )
+        if NUMBA_AVAILABLE:
+            set_config("compute_engine", "numba")
+            self.assertEqual(
+                str(nj(self.dm1)), str(nj(self.dm1, engine="cython"))
+            )
+            self.assertEqual(
+                str(bionj(self.dm1)), str(bionj(self.dm1, engine="cython"))
+            )
+
+    def test_engine_bad_value_raises(self):
+        dm = self.dm1.copy()
+        before = dm.data.copy()
+        for fn in (nj, bionj):
+            with self.assertRaisesRegex(ValueError, "engine='julia' is not supported"):
+                fn(dm, inplace=True, engine="julia")
+        # Invalid engine must fail before mutating caller data even with inplace=True.
+        npt.assert_array_equal(dm.data, before)
+
+    def test_engine_numba_missing_raises(self):
+        import builtins
+        import skbio.tree._nj as nj_module
+
+        real_import = builtins.__import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "numba":
+                raise ImportError("no numba")
+            return real_import(name, *args, **kwargs)
+
+        with mock.patch("builtins.__import__", side_effect=fake_import), \
+             mock.patch.object(nj_module, "NUMBA_AVAILABLE", False):
+            with self.assertRaisesRegex(ImportError, "optional numba dependency"):
+                nj(self.dm1, engine="numba")
+            with self.assertRaisesRegex(ImportError, "optional numba dependency"):
+                bionj(self.dm1, engine="numba")
+            # engine='fast' degrades gracefully to cython when numba is absent
+            self.assertEqual(
+                str(nj(self.dm1, engine="fast")),
+                str(nj(self.dm1, engine="cython")),
+            )
+
+    @skipIf(NUMBA_AVAILABLE, "covers the branch taken when numba is absent")
+    def test_engine_numba_absent_real_env(self):
+        with self.assertRaises(ImportError):
+            nj(self.dm1, engine="numba")
+        self.assertEqual(
+            str(nj(self.dm1, engine="fast")),
+            str(nj(self.dm1, engine="cython")),
+        )
 
 
 if __name__ == "__main__":

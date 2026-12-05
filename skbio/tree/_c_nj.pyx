@@ -8,7 +8,7 @@
 
 # cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 
-from cython cimport floating
+from cython cimport floating, view
 from cython.parallel cimport prange
 from libc.math cimport INFINITY
 
@@ -16,20 +16,12 @@ cdef extern from *:
     """
     #ifdef _OPENMP
         #include <omp.h>
-        #define SKBIO_NJ_OPENMP 1
         static inline int _nj_get_max_threads(void) { return omp_get_max_threads(); }
     #else
-        #define SKBIO_NJ_OPENMP 0
         static inline int _nj_get_max_threads(void) { return 1; }
     #endif
     """
     int _nj_get_max_threads()
-    int SKBIO_NJ_OPENMP
-
-
-#: Whether this module was compiled with OpenMP, in which case the parallel
-#: kernel (``nj_minq_cy_p``) actually runs on multiple threads.
-OPENMP = bool(SKBIO_NJ_OPENMP)
 
 
 def _get_num_threads():
@@ -41,7 +33,7 @@ def _get_num_threads():
     return _nj_get_max_threads()
 
 
-def nj_minq_cy(floating[:, :] dm, floating[::1] sums):
+def nj_minq_cy(floating[:, ::view.contiguous] dm, floating[::1] sums):
     r"""Find the minimum value in a Q-matrix during the NJ algorithm.
 
     Parameters
@@ -99,8 +91,8 @@ def nj_minq_cy(floating[:, :] dm, floating[::1] sums):
     return min_i, min_j
 
 
-cdef inline void _row_min(floating[:, :] dm, floating[::1] sums, Py_ssize_t i,
-                          floating n_2, floating[::1] vals,
+cdef inline void _row_min(floating[:, ::view.contiguous] dm, floating[::1] sums,
+                          Py_ssize_t i, floating n_2, floating[::1] vals,
                           Py_ssize_t[::1] jidx) noexcept nogil:
     """Scan row ``i`` of the upper triangle and slot its minimum.
 
@@ -126,7 +118,7 @@ cdef inline void _row_min(floating[:, :] dm, floating[::1] sums, Py_ssize_t i,
             jidx[i] = j
 
 
-def nj_minq_cy_p(floating[:, :] dm, floating[::1] sums,
+def nj_minq_cy_p(floating[:, ::view.contiguous] dm, floating[::1] sums,
                  floating[::1] vals, Py_ssize_t[::1] jidx):
     r"""Find the Q-matrix minimum during the NJ algorithm, in parallel.
 

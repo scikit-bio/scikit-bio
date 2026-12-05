@@ -8,12 +8,20 @@
 
 import numpy as np
 
+from skbio._config import _resolve_engine
 from skbio.tree import TreeNode
 from skbio.util._decorator import params_aliased
 from skbio.util._warning import _warn_deprecated
 from skbio.stats.distance import DistanceMatrix
-from ._c_nj import OPENMP, _get_num_threads, nj_minq_cy, nj_minq_cy_p
+from ._c_nj import _get_num_threads, nj_minq_cy, nj_minq_cy_p
 from ._utils import _validate_dm
+
+try:
+    from numba import njit, prange, get_num_threads as _nb_get_num_threads
+
+    NUMBA_AVAILABLE = True
+except ImportError:
+    NUMBA_AVAILABLE = False
 
 # Minimum number of active clusters for the parallel Q-minimum kernel to pay
 # off over the serial one; the default value of the hidden `parallel` parameter
@@ -24,12 +32,80 @@ from ._utils import _validate_dm
 _PARALLEL_MIN_N = 256
 
 
+if NUMBA_AVAILABLE:
+
+    @njit
+    def _nj_minq_nb(dm, sums):
+        """Serial Numba Q-minimum kernel matching ``nj_minq_cy``."""
+        n = dm.shape[0]
+        n_2 = dm.dtype.type(n - 2)
+        min_q = dm.dtype.type(np.inf)
+        min_i = 0
+        min_j = 1
+        for i in range(n - 1):
+            min_q_plus = min_q + sums[i]
+            for j in range(i + 1, n):
+                q_plus = dm[i, j] * n_2 - sums[j]
+                if q_plus < min_q_plus:
+                    min_q_plus = q_plus
+                    min_q = q_plus - sums[i]
+                    min_i = i
+                    min_j = j
+        return min_i, min_j
+
+    @njit(inline="always")
+    def _row_min_nb(dm, sums, i, n_2, inf, vals, jidx):
+        """Scan upper-triangle row ``i`` and slot its first minimum."""
+        n = dm.shape[0]
+        min_v = inf
+        vals[i] = inf
+        jidx[i] = i + 1
+        for j in range(i + 1, n):
+            q_plus = dm[i, j] * n_2 - sums[j]
+            if q_plus < min_v:
+                min_v = q_plus
+                vals[i] = q_plus
+                jidx[i] = j
+
+    @njit(parallel=True)
+    def _nj_minq_nb_p(dm, sums, vals, jidx):
+        """Parallel mirrored-row Numba Q-minimum kernel matching ``nj_minq_cy_p``."""
+        n = dm.shape[0]
+        n_2 = dm.dtype.type(n - 2)
+        inf = dm.dtype.type(np.inf)
+        for g in prange(n // 2):
+            _row_min_nb(dm, sums, g, n_2, inf, vals, jidx)
+            i2 = n - 2 - g
+            if i2 != g:
+                _row_min_nb(dm, sums, i2, n_2, inf, vals, jidx)
+
+        min_q = inf
+        min_i = 0
+        min_j = 1
+        for i in range(n - 1):
+            min_q_plus = min_q + sums[i]
+            if vals[i] < min_q_plus:
+                min_q = vals[i] - sums[i]
+                min_i = i
+                min_j = jidx[i]
+        return min_i, min_j
+
+
+def _resolve_nj_engine(engine):
+    """Resolve the compute engine for NJ/BioNJ."""
+    # Prefer multithreaded OpenMP Cython when available; otherwise fall back
+    # to Numba if installed, else serial Cython.
+    fast = "cython" if _get_num_threads() > 1 or not NUMBA_AVAILABLE else "numba"
+    return _resolve_engine(engine, ("cython", "numba"), fast=fast)
+
+
 @params_aliased([("neg_as_zero", "disallow_negative_branch_length", "0.6.3", True)])
 def nj(
     dm,
     neg_as_zero=True,
     result_constructor=None,
     inplace=False,
+    engine=None,
     **kwargs,
 ):
     r"""Perform neighbor joining (NJ) for phylogenetic reconstruction.
@@ -52,6 +128,15 @@ def nj(
         memory consumption, at the cost of losing the original data. Default is False.
 
         .. versionadded:: 0.6.3
+
+    engine : {'cython', 'numba', 'fast'}, optional
+        Compute engine for the minimum-Q search. If None (default), use the
+        global ``compute_engine`` setting (default ``'cython'``). ``'fast'``
+        selects Cython when OpenMP multithreading is available, otherwise
+        Numba if installed, otherwise Cython. See :ref:`compute_engines` for
+        details.
+
+        .. versionadded:: 0.7.5
 
     Returns
     -------
@@ -112,11 +197,13 @@ def nj(
     256, an empirically determined threshold that can be modified by setting the hidden
     parameter ``parallel`` (e.g., ``parallel=1000``). Setting it to ``True`` always
     enables parallelization regardless of problem size. Setting it to ``False``
-    disables parallelization completely. Parallelization requires scikit-bio to be
-    built with OpenMP and more than one thread to be available; otherwise the
-    computation silently runs serially, with the identical result. See also
-    `this section <https://scikit.bio/install.html#parallelization>`_ on how to
-    specify the number of threads to use for parallelization.
+    disables parallelization completely. For the Cython engine, parallelization
+    requires scikit-bio to be built with OpenMP and more than one thread to be
+    available (controlled via ``OMP_NUM_THREADS``); for the Numba engine, thread
+    count is controlled via ``NUMBA_NUM_THREADS``. When only one thread is
+    available, the computation silently runs serially with the identical result.
+    See also `this section <https://scikit.bio/install.html#parallelization>`_ on
+    how to specify the number of threads to use for parallelization.
 
     The example presented here is derived from the Wikipedia page on neighbor joining
     [3]_.
@@ -170,9 +257,10 @@ def nj(
         )
         _warn_deprecated(nj, "0.6.3", msg)
 
+    engine = _resolve_nj_engine(engine)
     dm_, taxa = _prepare_dm(dm, inplace)
 
-    lm = _nj(dm_, **kwargs)
+    lm = _nj(dm_, engine=engine, **kwargs)
 
     tree = _tree_from_linkmat(lm, taxa, rooted=False, neg_as_zero=neg_as_zero)
     if result_constructor is not None:
@@ -180,7 +268,7 @@ def nj(
     return tree
 
 
-def bionj(dm, neg_as_zero=True, inplace=False, **kwargs):
+def bionj(dm, neg_as_zero=True, inplace=False, engine=None, **kwargs):
     r"""Perform BioNJ for phylogenetic reconstruction.
 
     .. versionadded:: 0.7.5
@@ -196,6 +284,12 @@ def bionj(dm, neg_as_zero=True, inplace=False, **kwargs):
         memory consumption, at the cost of losing the original data. The variance
         matrix used by the algorithm is always a separate workspace. Default is
         False.
+    engine : {'cython', 'numba', 'fast'}, optional
+        Compute engine for the minimum-Q search. If None (default), use the
+        global ``compute_engine`` setting (default ``'cython'``). ``'fast'``
+        selects Cython when OpenMP multithreading is available, otherwise
+        Numba if installed, otherwise Cython. See :ref:`compute_engines` for
+        details.
 
     Returns
     -------
@@ -273,9 +367,10 @@ def bionj(dm, neg_as_zero=True, inplace=False, **kwargs):
               \-d
 
     """
+    engine = _resolve_nj_engine(engine)
     dm_, taxa = _prepare_dm(dm, inplace)
 
-    lm = _bionj(dm_, **kwargs)
+    lm = _bionj(dm_, engine=engine, **kwargs)
 
     tree = _tree_from_linkmat(lm, taxa, rooted=False, neg_as_zero=neg_as_zero)
     return tree
@@ -317,34 +412,27 @@ def _prepare_dm(dm, inplace):
     return dm_, taxa
 
 
-def _agglomerate(dm, sums, reduce, parallel=_PARALLEL_MIN_N, state=()):
+def _agglomerate(dm, parallel=_PARALLEL_MIN_N, bionj=False, engine="cython"):
     r"""Shared agglomeration driver for the NJ family of algorithms.
 
     Parameters
     ----------
     dm : (N, N) ndarray
         Distance matrix. Manipulated in place.
-    sums : (N,) ndarray
-        Distance sums. Manipulated in place.
-    reduce : callable
-        Method-specific reduction, called once per iteration as
-        ``reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_, *state)`` with the
-        active memory views ``dm_ = dm[:n, :n]`` and ``sums_ = sums[:n]``,
-        the selected pair ``(i, j)``, and the branch lengths of the two
-        joined clusters, all computed from the pre-merge matrices. It must
-        update ``dm_`` and ``sums_`` in place, keeping the merged cluster in
-        slot ``i`` and moving the last active cluster into slot ``j``.
     parallel : bool or int, optional
         Control the parallel minimum-Q search: an integer is the number of
         active clusters beyond which the parallel kernel is used (4 means
         always, as the agglomeration loop starts at four clusters), ``True``
         means always, and a falsy value disables parallelization. The
-        setting is honored only when scikit-bio is built with OpenMP and
-        more than one thread is available; the number of threads itself is
-        controlled by the environment, not by this parameter.
-    state : tuple, optional
-        Extra per-method arrays forwarded to ``reduce`` after the common
-        arguments (the variance matrix and its sums for BioNJ).
+        setting is honored only when more than one thread is available for
+        the active engine; the number of threads itself is controlled by the
+        environment (``OMP_NUM_THREADS`` or ``NUMBA_NUM_THREADS``), not by
+        this parameter.
+    bionj : bool, optional
+        If False (default), perform canonical NJ reduction. If True, maintain
+        the Gascuel (1997) variance matrix and perform BioNJ reduction.
+    engine : {'cython', 'numba'}, optional
+        Resolved compute engine for the minimum-Q search.
 
     Returns
     -------
@@ -354,28 +442,47 @@ def _agglomerate(dm, sums, reduce, parallel=_PARALLEL_MIN_N, state=()):
     Notes
     -----
     This driver holds everything the NJ-family methods share: the iterative
-    minimum-Q pair selection (the same Cython kernels and dispatch as the
-    public functions), the branch lengths computed from the pre-merge
+    minimum-Q pair selection, the branch lengths computed from the pre-merge
     distances and row sums, the linkage and cluster-index bookkeeping, and
     the final-three-taxon construction. It reuses ``dm`` in place during
     iteration, allocating only *O*\ (*N*) scratch arrays for the linkage matrix
-    and (when parallelized) per-row Q minima. Method-specific arithmetic lives
-    entirely in the ``reduce`` callable.
+    and (when parallelized) per-row Q minima (plus one *O*\ (*N*\ :sup:`2`)
+    variance matrix for BioNJ).
 
     """
+    if engine == "numba":
+        if dm.dtype not in (np.float32, np.float64):
+            raise TypeError(
+                f"Distance matrix dtype must be float32 or float64, got {dm.dtype}."
+            )
+        minq_ser, minq_par = _nj_minq_nb, _nj_minq_nb_p
+        nthreads = _nb_get_num_threads()
+    else:
+        minq_ser, minq_par = nj_minq_cy, nj_minq_cy_p
+        nthreads = _get_num_threads()
+
     N = n = dm.shape[0]  # dimension
+    sums = dm.sum(axis=0)  # distance sums
     idxs = np.arange(N)  # cluster indices
     lm = np.empty((N - 1, 4), dtype=dm.dtype)  # linkage matrix
 
-    # Determine the parallelization plan: with OpenMP compiled in and more
-    # than one thread available, the parallel Q-minimum kernel is used once
-    # the active dimension reaches `parallel` clusters (4 means always, as
+    if bionj:
+        # Estimated variances of the distances between clusters. Under the
+        # simple model of Gascuel (1997), the variance of a distance estimate
+        # is proportional to the distance itself. The proportionality constant
+        # cancels out of the weighting factor, so dm doubles as the initial
+        # variance matrix (kept in an independent workspace).
+        var = dm.copy()
+        vsums = sums.copy()
+
+    # Determine the parallelization plan: when more than one thread is
+    # available for the selected engine, the parallel Q-minimum kernel is used
+    # once the active dimension reaches `parallel` clusters (4 means always, as
     # the agglomeration loop starts at four). A falsy `parallel` disables
     # parallelization entirely. The check and the scratch buffers are hoisted
     # out of the agglomeration loop; the per-iteration dispatch then only
-    # compares the active dimension against the threshold. The thread count
-    # itself is not managed here; it follows OpenMP's environment settings.
-    if OPENMP and _get_num_threads() > 1 and parallel:
+    # compares the active dimension against the threshold.
+    if nthreads > 1 and parallel:
         par_n = max(4, parallel)
         if par_n <= N:
             qmin = np.empty(N, dtype=dm.dtype)
@@ -398,9 +505,9 @@ def _agglomerate(dm, sums, reduce, parallel=_PARALLEL_MIN_N, state=()):
         # returns the identical selection; it is used while the active
         # dimension is at or above the parallelization threshold.
         if n >= par_n:
-            i, j = nj_minq_cy_p(dm_, sums_, qmin, qarg)
+            i, j = minq_par(dm_, sums_, qmin, qarg)
         else:
-            i, j = nj_minq_cy(dm_, sums_)
+            i, j = minq_ser(dm_, sums_)
 
         # Compute the branch lengths of taxa i and j from the pre-merge
         # distances and row sums, before the reduction writes anything:
@@ -412,8 +519,11 @@ def _agglomerate(dm, sums, reduce, parallel=_PARALLEL_MIN_N, state=()):
         L_i = d_ij_ + delta_
         L_j = d_ij_ - delta_
 
-        # Hand over to the method-specific reduction.
-        reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_, *state)
+        # Perform the method-specific matrix reduction.
+        if bionj:
+            _bionj_reduce(dm_, sums_, var[:n, :n], vsums[:n], i, j, n, L_i, L_j)
+        else:
+            _nj_reduce(dm_, sums_, i, j, n, d_ij_)
 
         # Store the taxa and branch lengths to the linkage matrix.
         lm[N - n] = idxs_[i], idxs_[j], L_i, L_j
@@ -435,39 +545,16 @@ def _agglomerate(dm, sums, reduce, parallel=_PARALLEL_MIN_N, state=()):
     return lm
 
 
-def _nj(dm, parallel=_PARALLEL_MIN_N):
-    r"""Perform neighbor joining (NJ) for phylogenetic reconstruction.
+def _nj(dm, parallel=_PARALLEL_MIN_N, engine="cython"):
+    r"""Perform neighbor joining (NJ) in place, returning the linkage matrix.
 
-    Parameters
-    ----------
-    dm : (N, N) ndarray
-        Input distance matrix.
-    parallel : bool or int, optional
-        Control the parallel minimum-Q search: an integer is the number of
-        active clusters beyond which the parallel kernel is used (4 means
-        always, as the agglomeration loop starts at four clusters), ``True``
-        means always, and a falsy value disables parallelization. The
-        setting is honored only when scikit-bio is built with OpenMP and
-        more than one thread is available; the number of threads itself is
-        controlled by the environment, not by this parameter.
-
-    Returns
-    -------
-    ndarray of shape (N - 1, 4)
-        Linkage matrix representing the tree.
-
-    Notes
-    -----
-    This function manipulates the distance matrix in-place. Therefore, one should make
-    a copy prior to running the function if the original distance matrix needs to be
-    preserved.
-
+    See ``_agglomerate`` for parameter and memory-reuse details.
     """
-    return _agglomerate(dm, dm.sum(axis=0), _nj_reduce, parallel)
+    return _agglomerate(dm, parallel=parallel, engine=engine)
 
 
-def _nj_reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_):
-    r"""Reduce the active matrices after a canonical NJ join.
+def _nj_reduce(dm_, sums_, i, j, n, d_ij_):
+    r"""Reduce the active distance matrix and sums after a canonical NJ join.
 
     Parameters
     ----------
@@ -477,9 +564,6 @@ def _nj_reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_):
         Positions of the joined pair; the merged cluster stays in slot ``i``.
     n : int
         Current number of active clusters.
-    L_i, L_j : float
-        Branch lengths of the two joined clusters (already recorded in the
-        linkage matrix; not needed by this reduction).
     d_ij_ : float
         Half the pre-merge distance d(i, j).
 
@@ -499,8 +583,8 @@ def _nj_reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_):
     #           = old sum - d(i, k) - d(j, k) + (d(i, k) + d(j, k) - d(i, j)) / 2
     #           = old sum - (d(i, k) + d(j, k)) / 2 - d(i, j) / 2
     # We already have (d(i, k) + d(j, k)) / 2 stored in row i, therefore:
-    sums_[:] -= dm_[i]
-    sums_[:] -= d_ij_
+    sums_ -= dm_[i]
+    sums_ -= d_ij_
 
     # Now complete the calculation of the updated distances d({i, j}, k).
     dm_[i] -= d_ij_
@@ -523,55 +607,48 @@ def _nj_reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_):
     sums_[i] = dm_[i, :n_1].sum()
 
 
-def _bionj(dm, parallel=_PARALLEL_MIN_N):
-    r"""Perform balanced neighbor joining (BioNJ) for phylogenetic reconstruction.
+def _bionj(dm, parallel=_PARALLEL_MIN_N, engine="cython"):
+    r"""Perform BioNJ in place on ``dm``, returning the linkage matrix.
 
-    Parameters
-    ----------
-    dm : (N, N) ndarray
-        Input distance matrix.
-    parallel : bool or int, optional
-        Control the parallel minimum-Q search, as in ``_nj``: an integer is the
-        number of active clusters beyond which the parallel kernel is used (4
-        means always, as the agglomeration loop starts at four clusters),
-        ``True`` means always, and a falsy value disables parallelization. The
-        setting is honored only when scikit-bio is built with OpenMP and more
-        than one thread is available; the number of threads itself is controlled
-        by the environment, not by this parameter.
-
-    Returns
-    -------
-    ndarray of shape (N - 1, 4)
-        Linkage matrix representing the tree.
-
-    Notes
-    -----
-    This function manipulates the distance matrix in-place. Therefore, one should
-    make a copy prior to running the function if the original distance matrix
-    needs to be preserved. The variance matrix is created within this function
-    and never aliases the distance matrix.
-
+    The variance matrix is allocated internally and never aliases ``dm``.
+    See ``_agglomerate`` for parameter and memory-reuse details.
     """
-    sums = dm.sum(axis=0)  # distance sums
-
-    # Estimated variances of the distances between clusters. Under the simple
-    # model of Gascuel (1997), the variance of a distance estimate is
-    # proportional to the distance itself. The proportionality constant
-    # cancels out of the weighting factor of the reduction, so the distance
-    # matrix doubles as the initial variance matrix.
-    var = dm.copy()
-    vsums = sums.copy()  # variance sums (initially identical to distance sums)
-
-    return _agglomerate(dm, sums, _bionj_reduce, parallel, state=(var, vsums))
+    return _agglomerate(dm, parallel=parallel, bionj=True, engine=engine)
 
 
-def _bionj_reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_, var, vsums):
-    r"""Reduce the active matrices after a BioNJ join.
+def _reduce_weighted(mat_, sums_, i, j, n_1, lam, mu, c):
+    r"""Apply BioNJ's in-place weighted reduction to a symmetric matrix and sums.
+
+    Computes ``lam * mat_[i] + mu * mat_[j] - c`` into slot ``i`` without
+    temporary 1-D allocations (using dead row ``j`` as scratch space before
+    moving row/column ``n_1`` into slot ``j``), enforces a zero diagonal,
+    mirrors row ``i`` into column ``i``, and updates ``sums_``.
+    """
+    sums_ -= mat_[i]
+    sums_ -= mat_[j]
+    mat_[i] *= lam
+    mat_[j] *= mu
+    mat_[i] += mat_[j]
+    mat_[i] -= c
+    sums_ += mat_[i]
+
+    mat_[i, i] = 0.0
+    mat_[:, i] = mat_[i]
+
+    mat_[j] = mat_[n_1]
+    mat_[:, j] = mat_[:, n_1]
+    sums_[j] = sums_[n_1]
+    sums_[i] = mat_[i, :n_1].sum()
+
+
+def _bionj_reduce(dm_, sums_, var_, vsums_, i, j, n, L_i, L_j):
+    r"""Reduce the active distance and variance matrices after a BioNJ join.
 
     Parameters
     ----------
-    dm_, sums_ : ndarray
-        Active memory views of the distance matrix and its row sums.
+    dm_, sums_, var_, vsums_ : ndarray
+        Active memory views of the distance matrix, variance matrix, and their
+        row sums.
     i, j : int
         Positions of the joined pair; the merged cluster stays in slot ``i``.
     n : int
@@ -579,12 +656,6 @@ def _bionj_reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_, var, vsums):
     L_i, L_j : float
         Branch lengths of the two joined clusters, needed for the weighted
         reduction below.
-    d_ij_ : float
-        Half the pre-merge distance d(i, j) (not needed by this reduction;
-        kept for signature uniformity with the NJ reduction).
-    var, vsums : ndarray
-        The full variance matrix and its row sums, sliced to the active
-        window here and updated in place alongside the distances.
 
     Notes
     -----
@@ -596,67 +667,21 @@ def _bionj_reduce(dm_, sums_, i, j, n, L_i, L_j, d_ij_, var, vsums):
         lam = 1/2 + (vsum_j - vsum_i) / (2 * (n - 2) * v_ij)
     restricted to [0, 1]. When ``v_ij == 0``, the reduction falls back to the
     plain NJ average (``lam = 0.5``) to avoid division by zero, matching the
-    original BIONJ implementation, FastME, and DecentTree.
+    original BIONJ implementation, FastME, and DecentTree. Distance reduction
+    (Eq. 4) and variance reduction (Eq. 10) share the same weighted update
+    with distinct constant offsets ``c_d`` and ``c_v``.
     """
-    var_ = var[:n, :n]
-    vsums_ = vsums[:n]
     v_ij = var_[i, j]
-
     if v_ij != 0:
         lam = 0.5 + (vsums_[j] - vsums_[i]) / (2 * (n - 2) * v_ij)
         lam = min(1.0, max(0.0, lam))
     else:
         lam = 0.5
 
-    # Reduced distances and variances from the new cluster u (kept in slot
-    # i) to every other cluster, following Gascuel (1997):
-    #   d(u, k) = lam * d(i, k) + (1 - lam) * d(j, k)
-    #             - (lam * L_i + (1 - lam) * L_j)
-    #   v(u, k) = lam * v(i, k) + (1 - lam) * v(j, k)
-    #             - lam * (1 - lam) * v(i, j)
-    # The entries at k = i, j are placeholders; they are fixed by the
-    # zeroing, mirroring and compaction below.
-    c = lam * L_i + (1 - lam) * L_j
-    row_d = lam * dm_[i] + (1 - lam) * dm_[j] - c
-    row_v = lam * var_[i] + (1 - lam) * var_[j] - lam * (1 - lam) * v_ij
-
-    # Update the sums of every surviving cluster while rows i and j still
-    # hold the pre-merge values:
-    #   s_k = s_k - d(i, k) - d(j, k) + d(u, k)
-    # The entries this leaves in slots i and j are meaningless; both slots
-    # are overwritten below. The same applies to the variance sums.
-    sums_ -= dm_[i]
-    sums_ -= dm_[j]
-    sums_ += row_d
-    vsums_ -= var_[i]
-    vsums_ -= var_[j]
-    vsums_ += row_v
-
-    # Write the merged cluster into row i, enforce zero diagonals, and
-    # mirror row i into column i.
-    dm_[i] = row_d
-    var_[i] = row_v
-    dm_[i, i] = 0.0
-    var_[i, i] = 0.0
-    dm_[:, i] = dm_[i]
-    var_[:, i] = var_[i]
-
-    # Because two clusters have been merged into one, shrink the matrices
-    # from (n, n) to (n - 1, n - 1): move the last row/column (index: n - 1)
-    # to row/column j, exactly as in NJ.
+    mu = 1 - lam
     n_1 = n - 1
-    dm_[j] = dm_[n_1]
-    dm_[:, j] = dm_[:, n_1]
-    var_[j] = var_[n_1]
-    var_[:, j] = var_[:, n_1]
-
-    # Also move the last sums to j.
-    sums_[j] = sums_[n_1]
-    vsums_[j] = vsums_[n_1]
-
-    # Then recompute the merged cluster's sums from its finished row.
-    sums_[i] = dm_[i, :n_1].sum()
-    vsums_[i] = var_[i, :n_1].sum()
+    _reduce_weighted(dm_, sums_, i, j, n_1, lam, mu, lam * L_i + mu * L_j)
+    _reduce_weighted(var_, vsums_, i, j, n_1, lam, mu, lam * mu * v_ij)
 
 
 def _tree_from_linkmat(lm, taxa, rooted=True, neg_as_zero=True):
