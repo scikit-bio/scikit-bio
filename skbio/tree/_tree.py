@@ -1912,7 +1912,8 @@ class TreeNode(SkbioObject):
             tree = self.copy()
 
         # mark desired tips and their ancestors
-        marked: set[Self] = set()
+        # the (sub)tree itself is always retained, even if no tip is kept
+        marked: set[Self] = {tree}
         marked_add = marked.add
         for tip in tree.tips():
             if tip.name in names:
