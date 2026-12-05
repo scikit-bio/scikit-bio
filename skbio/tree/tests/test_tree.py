@@ -799,6 +799,37 @@ class TreeTests(TestCase):
         self.assertEqual(str(t), exp_before)
         self.assertEqual(str(obs), exp_after)
 
+    def test_shear_empty_names(self):
+        """Shearing with no names retains the root."""
+        tree = TreeNode.read(["((a,b)x,(c,d)y)root;"])
+
+        obs = tree.shear([])
+
+        self.assertEqual(obs.name, "root")
+        self.assertEqual(len(obs.children), 0)
+
+    def test_shear_no_matching_names_non_strict(self):
+        """Shearing with no matching names retains the root."""
+        tree = TreeNode.read(["((a,b)x,(c,d)y)root;"])
+
+        obs = tree.shear(["zz"], strict=False)
+
+        self.assertEqual(obs.name, "root")
+        self.assertEqual(len(obs.children), 0)
+
+    def test_shear_empty_names_inplace_from_internal_node(self):
+        """Empty shearing preserves the subtree's parent relationship."""
+        tree = TreeNode.read(["((a,b)x,(c,d)y)root;"])
+        subtree = tree.find("x")
+        original_parent = subtree.parent
+
+        obs = subtree.shear([], inplace=True)
+
+        self.assertIs(obs, subtree)
+        self.assertIs(subtree.parent, original_parent)
+        self.assertIn(subtree, original_parent.children)
+        self.assertEqual(len(subtree.children), 0)
+
     def test_shear(self):
         """Shear tree to keep given tips."""
         # LCA is root, and root is retained
