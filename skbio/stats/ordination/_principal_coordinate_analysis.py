@@ -240,6 +240,83 @@ def pcoa(
        algorithm for the principal component analysis of large data sets. SIAM
        Journal on Scientific computing, 33(5), 2580-2594.
 
+    Examples
+    --------
+    >>> import pandas as pd
+    >>> from skbio import DistanceMatrix
+    >>> from skbio.stats.ordination import pcoa
+
+    A survey records which fish taxa are present in riffles and pools. We will use PCoA
+    to explore whether sites with similar taxa are grouped by habitat. This synthetic
+    matrix contains Jaccard distances between six sites. To calculate these distances
+    from a presence-absence table, use :func:`~skbio.diversity.beta_diversity` with
+    ``metric="jaccard"``.
+
+    >>> ids = ["R1", "R2", "R3", "P1", "P2", "P3"]
+    >>> dm = DistanceMatrix([
+    ...     [0.000, 0.200, 0.500, 0.875, 1.000, 0.714],
+    ...     [0.200, 0.000, 0.333, 0.889, 1.000, 0.750],
+    ...     [0.500, 0.333, 0.000, 0.889, 1.000, 0.750],
+    ...     [0.875, 0.889, 0.889, 0.000, 0.200, 0.333],
+    ...     [1.000, 1.000, 1.000, 0.200, 0.000, 0.500],
+    ...     [0.714, 0.750, 0.750, 0.333, 0.500, 0.000],
+    ... ], ids=ids)
+
+    Run PCoA.
+
+    >>> ordination = pcoa(dm)
+
+    The ``samples`` table has one row per sample (site) and one column per axis.
+
+    >>> ordination.samples.round(3)  # doctest: +SKIP
+          PC1    PC2    PC3    PC4    PC5  PC6
+    R1 -0.402  0.220  0.032 -0.010  0.007  0.0
+    R2 -0.440  0.032  0.079  0.015 -0.010  0.0
+    R3 -0.398 -0.275 -0.041 -0.007  0.004  0.0
+    P1  0.443  0.001  0.015 -0.057 -0.003  0.0
+    P2  0.555 -0.042  0.145  0.035  0.003  0.0
+    P3  0.242  0.065 -0.230  0.024 -0.001  0.0
+
+    .. note::
+        An axis can flip sign across implementations but the distances between samples
+        are usually preserved.
+
+    The first two axes account for about 93% of the variation represented by the
+    ordination, so they provide a useful two-dimensional view of these
+    dissimilarities.
+
+    >>> coordinates = ordination.samples[["PC1", "PC2"]]
+    >>> percent = 100 * ordination.proportion_explained.loc[coordinates.columns]
+    >>> percent.round(1)
+    PC1    83.1
+    PC2    10.1
+    dtype: float64
+
+    Sites that appear close together in this view tend to share a larger fraction of
+    their taxa. For example, compare the distance from riffle ``R1`` to another riffle
+    (``R2``) and to a pool (``P1``) using the first two coordinates.
+
+    >>> offsets = coordinates.loc[["R2", "P1"]] - coordinates.loc["R1"]
+    >>> (offsets.pow(2).sum(axis=1) ** 0.5).round(2)
+    R2    0.19
+    P1    0.87
+    dtype: float64
+
+    With Matplotlib installed, use site metadata to color a scatter plot by habitat and
+    label the axes with their proportions of variation explained.
+
+    >>> metadata = pd.DataFrame({"habitat": ["riffle"] * 3 + ["pool"] * 3}, index=ids)
+    >>> fig = ordination.plot(
+    ...     metadata, column="habitat", axes=(0, 1), cmap="Set1",
+    ...     axis_labels=[f"{axis} ({value:.1f}%)" for axis, value in percent.items()],
+    ... )
+    >>> fig.axes[0].set_aspect("equal")
+
+    The riffle and pool sites separate along PC1 in this example, suggesting that
+    the taxa detected differ by habitat. To test for a group difference, use
+    :func:`~skbio.stats.distance.permanova` with the original distance matrix and
+    habitat labels.
+
     """
     # A condensed input is expanded below into a new matrix that only this
     # function holds, so it can be centered in place without touching the

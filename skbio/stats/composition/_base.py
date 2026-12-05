@@ -144,36 +144,57 @@ def _closure(xp: ModuleType, mat: StdArray, axis: int = -1) -> StdArray:
 
 
 @aliased("multiplicative_replacement", "0.6.0", True)
-def multi_replace(mat, delta=None):
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax", "dask"],
+    devices=["cpu", "gpu"],
+)
+def multi_replace(
+    mat: ArrayLike, delta: float | None = None, axis: int = -1, validate: bool = True
+) -> StdArray:
     r"""Replace all zeros with small non-zero values.
 
     It uses the multiplicative replacement strategy [1]_, replacing zeros with
     a small positive :math:`\delta` and ensuring that the compositions still
     add up to 1.
 
+    .. versionchanged:: 0.7.5
+        The result now uses the same array backend as the input, following
+        :func:`clr`.
+
     Parameters
     ----------
-    mat : array_like of shape (n_compositions, n_components)
-        A matrix of proportions.
+    mat : array_like of shape (..., n_components, ...)
+        Input compositions.
     delta : float, optional
         A small number to be used to replace zeros. If not specified, the
         default value is :math:`\delta = \frac{1}{N^2}` where :math:`N` is the
-        number of components.
+        number of components along `axis`.
+    axis : int, optional
+        Axis along which zero replacement is performed. Each vector along this
+        axis is considered a composition. Default is the last axis (-1).
+
+        .. versionadded:: 0.7.5
+
+    validate : bool, default True
+        Check if the compositions are legitimate.
+
+        .. versionadded:: 0.7.5
 
     Returns
     -------
-    ndarray of shape (n_compositions, n_components)
-        The matrix where all of the values are non-zero and each composition
-        (row) adds up to 1.
+    ndarray
+        Output compositions with zeros replaced and each composition summing to 1.
+        Singleton dimensions are removed.
+
+    .. note::
+        Starting in version 0.8.0, the result will preserve the input shape,
+        including singleton dimensions. To retain the current behavior, call
+        ``multi_replace(mat).squeeze()``.
 
     Raises
     ------
     ValueError
         If negative proportions are created due to a large ``delta``.
-
-    Notes
-    -----
-    This method will result in negative proportions if a large delta is chosen.
 
     References
     ----------
@@ -190,23 +211,25 @@ def multi_replace(mat, delta=None):
            [ 0.0625,  0.4375,  0.4375,  0.0625]])
 
     """
-    mat = closure(mat)
-    z_mat = mat == 0
+    xp, mat = ingest_array(mat)
+    if validate:
+        _check_composition(xp, mat, axis=axis)
+    mat = _closure(xp, mat, axis=axis)
 
-    num_feats = mat.shape[-1]
-    tot = z_mat.sum(axis=-1, keepdims=True)
+    z_mat = mat == 0
+    tot = xp.sum(z_mat, axis=axis, keepdims=True)
 
     if delta is None:
+        num_feats = mat.shape[axis]
         delta = (1.0 / num_feats) ** 2
 
     zcnts = 1 - tot * delta
-    if (zcnts < 0).any():
+    if xp.any(zcnts < 0):
         raise ValueError(
             "Multiplicative replacement created negative proportions. Consider "
             "using a smaller `delta`."
         )
-    mat = np.where(z_mat, delta, zcnts * mat)
-    return mat.squeeze()
+    return xp.where(z_mat, delta, zcnts * mat).squeeze()
 
 
 def _closure_two(x, y, validate):
