@@ -1,4 +1,3 @@
-# cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 # ----------------------------------------------------------------------------
 # Copyright (c) 2013--, scikit-bio development team.
 #
@@ -9,6 +8,8 @@
 #
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
+
+# cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 
 """Cython compute engine for :class:`skbio.tree.BPTree`.
 
