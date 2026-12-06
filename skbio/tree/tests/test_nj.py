@@ -22,13 +22,21 @@ from skbio.util import get_data_path, numba_code
 from skbio.util._array import _to_numpy
 from skbio.util._testing import ArrayAPITestMixin, array_backends
 from skbio.tree import bionj, nj
-from skbio.tree._c_nj import _get_num_threads, nj_minq_cy, nj_minq_cy_p
+from skbio.tree._c_nj import (
+    _get_num_threads,
+    nj_minq_cy,
+    nj_minq_cy_p,
+    nj_reduce_cy,
+)
 from skbio.tree._nj import (
     NUMBA_AVAILABLE,
     _agglomerate,
     _bionj,
+    _bionj_reduce,
+    _bionj_weights,
     _nj,
     _nj_minq_xp,
+    _nj_reduce,
     _resolve_nj_engine,
     _tree_from_linkmat,
 )
@@ -733,6 +741,72 @@ class NjParallelTests(TestCase):
             )
             self.assertEqual(proc.stdout.strip(), expected)
 
+    def test_cython_reduce_kernels_match_numpy(self):
+        # Verify unified nj_reduce_cy against NumPy reference reductions across
+        # NJ and BioNJ modes, float64/float32, both j < n - 1 (swap) and
+        # j == n - 1 (no swap), and serial vs. parallel bit-exactness.
+        for dtype, rtol in ((np.float64, 1e-13), (np.float32, 1e-5)):
+            base = self._random_dm(300, 101, dtype)
+            n = 280
+            for i, j in ((3, 17), (5, n - 1)):
+                # NJ mode (is_nj=True)
+                dm_np = base.copy()
+                sums_np = dm_np[:n, :n].sum(axis=0)
+                d_ij_ = float(dm_np[i, j]) / 2.0
+                _nj_reduce(dm_np[:n, :n], sums_np, i, j, n, d_ij_)
+
+                dm_s = base.copy()
+                sums_s = dm_s[:n, :n].sum(axis=0)
+                nj_reduce_cy(dm_s[:n, :n], sums_s, i, j, 0.5, 0.5, d_ij_, True, False)
+
+                dm_p = base.copy()
+                sums_p = dm_p[:n, :n].sum(axis=0)
+                nj_reduce_cy(dm_p[:n, :n], sums_p, i, j, 0.5, 0.5, d_ij_, True, True)
+
+                npt.assert_array_equal(dm_p[:n - 1, :n - 1], dm_s[:n - 1, :n - 1])
+                npt.assert_array_equal(sums_p[:n - 1], sums_s[:n - 1])
+                npt.assert_allclose(
+                    dm_s[:n - 1, :n - 1], dm_np[:n - 1, :n - 1], rtol=rtol, atol=rtol
+                )
+                npt.assert_allclose(
+                    sums_s[:n - 1], sums_np[:n - 1], rtol=rtol, atol=rtol
+                )
+
+                # BioNJ weighted mode (is_nj=False)
+                dm_np, var_np = base.copy(), base.copy()
+                sums_np = dm_np[:n, :n].sum(axis=0)
+                vsums_np = var_np[:n, :n].sum(axis=0)
+                delta = (float(sums_np[i]) - float(sums_np[j])) / (2 * (n - 2))
+                L_i, L_j = d_ij_ + delta, d_ij_ - delta
+                lam, mu, c_d, c_v = _bionj_weights(
+                    var_np[:n, :n], vsums_np, i, j, n, L_i, L_j
+                )
+                _bionj_reduce(
+                    dm_np[:n, :n], sums_np, var_np[:n, :n], vsums_np, i, j, n, L_i, L_j
+                )
+
+                for ref_m, ref_s, c_val in (
+                    (dm_np, sums_np, c_d),
+                    (var_np, vsums_np, c_v),
+                ):
+                    m_s = base.copy()
+                    s_s = m_s[:n, :n].sum(axis=0)
+                    nj_reduce_cy(m_s[:n, :n], s_s, i, j, lam, mu, c_val, False, False)
+
+                    m_p = base.copy()
+                    s_p = m_p[:n, :n].sum(axis=0)
+                    nj_reduce_cy(m_p[:n, :n], s_p, i, j, lam, mu, c_val, False, True)
+
+                    npt.assert_array_equal(m_p[:n - 1, :n - 1], m_s[:n - 1, :n - 1])
+                    npt.assert_array_equal(s_p[:n - 1], s_s[:n - 1])
+                    npt.assert_allclose(
+                        m_s[:n - 1, :n - 1], ref_m[:n - 1, :n - 1],
+                        rtol=rtol, atol=rtol,
+                    )
+                    npt.assert_allclose(
+                        s_s[:n - 1], ref_s[:n - 1], rtol=rtol, atol=rtol
+                    )
+
 
 class NjParallelParamTests(TestCase):
     r"""The hidden ``parallel`` parameter of nj: control without changing results.
@@ -1284,13 +1358,37 @@ class NjNumbaEngineTests(TestCase):
                 _nj(data.copy(), parallel=True, engine="numba")
 
     @numba_code
-    def test_numba_nonfloating_raises(self):
-        dm = self.dm1.copy()
-        dm._data = dm._data.astype("int32")
-        with self.assertRaises(TypeError):
-            nj(dm, engine="numba")
-        with self.assertRaises(TypeError):
-            bionj(dm, engine="numba")
+    def test_numba_reduce_kernels_match_cython(self):
+        from skbio.tree._nj import _nj_reduce_nb, _nj_reduce_nb_p
+
+        for dtype in (np.float64, np.float32):
+            base = self._random_dm(300, 107, dtype)
+            n = 280
+            for i, j in ((4, 29), (2, n - 1)):
+                d_ij_ = float(base[i, j]) / 2.0
+                sums0 = base[:n, :n].sum(axis=0)
+                delta = (float(sums0[i]) - float(sums0[j])) / (2 * (n - 2))
+                lam, mu, c_d, _ = _bionj_weights(
+                    base[:n, :n], sums0, i, j, n, d_ij_ + delta, d_ij_ - delta
+                )
+                for is_nj, args in (
+                    (True, (0.5, 0.5, d_ij_)),
+                    (False, (lam, mu, c_d)),
+                ):
+                    dm_cy = base.copy()
+                    sums_cy = dm_cy[:n, :n].sum(axis=0)
+                    nj_reduce_cy(
+                        dm_cy[:n, :n], sums_cy, i, j, *args, is_nj, False
+                    )
+
+                    for nb_fn in (_nj_reduce_nb, _nj_reduce_nb_p):
+                        dm_nb = base.copy()
+                        sums_nb = dm_nb[:n, :n].sum(axis=0)
+                        nb_fn(dm_nb[:n, :n], sums_nb, i, j, *args, is_nj)
+                        npt.assert_array_equal(
+                            dm_nb[:n - 1, :n - 1], dm_cy[:n - 1, :n - 1]
+                        )
+                        npt.assert_array_equal(sums_nb[:n - 1], sums_cy[:n - 1])
 
     def test_engine_fast_policy(self):
         import skbio.tree._nj as nj_module
@@ -1596,7 +1694,8 @@ class NjArrayAPITests(TestCase, ArrayAPITestMixin):
             ref = nj(DistanceMatrix(self.dm3_data, self.dm3_ids))
             with mock.patch.object(nj_mod, "_nj_minq_xp", side_effect=_fail_xp):
                 self._assert_trees_match(nj(dm), ref, self.dm3_ids)
-                self._assert_trees_match(bionj(dm), bionj(DistanceMatrix(self.dm3_data, self.dm3_ids)), self.dm3_ids)
+                bionj_ref = bionj(DistanceMatrix(self.dm3_data, self.dm3_ids))
+                self._assert_trees_match(bionj(dm), bionj_ref, self.dm3_ids)
                 # inplace=True mutates the caller's PyTorch tensor via zero-copy view.
                 before = _to_numpy(arr).copy()
                 self._assert_trees_match(nj(dm, inplace=True), ref, self.dm3_ids)

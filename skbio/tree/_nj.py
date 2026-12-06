@@ -22,7 +22,12 @@ from skbio.tree import TreeNode
 from skbio.util._array import _get_backend_name, copy_array, ingest_array
 from skbio.util._decorator import array_api_doc, params_aliased
 from skbio.util._warning import _warn_deprecated
-from ._c_nj import _get_num_threads, nj_minq_cy, nj_minq_cy_p
+from ._c_nj import (
+    _get_num_threads,
+    nj_minq_cy,
+    nj_minq_cy_p,
+    nj_reduce_cy,
+)
 from ._utils import _validate_dm
 
 try:
@@ -107,6 +112,74 @@ if NUMBA_AVAILABLE:
                 min_j = jidx[i]
         return min_i, min_j
 
+    @njit(inline="always")
+    def _reduce_row_nb(mat, sums, i, j, lam_, mu_, c_, is_nj):
+        """Contiguous row update and diagonal reset for NJ/BioNJ reduction."""
+        n = mat.shape[0]
+        half = mat.dtype.type(0.5)
+        zero = mat.dtype.type(0.0)
+        if is_nj:
+            for k in range(n):
+                avg = (mat[i, k] + mat[j, k]) * half
+                sums[k] = (sums[k] - avg) - c_
+                mat[i, k] = avg - c_
+        else:
+            for k in range(n):
+                a = mat[i, k]
+                b = mat[j, k]
+                val = (a * lam_ + b * mu_) - c_
+                sums[k] = ((sums[k] - a) - b) + val
+                mat[i, k] = val
+        mat[i, i] = zero
+
+    @njit
+    def _nj_reduce_nb(mat, sums, i, j, lam, mu, c, is_nj):
+        """Serial Numba matrix reduction matching ``nj_reduce_cy``."""
+        n = mat.shape[0]
+        n_1 = n - 1
+        zero = mat.dtype.type(0.0)
+        _reduce_row_nb(
+            mat, sums, i, j,
+            mat.dtype.type(lam), mat.dtype.type(mu), mat.dtype.type(c), is_nj,
+        )
+        for k in range(n):
+            mat[k, i] = mat[i, k]
+        if j != n_1:
+            for k in range(n_1):
+                mat[j, k] = mat[n_1, k]
+            mat[j, j] = zero
+            for k in range(n_1):
+                mat[k, j] = mat[j, k]
+            sums[j] = sums[n_1]
+        s_i = zero
+        for k in range(n_1):
+            s_i += mat[i, k]
+        sums[i] = s_i
+
+    @njit(parallel=True)
+    def _nj_reduce_nb_p(mat, sums, i, j, lam, mu, c, is_nj):
+        """Parallel Numba matrix reduction matching ``nj_reduce_cy``."""
+        n = mat.shape[0]
+        n_1 = n - 1
+        zero = mat.dtype.type(0.0)
+        _reduce_row_nb(
+            mat, sums, i, j,
+            mat.dtype.type(lam), mat.dtype.type(mu), mat.dtype.type(c), is_nj,
+        )
+        for k in prange(n):
+            mat[k, i] = mat[i, k]
+        if j != n_1:
+            for k in range(n_1):
+                mat[j, k] = mat[n_1, k]
+            mat[j, j] = zero
+            for k in prange(n_1):
+                mat[k, j] = mat[j, k]
+            sums[j] = sums[n_1]
+        s_i = zero
+        for k in range(n_1):
+            s_i += mat[i, k]
+        sums[i] = s_i
+
 
 def _resolve_nj_engine(engine, gpu_resident=False):
     """Resolve the compute engine for NJ/BioNJ."""
@@ -146,19 +219,21 @@ def nj(
 
     inplace : bool, optional
         If True, the input distance matrix will be manipulated in-place to reduce
-        memory consumption, at the cost of losing the original data. Default is False.
+        memory consumption, at the cost of losing the original data. If ``dm`` is
+        stored in condensed form, it is first expanded into a square working copy
+        and the caller's condensed buffer is not modified. Default is False.
 
         .. versionadded:: 0.6.3
 
     engine : {'cython', 'numba', 'fast'}, optional
-        Compute engine for the minimum-Q search. If None (default), use the
-        global ``compute_engine`` setting (default ``'cython'``). On
-        NumPy-backed and CPU-resident PyTorch matrices, ``'fast'`` selects
-        Cython when OpenMP multithreading is available, otherwise Numba if
-        installed, otherwise Cython. On GPU-resident PyTorch or CuPy matrices,
-        ``'numba'`` (and ``'fast'`` when Numba GPU support is installed) runs
-        fused CUDA/HIP kernels on the device without allocating a full
-        Q-matrix, falling back to the array-API path when unavailable;
+        Compute engine for agglomeration (minimum-Q search and matrix reduction).
+        If None (default), use the global ``compute_engine`` setting (default
+        ``'cython'``). On NumPy-backed and CPU-resident PyTorch matrices,
+        ``'fast'`` selects Cython when OpenMP multithreading is available,
+        otherwise Numba if installed, otherwise Cython. On GPU-resident PyTorch
+        or CuPy matrices, ``'numba'`` (and ``'fast'`` when Numba GPU support is
+        installed) runs fused CUDA/HIP kernels on the device without allocating a
+        full Q-matrix, falling back to the array-API path when unavailable;
         ``'cython'`` uses the array-API path directly on the input device. See
         :ref:`compute_engines` for details.
 
@@ -176,10 +251,21 @@ def nj(
             lengths should remain the same.
 
         .. versionchanged:: 0.7.5
-            The minimum-Q search is parallelized using OpenMP where available. The
-            result is identical to the serial computation. The hidden ``parallel``
-            parameter controls when parallelization is used. Added support for
-            PyTorch and CuPy array-API inputs.
+            The minimum-Q search and active-matrix reduction are parallelized using
+            OpenMP (or Numba when ``engine='numba'``) where available, with results
+            identical to the serial computation. The hidden ``parallel`` parameter
+            controls when parallelization is used. Added ``engine`` selection,
+            PyTorch and CuPy array-API support, and fused Numba CUDA/HIP GPU kernels.
+
+    Raises
+    ------
+    ValueError
+        If ``dm`` has fewer than three taxa, or if ``engine`` is invalid.
+    TypeError
+        If ``dm`` uses an unsupported array backend (only NumPy, PyTorch, and
+        CuPy are supported).
+    ImportError
+        If ``engine='numba'`` is requested when Numba is not installed.
 
     See Also
     --------
@@ -196,8 +282,9 @@ def nj(
 
     This function implements the canonical NJ method. The algorithm has been optimized
     to improve efficiency, but no heuristic was involved to further accelerate it at
-    the cost of accuracy. Therefore, one is guaranteed to obtain an optimal tree. The
-    algorithm is *O*\(*n*:sup:`3`) in time and *O*\(*n*:sup:`2`) in space.
+    the cost of accuracy. Therefore, one is guaranteed to obtain the exact canonical
+    NJ tree. The algorithm is *O*\(*n*:sup:`3`) in time and *O*\(*n*:sup:`2`) in
+    space.
 
     NJ generates an **unrooted** tree with varying tip heights. This contrasts UPGMA
     (:func:`upgma`), which always produces ultrametric trees. One may subsequently use
@@ -220,15 +307,16 @@ def nj(
     **Parallelization**
 
     This function utilizes parallelization to improve efficiency. By default, it
-    parallelizes the minimum-Q search when the number of remaining clusters is at least
-    256, an empirically determined threshold that can be modified by setting the hidden
-    parameter ``parallel`` (e.g., ``parallel=1000``). Setting it to ``True`` always
-    enables parallelization regardless of problem size. Setting it to ``False``
-    disables parallelization completely. For the Cython engine, parallelization
-    requires scikit-bio to be built with OpenMP and more than one thread to be
-    available (controlled via ``OMP_NUM_THREADS``); for the Numba engine, thread
-    count is controlled via ``NUMBA_NUM_THREADS``. When only one thread is
-    available, the computation silently runs serially with the identical result.
+    parallelizes the minimum-Q search and matrix reduction when the number of
+    remaining clusters is at least 256, an empirically determined threshold that
+    can be modified by setting the hidden parameter ``parallel`` (e.g.,
+    ``parallel=1000``). Setting it to ``True`` always enables parallelization
+    regardless of problem size. Setting it to ``False`` disables parallelization
+    completely. For the Cython engine, parallelization requires scikit-bio to be
+    built with OpenMP and more than one thread to be available (controlled via
+    ``OMP_NUM_THREADS``); for the Numba engine, thread count is controlled via
+    ``NUMBA_NUM_THREADS``. When only one thread is available, the computation
+    silently runs serially with the identical result.
     See also `this section <https://scikit.bio/install.html#parallelization>`_ on
     how to specify the number of threads to use for parallelization.
 
@@ -308,18 +396,19 @@ def bionj(dm, neg_as_zero=True, inplace=False, engine=None, **kwargs):
         If True (default), convert negative branch lengths into zeros.
     inplace : bool, optional
         If True, the input distance matrix will be manipulated in-place to reduce
-        memory consumption, at the cost of losing the original data. The variance
-        matrix used by the algorithm is always a separate workspace. Default is
-        False.
+        memory consumption, at the cost of losing the original data. If ``dm`` is
+        stored in condensed form, it is first expanded into a square working copy
+        and the caller's condensed buffer is not modified. The variance matrix
+        used by the algorithm is always a separate workspace. Default is False.
     engine : {'cython', 'numba', 'fast'}, optional
-        Compute engine for the minimum-Q search. If None (default), use the
-        global ``compute_engine`` setting (default ``'cython'``). On
-        NumPy-backed and CPU-resident PyTorch matrices, ``'fast'`` selects
-        Cython when OpenMP multithreading is available, otherwise Numba if
-        installed, otherwise Cython. On GPU-resident PyTorch or CuPy matrices,
-        ``'numba'`` (and ``'fast'`` when Numba GPU support is installed) runs
-        fused CUDA/HIP kernels on the device without allocating a full
-        Q-matrix, falling back to the array-API path when unavailable;
+        Compute engine for agglomeration (minimum-Q search and matrix reduction).
+        If None (default), use the global ``compute_engine`` setting (default
+        ``'cython'``). On NumPy-backed and CPU-resident PyTorch matrices,
+        ``'fast'`` selects Cython when OpenMP multithreading is available,
+        otherwise Numba if installed, otherwise Cython. On GPU-resident PyTorch
+        or CuPy matrices, ``'numba'`` (and ``'fast'`` when Numba GPU support is
+        installed) runs fused CUDA/HIP kernels on the device without allocating a
+        full Q-matrix, falling back to the array-API path when unavailable;
         ``'cython'`` uses the array-API path directly on the input device. See
         :ref:`compute_engines` for details.
 
@@ -328,11 +417,22 @@ def bionj(dm, neg_as_zero=True, inplace=False, engine=None, **kwargs):
     TreeNode
         Reconstructed phylogenetic tree.
 
+    Raises
+    ------
+    ValueError
+        If ``dm`` has fewer than three taxa, or if ``engine`` is invalid.
+    TypeError
+        If ``dm`` uses an unsupported array backend (only NumPy, PyTorch, and
+        CuPy are supported).
+    ImportError
+        If ``engine='numba'`` is requested when Numba is not installed.
+
     See Also
     --------
     nj
     bme
     upgma
+    TreeNode.root_at_midpoint
 
     Notes
     -----
@@ -629,12 +729,32 @@ def _agglomerate(dm, parallel=_PARALLEL_MIN_N, bionj=False, engine="cython", xp=
         L_j = d_ij_ - delta_
 
         # Perform the method-specific matrix reduction.
-        if bionj:
-            _bionj_reduce(
-                dm_, sums_, var[:n, :n], vsums[:n], i, j, n, L_i, L_j, xp=xp
-            )
+        if not is_np:
+            if bionj:
+                _bionj_reduce(
+                    dm_, sums_, var[:n, :n], vsums[:n], i, j, n, L_i, L_j, xp=xp
+                )
+            else:
+                _nj_reduce(dm_, sums_, i, j, n, d_ij_, xp=xp)
         else:
-            _nj_reduce(dm_, sums_, i, j, n, d_ij_, xp=xp)
+            use_par = n >= par_n
+            if bionj:
+                var_ = var[:n, :n]
+                vsums_ = vsums[:n]
+                lam, mu, c_d, c_v = _bionj_weights(var_, vsums_, i, j, n, L_i, L_j)
+                if engine == "numba":
+                    reduce_nb = _nj_reduce_nb_p if use_par else _nj_reduce_nb
+                    reduce_nb(dm_, sums_, i, j, lam, mu, c_d, False)
+                    reduce_nb(var_, vsums_, i, j, lam, mu, c_v, False)
+                else:
+                    nj_reduce_cy(dm_, sums_, i, j, lam, mu, c_d, False, use_par)
+                    nj_reduce_cy(var_, vsums_, i, j, lam, mu, c_v, False, use_par)
+            else:
+                if engine == "numba":
+                    reduce_nb = _nj_reduce_nb_p if use_par else _nj_reduce_nb
+                    reduce_nb(dm_, sums_, i, j, 0.5, 0.5, d_ij_, True)
+                else:
+                    nj_reduce_cy(dm_, sums_, i, j, 0.5, 0.5, d_ij_, True, use_par)
 
         # Store the taxa and branch lengths to the linkage matrix.
         lm[N - n] = idxs_[i], idxs_[j], L_i, L_j
@@ -1117,13 +1237,15 @@ def _nj_reduce(dm_, sums_, i, j, n, d_ij_, xp=np):
 
     # Because two taxa have been merged into one cluster, we will shrink the
     # distance matrix from (n, n) to (n - 1, n - 1). Specifically, we will move
-    # the last row/column (index: n - 1) to row/column j.
+    # the last row/column (index: n - 1) to row/column j, reading contiguously
+    # from row n - 1 rather than strided column n - 1 and explicitly zeroing
+    # the diagonal.
     n_1 = n - 1
-    dm_[j] = dm_[n_1]
-    dm_[:, j] = dm_[:, n_1]
-
-    # Also move the last sum to j.
-    sums_[j] = sums_[n_1]
+    if j != n_1:
+        dm_[j, :n_1] = dm_[n_1, :n_1]
+        dm_[:n_1, j] = dm_[n_1, :n_1]
+        dm_[j, j] = 0.0
+        sums_[j] = sums_[n_1]
 
     # Then calculate the updated sum at i (now cluster {i, j}), which is the sum
     # of the updated distances.
@@ -1158,10 +1280,31 @@ def _reduce_weighted(mat_, sums_, i, j, n_1, lam, mu, c, xp=np):
     mat_[i, i] = 0.0
     mat_[:, i] = mat_[i]
 
-    mat_[j] = mat_[n_1]
-    mat_[:, j] = mat_[:, n_1]
-    sums_[j] = sums_[n_1]
+    if j != n_1:
+        mat_[j, :n_1] = mat_[n_1, :n_1]
+        mat_[:n_1, j] = mat_[n_1, :n_1]
+        mat_[j, j] = 0.0
+        sums_[j] = sums_[n_1]
     sums_[i] = xp.sum(mat_[i, :n_1])
+
+
+def _bionj_weights(var_, vsums_, i, j, n, L_i, L_j, xp=np):
+    """Compute BioNJ variance-minimizing weights ``(lam, mu, c_d, c_v)``."""
+    v_ij = var_[i, j]
+    if xp is not np:
+        v_ij = float(v_ij)
+    if v_ij != 0:
+        vs_i = vsums_[i]
+        vs_j = vsums_[j]
+        if xp is not np:
+            vs_i = float(vs_i)
+            vs_j = float(vs_j)
+        lam = 0.5 + (vs_j - vs_i) / (2 * (n - 2) * v_ij)
+        lam = min(1.0, max(0.0, lam))
+    else:
+        lam = 0.5
+    mu = 1 - lam
+    return lam, mu, lam * L_i + mu * L_j, lam * mu * v_ij
 
 
 def _bionj_reduce(dm_, sums_, var_, vsums_, i, j, n, L_i, L_j, xp=np):
@@ -1196,24 +1339,10 @@ def _bionj_reduce(dm_, sums_, var_, vsums_, i, j, n, L_i, L_j, xp=np):
     (Eq. 4) and variance reduction (Eq. 10) share the same weighted update
     with distinct constant offsets ``c_d`` and ``c_v``.
     """
-    v_ij = var_[i, j]
-    if xp is not np:
-        v_ij = float(v_ij)
-    if v_ij != 0:
-        vs_i = vsums_[i]
-        vs_j = vsums_[j]
-        if xp is not np:
-            vs_i = float(vs_i)
-            vs_j = float(vs_j)
-        lam = 0.5 + (vs_j - vs_i) / (2 * (n - 2) * v_ij)
-        lam = min(1.0, max(0.0, lam))
-    else:
-        lam = 0.5
-
-    mu = 1 - lam
+    lam, mu, c_d, c_v = _bionj_weights(var_, vsums_, i, j, n, L_i, L_j, xp=xp)
     n_1 = n - 1
-    _reduce_weighted(dm_, sums_, i, j, n_1, lam, mu, lam * L_i + mu * L_j, xp=xp)
-    _reduce_weighted(var_, vsums_, i, j, n_1, lam, mu, lam * mu * v_ij, xp=xp)
+    _reduce_weighted(dm_, sums_, i, j, n_1, lam, mu, c_d, xp=xp)
+    _reduce_weighted(var_, vsums_, i, j, n_1, lam, mu, c_v, xp=xp)
 
 
 def _tree_from_linkmat(lm, taxa, rooted=True, neg_as_zero=True):

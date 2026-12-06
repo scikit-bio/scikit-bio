@@ -186,3 +186,67 @@ def nj_minq_cy_p(floating[:, ::view.contiguous] dm, floating[::1] sums,
             min_i = i
             min_j = jidx[i]
     return min_i, min_j
+
+
+def nj_reduce_cy(
+    floating[:, ::view.contiguous] mat,
+    floating[::1] sums,
+    Py_ssize_t i,
+    Py_ssize_t j,
+    double lam,
+    double mu,
+    double c,
+    bint is_nj=True,
+    bint parallel=False,
+):
+    r"""Reduce one active symmetric matrix and its row sums after a join.
+
+    Called once per step by NJ (``is_nj=True``, ``c = d_ij / 2``) and twice per
+    step by BioNJ (once for distances with ``c = c_d`` and once for variances
+    with ``c = c_v``, ``is_nj=False``).
+
+    The contiguous row update, row swap, and final row sum run sequentially
+    (fitting in L1/L2 cache and guaranteeing bit-identical results across
+    thread counts), while the strided column scatters run in OpenMP ``prange``
+    when ``parallel`` is True.
+    """
+    cdef Py_ssize_t n = mat.shape[0]
+    cdef Py_ssize_t n_1 = n - 1
+    cdef Py_ssize_t k
+    cdef floating lam_ = <floating>lam
+    cdef floating mu_ = <floating>mu
+    cdef floating c_ = <floating>c
+    cdef floating half = <floating>0.5
+    cdef floating zero = <floating>0.0
+    cdef floating a, b, avg, val, s_i
+
+    with nogil:
+        if is_nj:
+            for k in range(n):
+                avg = (mat[i, k] + mat[j, k]) * half
+                sums[k] = (sums[k] - avg) - c_
+                mat[i, k] = avg - c_
+        else:
+            for k in range(n):
+                a = mat[i, k]
+                b = mat[j, k]
+                val = (a * lam_ + b * mu_) - c_
+                sums[k] = ((sums[k] - a) - b) + val
+                mat[i, k] = val
+        mat[i, i] = zero
+
+        for k in prange(n, schedule='static', use_threads_if=parallel):
+            mat[k, i] = mat[i, k]
+
+        if j != n_1:
+            for k in range(n_1):
+                mat[j, k] = mat[n_1, k]
+            mat[j, j] = zero
+            for k in prange(n_1, schedule='static', use_threads_if=parallel):
+                mat[k, j] = mat[j, k]
+            sums[j] = sums[n_1]
+
+        s_i = zero
+        for k in range(n_1):
+            s_i += mat[i, k]
+        sums[i] = s_i
