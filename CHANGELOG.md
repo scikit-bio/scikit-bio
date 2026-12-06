@@ -96,6 +96,7 @@
 * Fixed the fourth-order coefficient in `skbio.diversity.alpha.chao1_ci` (`bias_corrected=False`) from `0.24` to `0.25` to match Chao (1987) and EstimateS equation 5.
 * Fixed `AlignPath.to_indices` with `gap="del"` raising `ValueError` on an alignment of more than 8 sequences ([#2678](https://github.com/scikit-bio/scikit-bio/pull/2678)).
 * Fixed `TreeNode.root_at_midpoint` raising `TypeError` when the path from the farther tip to the midpoint passes a branch without a length. Missing lengths are now treated as 0, as elsewhere in the method ([#2680](https://github.com/scikit-bio/scikit-bio/pull/2680)).
+* Fixed `permdisp` dropping negative PCoA axes for non-Euclidean distance matrices, which could change F statistics and permutation p-values relative to the signed-space method ([#2602](https://github.com/scikit-bio/scikit-bio/pull/2602)).
 
 ### Miscellaneous
 
