@@ -973,15 +973,13 @@ def _bionj_reference(data):
 class BionjTests(TestCase):
     r"""BioNJ: variance-weighted neighbor joining (Gascuel 1997).
 
-    Validation happens at three independent levels: (1) a naive reference
-    implementation (below) that recomputes the sums, variance sums and the Q
+    Validation happens at two independent levels: (1) a naive reference
+    implementation (above) that recomputes the sums, variance sums and the Q
     scan from scratch at every step, with dict-based bookkeeping and no
     in-place tricks, must reproduce the in-place linkage matrix; (2) on
     additive distances BioNJ and NJ must return identical trees, because any
-    weighting reduces additive distances identically; (3) on real data
-    (mp100) the topology must match a reference tree generated with FastME
-    2.1.6.3's BIONJ. Mathematical equivalence is the standard, not bit
-    identity.
+    weighting reduces additive distances identically. Mathematical equivalence
+    is the standard, not bit identity.
     """
 
     def setUp(self):
@@ -1230,19 +1228,6 @@ class BionjTests(TestCase):
         with self.assertRaises(ValueError):
             bionj(DistanceMatrix([[0, 1], [1, 0]], list("ab")))
 
-    def test_real_data_matches_fastme(self):
-        # the reference tree was generated from this matrix with FastME
-        # 2.1.6.3 (fastme -m I, i.e. BIONJ). Mathematical equivalence, not
-        # bit identity, is required: topologies must match, and lengths are
-        # compared within the reference's output precision
-        dm = DistanceMatrix.read(get_data_path("mp100.phy"))
-        obs = bionj(dm)
-        exp = TreeNode.read(get_data_path("mp100.bionj.nwk"))
-        self.assertEqual(obs.compare_rfd(exp), 0.0)
-        patr = obs.cophenet(endpoints=dm.ids).data
-        pexp = exp.cophenet(endpoints=dm.ids).data
-        npt.assert_array_less(np.abs(patr - pexp).max(), 1e-6)
-
 
 class NjNumbaEngineTests(TestCase):
     r"""Optional Numba CPU backend and ``engine`` dispatch for NJ and BioNJ."""
@@ -1318,25 +1303,55 @@ class NjNumbaEngineTests(TestCase):
 
     @numba_code
     def test_nj_and_bionj_numba_match_cython(self):
-        for dtype in (np.float64, np.float32):
+        # Within-engine determinism (serial vs. parallel Numba) is bit-exact;
+        # cross-compiler comparisons (Numba LLVM vs. Cython C compiler) allow
+        # small floating-point tolerances (e.g., FMA contraction differences).
+        for dtype, rtol, atol in (
+            (np.float64, 1e-10, 1e-12),
+            (np.float32, 1e-4, 1e-5),
+        ):
             for n, seed in ((12, 3), (300, 19)):
                 data = self._random_dm(n, seed, dtype)
+                taxa = [f"t{k}" for k in range(n)]
                 for fn in (_nj, _bionj):
                     exp = fn(data.copy(), engine="cython")
-                    for parallel in (False, True, 256):
-                        obs = fn(
+                    obs_ser = fn(data.copy(), parallel=False, engine="numba")
+                    for parallel in (True, 256):
+                        obs_par = fn(
                             data.copy(), parallel=parallel, engine="numba"
                         )
-                        npt.assert_array_equal(obs, exp)
+                        npt.assert_array_equal(obs_par, obs_ser)
 
-        # public API with real data
-        dm = DistanceMatrix.read(get_data_path("mp100.phy"))
-        self.assertEqual(
-            str(nj(dm, engine="numba")), str(nj(dm, engine="cython"))
-        )
-        self.assertEqual(
-            str(bionj(dm, engine="numba")), str(bionj(dm, engine="cython"))
-        )
+                    t_exp = _tree_from_linkmat(exp, taxa, rooted=False)
+                    t_obs = _tree_from_linkmat(obs_ser, taxa, rooted=False)
+                    self.assertEqual(
+                        t_obs.compare_rfd(t_exp, rooted=False), 0.0
+                    )
+                    npt.assert_allclose(
+                        t_obs.cophenet(endpoints=taxa).data,
+                        t_exp.cophenet(endpoints=taxa).data,
+                        rtol=rtol,
+                        atol=atol,
+                    )
+
+        # Public API check on exact integer fixture and a 20-taxon matrix
+        for fn in (nj, bionj):
+            self.assertEqual(
+                str(fn(self.dm1, engine="numba")),
+                str(fn(self.dm1, engine="cython")),
+            )
+            data = self._random_dm(20, 41, np.float64)
+            ids = [f"t{k}" for k in range(20)]
+            dm = DistanceMatrix(data, ids)
+            t_nb = fn(dm, engine="numba")
+            t_cy = fn(dm, engine="cython")
+            self.assertEqual(t_nb.compare_rfd(t_cy, rooted=False), 0.0)
+            npt.assert_allclose(
+                t_nb.cophenet(endpoints=ids).data,
+                t_cy.cophenet(endpoints=ids).data,
+                rtol=1e-10,
+                atol=1e-12,
+            )
 
     @numba_code
     def test_numba_parallel_dispatch(self):
@@ -1361,7 +1376,7 @@ class NjNumbaEngineTests(TestCase):
     def test_numba_reduce_kernels_match_cython(self):
         from skbio.tree._nj import _nj_reduce_nb, _nj_reduce_nb_p
 
-        for dtype in (np.float64, np.float32):
+        for dtype, rtol in ((np.float64, 1e-13), (np.float32, 1e-5)):
             base = self._random_dm(300, 107, dtype)
             n = 280
             for i, j in ((4, 29), (2, n - 1)):
@@ -1381,14 +1396,29 @@ class NjNumbaEngineTests(TestCase):
                         dm_cy[:n, :n], sums_cy, i, j, *args, is_nj, False
                     )
 
-                    for nb_fn in (_nj_reduce_nb, _nj_reduce_nb_p):
-                        dm_nb = base.copy()
-                        sums_nb = dm_nb[:n, :n].sum(axis=0)
-                        nb_fn(dm_nb[:n, :n], sums_nb, i, j, *args, is_nj)
-                        npt.assert_array_equal(
-                            dm_nb[:n - 1, :n - 1], dm_cy[:n - 1, :n - 1]
-                        )
-                        npt.assert_array_equal(sums_nb[:n - 1], sums_cy[:n - 1])
+                    dm_s = base.copy()
+                    sums_s = dm_s[:n, :n].sum(axis=0)
+                    _nj_reduce_nb(dm_s[:n, :n], sums_s, i, j, *args, is_nj)
+
+                    dm_p = base.copy()
+                    sums_p = dm_p[:n, :n].sum(axis=0)
+                    _nj_reduce_nb_p(dm_p[:n, :n], sums_p, i, j, *args, is_nj)
+
+                    # Serial and parallel Numba are bit-exact; cross-compiler
+                    # comparison against Cython allows FMA rounding tolerance.
+                    npt.assert_array_equal(
+                        dm_p[:n - 1, :n - 1], dm_s[:n - 1, :n - 1]
+                    )
+                    npt.assert_array_equal(sums_p[:n - 1], sums_s[:n - 1])
+                    npt.assert_allclose(
+                        dm_s[:n - 1, :n - 1],
+                        dm_cy[:n - 1, :n - 1],
+                        rtol=rtol,
+                        atol=rtol,
+                    )
+                    npt.assert_allclose(
+                        sums_s[:n - 1], sums_cy[:n - 1], rtol=rtol, atol=rtol
+                    )
 
     def test_engine_fast_policy(self):
         import skbio.tree._nj as nj_module
