@@ -561,7 +561,9 @@ def geomedian_axis_one(floating[:, :] X, floating eps=1e-7,
             
     return y
 
-cdef floating _dist_euclidean(floating[:] x, floating[:] y) nogil:
+@cython.boundscheck(False)
+@cython.wraparound(False)
+cdef floating _dist_euclidean(floating[:] x, floating[:] y) noexcept nogil:
     cdef size_t n = x.shape[0]
     cdef float64_t d = 0.
     cdef float64_t tmp
@@ -570,14 +572,18 @@ cdef floating _dist_euclidean(floating[:] x, floating[:] y) nogil:
         d += tmp * tmp
     return <floating>sqrt(d)
 
-cdef floating _norm_euclidean(floating[:] x) nogil:
+@cython.boundscheck(False)
+@cython.wraparound(False)
+cdef floating _norm_euclidean(floating[:] x) noexcept nogil:
     cdef size_t n = x.shape[0]
     cdef float64_t d = 0.
     for i in range(n):
         d += x[i] * x[i]
     return <floating>sqrt(d)
 
-cdef floating _sum(floating[:] x) nogil:
+@cython.boundscheck(False)
+@cython.wraparound(False)
+cdef floating _sum(floating[:] x) noexcept nogil:
     cdef size_t n = x.shape[0]
     cdef float64_t total = 0.
     for i in range(n):

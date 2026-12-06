@@ -97,7 +97,7 @@ def _fill_matrix_linear(
     cdef floating bound = 0 if local else -INFINITY
     cdef Py_ssize_t m1 = primat.shape[0], n1 = primat.shape[1]
     cdef Py_ssize_t i, j
-    cdef floating* row
+    cdef const floating* row
 
     for i in range(1, m1):
         row = &query[i - 1, 0]
@@ -151,7 +151,7 @@ def _fill_matrix_affine(
     cdef Py_ssize_t m1 = primat.shape[0], n1 = primat.shape[1]
     cdef Py_ssize_t i, j
     cdef floating sub_, ins_, del_
-    cdef floating* row
+    cdef const floating* row
 
     for i in range(1, m1):
         row = &query[i - 1, 0]
@@ -200,7 +200,7 @@ def _fill_matrix_linear_mn(
     cdef floating bound = 0 if local else -INFINITY
     cdef Py_ssize_t m1 = primat.shape[0], n1 = primat.shape[1]
     cdef Py_ssize_t i, j
-    cdef floating* row
+    cdef const floating* row
 
     for i in range(1, m1):
         row = &scores[i - 1, 0]
@@ -234,7 +234,7 @@ def _fill_matrix_affine_mn(
     cdef Py_ssize_t m1 = primat.shape[0], n1 = primat.shape[1]
     cdef Py_ssize_t i, j
     cdef floating sub_, ins_, del_
-    cdef floating* row
+    cdef const floating* row
 
     for i in range(1, m1):
         row = &scores[i - 1, 0]
