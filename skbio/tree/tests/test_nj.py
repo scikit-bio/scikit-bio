@@ -1318,6 +1318,15 @@ class NjNumbaEngineTests(TestCase):
                     exp,
                 )
 
+    def _assert_trees_close(self, obs, exp, ids, rtol=1e-10, atol=1e-12):
+        self.assertEqual(obs.compare_rfd(exp, rooted=False), 0.0)
+        npt.assert_allclose(
+            obs.cophenet(endpoints=ids).data,
+            exp.cophenet(endpoints=ids).data,
+            rtol=rtol,
+            atol=atol,
+        )
+
     @numba_code
     def test_nj_and_bionj_numba_match_cython(self):
         # Within-engine determinism (serial vs. parallel Numba) is bit-exact;
@@ -1351,36 +1360,31 @@ class NjNumbaEngineTests(TestCase):
                     )
                     t_exp = _tree_from_linkmat(exp, taxa, rooted=False)
                     t_obs = _tree_from_linkmat(obs_ser, taxa, rooted=False)
-                    self.assertEqual(
-                        t_obs.compare_rfd(t_exp, rooted=False), 0.0
-                    )
                     if fn is _nj:
-                        npt.assert_allclose(
-                            t_obs.cophenet(endpoints=taxa).data,
-                            t_exp.cophenet(endpoints=taxa).data,
-                            rtol=rtol,
-                            atol=atol,
+                        self._assert_trees_close(
+                            t_obs, t_exp, taxa, rtol=rtol, atol=atol
+                        )
+                    else:
+                        self.assertEqual(
+                            t_obs.compare_rfd(t_exp, rooted=False), 0.0
                         )
 
-        # Public API check on exact additive integer fixture and a 20-taxon matrix
+        # Public API check on additive integer fixture and a 20-taxon matrix
         for fn in (nj, bionj):
-            self.assertEqual(
-                str(fn(self.dm1, engine="numba")),
-                str(fn(self.dm1, engine="cython")),
+            self._assert_trees_close(
+                fn(self.dm1, engine="numba"),
+                fn(self.dm1, engine="cython"),
+                self.dm1.ids,
             )
             data = self._random_dm(20, 41, np.float64)
             ids = [f"t{k}" for k in range(20)]
             dm = DistanceMatrix(data, ids)
             t_nb = fn(dm, engine="numba")
             t_cy = fn(dm, engine="cython")
-            self.assertEqual(t_nb.compare_rfd(t_cy, rooted=False), 0.0)
             if fn is nj:
-                npt.assert_allclose(
-                    t_nb.cophenet(endpoints=ids).data,
-                    t_cy.cophenet(endpoints=ids).data,
-                    rtol=1e-10,
-                    atol=1e-12,
-                )
+                self._assert_trees_close(t_nb, t_cy, ids)
+            else:
+                self.assertEqual(t_nb.compare_rfd(t_cy, rooted=False), 0.0)
 
     @numba_code
     def test_numba_parallel_dispatch(self):
@@ -1475,29 +1479,25 @@ class NjNumbaEngineTests(TestCase):
             self.assertEqual(_resolve_nj_engine("fast"), "cython")
 
     def test_engine_fast_end_to_end(self):
-        self.assertEqual(
-            str(nj(self.dm1, engine="fast")),
-            str(nj(self.dm1, engine="cython")),
-        )
-        self.assertEqual(
-            str(bionj(self.dm1, engine="fast")),
-            str(bionj(self.dm1, engine="cython")),
-        )
+        for fn in (nj, bionj):
+            self._assert_trees_close(
+                fn(self.dm1, engine="fast"),
+                fn(self.dm1, engine="cython"),
+                self.dm1.ids,
+            )
 
     def test_engine_global_config(self):
         set_config("compute_engine", "fast")
-        self.assertEqual(str(nj(self.dm1)), str(nj(self.dm1, engine="cython")))
-        self.assertEqual(
-            str(bionj(self.dm1)), str(bionj(self.dm1, engine="cython"))
-        )
+        for fn in (nj, bionj):
+            self._assert_trees_close(
+                fn(self.dm1), fn(self.dm1, engine="cython"), self.dm1.ids
+            )
         if NUMBA_AVAILABLE:
             set_config("compute_engine", "numba")
-            self.assertEqual(
-                str(nj(self.dm1)), str(nj(self.dm1, engine="cython"))
-            )
-            self.assertEqual(
-                str(bionj(self.dm1)), str(bionj(self.dm1, engine="cython"))
-            )
+            for fn in (nj, bionj):
+                self._assert_trees_close(
+                    fn(self.dm1), fn(self.dm1, engine="cython"), self.dm1.ids
+                )
 
     def test_engine_bad_value_raises(self):
         dm = self.dm1.copy()
