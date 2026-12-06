@@ -192,8 +192,7 @@ jobs:
         if: ${{ !matrix.use_conda }}
         run: |
           python -m ensurepip
-          pip install --prefer-binary -r ci/requirements.txt -r ci/requirements.test.txt
-          pip install --no-deps .
+          pip install --prefer-binary -r ci/requirements.test.txt .
           pip list
       - name: Run unit tests
         env:
