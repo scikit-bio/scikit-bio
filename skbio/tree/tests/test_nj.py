@@ -19,12 +19,16 @@ import numpy.testing as npt
 from skbio import DistanceMatrix, TreeNode, get_config, set_config
 from skbio.stats.distance import DistanceMatrixError
 from skbio.util import get_data_path, numba_code
+from skbio.util._array import _to_numpy
+from skbio.util._testing import ArrayAPITestMixin, array_backends
 from skbio.tree import bionj, nj
 from skbio.tree._c_nj import _get_num_threads, nj_minq_cy, nj_minq_cy_p
 from skbio.tree._nj import (
     NUMBA_AVAILABLE,
+    _agglomerate,
     _bionj,
     _nj,
+    _nj_minq_xp,
     _resolve_nj_engine,
     _tree_from_linkmat,
 )
@@ -1298,6 +1302,13 @@ class NjNumbaEngineTests(TestCase):
 
         # Single-thread Cython (e.g., no OpenMP) falls back to Numba if installed.
         if NUMBA_AVAILABLE:
+            self.assertEqual(
+                _resolve_nj_engine("fast", gpu_resident=True), "numba"
+            )
+            with mock.patch.object(nj_module, "NUMBA_AVAILABLE", False):
+                self.assertEqual(
+                    _resolve_nj_engine("fast", gpu_resident=True), "cython"
+                )
             with mock.patch.object(nj_module, "_get_num_threads", return_value=1):
                 self.assertEqual(_resolve_nj_engine("fast"), "numba")
 
@@ -1371,6 +1382,482 @@ class NjNumbaEngineTests(TestCase):
             str(nj(self.dm1, engine="fast")),
             str(nj(self.dm1, engine="cython")),
         )
+
+
+class NjArrayAPITests(TestCase, ArrayAPITestMixin):
+    r"""Array API portability tests for ``nj`` and ``bionj``."""
+
+    def setUp(self):
+        self.dm1_data = np.array(
+            [[0, 5, 9, 9, 8],
+             [5, 0, 10, 10, 9],
+             [9, 10, 0, 8, 7],
+             [9, 10, 8, 0, 3],
+             [8, 9, 7, 3, 0]],
+            dtype=np.float64,
+        )
+        self.dm1_ids = list("abcde")
+
+        # Non-additive fixture where BioNJ differs from NJ.
+        self.dm3_data = np.array(
+            [[0, 5, 4, 7, 6, 8],
+             [5, 0, 7, 10, 9, 11],
+             [4, 7, 0, 7, 6, 8],
+             [7, 10, 7, 0, 5, 9],
+             [6, 9, 6, 5, 0, 8],
+             [8, 11, 8, 9, 8, 0]],
+            dtype=np.float64,
+        )
+        self.dm3_ids = [str(i) for i in range(6)]
+
+        # Negative branch length fixture.
+        self.dm4_data = np.array(
+            [[0, 5, 9, 9, 800],
+             [5, 0, 10, 10, 9],
+             [9, 10, 0, 8, 7],
+             [9, 10, 8, 0, 3],
+             [800, 9, 7, 3, 0]],
+            dtype=np.float64,
+        )
+
+        # Deterministic noisy 20-taxon fixture (no exact Q ties).
+        rng = np.random.default_rng(7)
+        noisy = rng.uniform(0.05, 1.0, (20, 20))
+        noisy = (noisy + noisy.T) / 2.0
+        np.fill_diagonal(noisy, 0.0)
+        self.noisy_data = noisy
+        self.noisy_ids = [f"t{i}" for i in range(20)]
+
+        # Trivial 3-taxon fixture.
+        self.dm_tri_data = np.array(
+            [[0, 3, 2], [3, 0, 3], [2, 3, 0]], dtype=np.float64
+        )
+        self.dm_tri_ids = list("abc")
+
+        # Duplicate-taxa fixture exercising v_ij == 0 fallback in BioNJ.
+        self.dm_dup_data = np.array(
+            [[0, 0, 0, 1],
+             [0, 0, 0, 1],
+             [0, 0, 0, 1],
+             [1, 1, 1, 0]],
+            dtype=np.float64,
+        )
+
+        # Negative intermediate pair variance (v_ij < 0) in BioNJ.
+        self.dm_vneg_data = np.array(
+            [[0, 64, 125, 125, 64, 8],
+             [64, 0, 27, 27, 27, 1],
+             [125, 27, 0, 125, 125, 27],
+             [125, 27, 125, 0, 125, 27],
+             [64, 27, 125, 125, 0, 1],
+             [8, 1, 27, 27, 1, 0]],
+            dtype=np.float64,
+        )
+
+    def _assert_trees_match(self, obs, exp, ids, atol=1e-9):
+        self.assertEqual(obs.compare_rfd(exp, rooted=False), 0.0)
+        npt.assert_allclose(
+            obs.cophenet(endpoints=ids).data,
+            exp.cophenet(endpoints=ids).data,
+            rtol=1e-7,
+            atol=atol,
+        )
+
+    @array_backends("numpy", "torch", "cupy")
+    def test_nj_backends(self, xp, device):
+        ties = np.where(np.eye(6, dtype=bool), 0.0, 2.0)
+        cases = [
+            (self.dm1_data, self.dm1_ids),
+            (self.noisy_data, self.noisy_ids),
+            (self.dm_tri_data, self.dm_tri_ids),
+            (ties, [str(i) for i in range(6)]),
+        ]
+        for data, ids in cases:
+            ref = nj(DistanceMatrix(data, ids))
+            dm = DistanceMatrix(self.make_array(xp, device, data), ids)
+            obs = nj(dm)
+            self._assert_trees_match(obs, ref, ids)
+
+    @array_backends("numpy", "torch", "cupy")
+    def test_bionj_backends(self, xp, device):
+        exact_cases = [
+            (self.dm1_data, self.dm1_ids),
+            (self.dm3_data, self.dm3_ids),
+            (self.dm_tri_data, self.dm_tri_ids),
+            (self.dm_dup_data, list("abcd")),
+            (self.dm_vneg_data, list("abcdef")),
+        ]
+        for data, ids in exact_cases:
+            ref = bionj(DistanceMatrix(data, ids))
+            dm = DistanceMatrix(self.make_array(xp, device, data), ids)
+            obs = bionj(dm)
+            self._assert_trees_match(obs, ref, ids)
+
+        # On larger non-additive matrices, the final Q join at n = 4 has an
+        # algebraic tie between complementary pairs; 1-ULP sum-order differences
+        # across CPU/GPU backends can flip that pick, preserving the unrooted
+        # topology while slightly changing the final BioNJ reduction weights.
+        # Verify exact join agreement through n = 5 and identical topology.
+        ref_lm = _bionj(self.noisy_data.copy())
+        obs_lm = _agglomerate(
+            self.make_array(xp, device, self.noisy_data.copy()), bionj=True
+        )
+        k = self.noisy_data.shape[0] - 4
+        npt.assert_array_equal(obs_lm[:k, :2], ref_lm[:k, :2])
+        npt.assert_allclose(obs_lm[:k], ref_lm[:k], rtol=1e-7, atol=1e-9)
+        ref_t = bionj(DistanceMatrix(self.noisy_data, self.noisy_ids))
+        obs_t = bionj(
+            DistanceMatrix(self.make_array(xp, device, self.noisy_data), self.noisy_ids)
+        )
+        self.assertEqual(obs_t.compare_rfd(ref_t, rooted=False), 0.0)
+
+    @array_backends("numpy", "torch", "cupy")
+    def test_float32_backends(self, xp, device):
+        for fn in (nj, bionj):
+            ref = fn(DistanceMatrix(self.dm1_data.astype(np.float32), self.dm1_ids))
+            dm = DistanceMatrix(
+                self.make_array(xp, device, self.dm1_data, dtype=xp.float32),
+                self.dm1_ids,
+            )
+            self._assert_trees_match(fn(dm), ref, self.dm1_ids, atol=1e-4)
+
+        # Noisy 20-taxon float32: NJ matches full cophenet; BioNJ matches
+        # topology and joins down to n = 5 (same n = 4 tie behavior).
+        ref_nj = nj(DistanceMatrix(self.noisy_data.astype(np.float32), self.noisy_ids))
+        dm_n = DistanceMatrix(
+            self.make_array(xp, device, self.noisy_data, dtype=xp.float32),
+            self.noisy_ids,
+        )
+        self._assert_trees_match(nj(dm_n), ref_nj, self.noisy_ids, atol=1e-4)
+        ref_bio = bionj(
+            DistanceMatrix(self.noisy_data.astype(np.float32), self.noisy_ids)
+        )
+        self.assertEqual(bionj(dm_n).compare_rfd(ref_bio, rooted=False), 0.0)
+
+    @array_backends("numpy", "torch", "cupy")
+    def test_condensed_backends(self, xp, device):
+        cvec = DistanceMatrix(self.dm3_data, self.dm3_ids).condensed_form()
+        for fn in (nj, bionj):
+            ref = fn(DistanceMatrix(self.dm3_data, self.dm3_ids))
+            for inplace in (False, True):
+                arr = self.make_array(xp, device, cvec)
+                before = _to_numpy(arr).copy()
+                dm = DistanceMatrix(arr, self.dm3_ids, condensed=True)
+                obs = fn(dm, inplace=inplace)
+                self._assert_trees_match(obs, ref, self.dm3_ids)
+                # Condensed input buffer must never be mutated even when inplace=True.
+                npt.assert_array_equal(_to_numpy(dm.data), before)
+
+    @array_backends("numpy", "torch", "cupy")
+    def test_inplace_backends(self, xp, device):
+        for fn in (nj, bionj):
+            ref = fn(DistanceMatrix(self.dm3_data, self.dm3_ids))
+
+            # inplace=False preserves caller's buffer untouched.
+            arr = self.make_array(xp, device, self.dm3_data.copy())
+            before = _to_numpy(arr).copy()
+            dm = DistanceMatrix(arr, self.dm3_ids)
+            obs_copy = fn(dm, inplace=False)
+            self._assert_trees_match(obs_copy, ref, self.dm3_ids)
+            npt.assert_array_equal(_to_numpy(dm.data), before)
+
+            # inplace=True mutates the caller's 2-D buffer in place.
+            obs_ip = fn(dm, inplace=True)
+            self._assert_trees_match(obs_ip, ref, self.dm3_ids)
+            self.assertFalse(np.array_equal(_to_numpy(dm.data), before))
+
+    @array_backends("numpy", "torch", "cupy")
+    def test_neg_as_zero_and_parallel_backends(self, xp, device):
+        ids = list("abcde")
+        for fn in (nj, bionj):
+            dm = DistanceMatrix(self.make_array(xp, device, self.dm4_data), ids)
+            t_raw = fn(dm, neg_as_zero=False)
+            self.assertLess(t_raw.find("b").length, 0.0)
+            t_clip = fn(dm, neg_as_zero=True, parallel=False)
+            for node in t_clip.postorder(include_self=False):
+                self.assertGreaterEqual(node.length, 0.0)
+            with self.assertRaises(TypeError):
+                fn(dm, unknown_option=True)
+
+    @array_backends("torch", "cupy")
+    def test_device_retention_and_cpu_torch_fast_path(self, xp, device):
+        # GPU-resident matrices must stay on-device (no host copy).
+        # CPU-resident PyTorch tensors use a zero-copy NumPy view so they run
+        # on the compiled Cython/Numba CPU kernels instead of _nj_minq_xp.
+        import skbio.tree._nj as nj_mod
+
+        if device == "cpu":
+            # Row-contiguous CPU PyTorch bypasses _nj_minq_xp completely.
+            def _fail_xp(*args, **kwargs):
+                raise AssertionError("_nj_minq_xp should not run on CPU PyTorch")
+
+            arr = self.make_array(xp, device, self.dm3_data.copy())
+            dm = DistanceMatrix(arr, self.dm3_ids)
+            ref = nj(DistanceMatrix(self.dm3_data, self.dm3_ids))
+            with mock.patch.object(nj_mod, "_nj_minq_xp", side_effect=_fail_xp):
+                self._assert_trees_match(nj(dm), ref, self.dm3_ids)
+                self._assert_trees_match(bionj(dm), bionj(DistanceMatrix(self.dm3_data, self.dm3_ids)), self.dm3_ids)
+                # inplace=True mutates the caller's PyTorch tensor via zero-copy view.
+                before = _to_numpy(arr).copy()
+                self._assert_trees_match(nj(dm, inplace=True), ref, self.dm3_ids)
+                self.assertFalse(np.array_equal(_to_numpy(arr), before))
+
+            # Autograd leaf tensor works with inplace=False (detached copy).
+            t_grad = xp.tensor(
+                self.dm3_data.copy(), dtype=xp.float64, requires_grad=True
+            )
+            self._assert_trees_match(
+                nj(DistanceMatrix(t_grad, self.dm3_ids), inplace=False),
+                ref,
+                self.dm3_ids,
+            )
+
+            # Non-row-contiguous CPU PyTorch with inplace=True stays on xp path.
+            t_col = xp.tensor(self.dm3_data.copy(), dtype=xp.float64).T
+            self._assert_trees_match(
+                nj(DistanceMatrix(t_col, self.dm3_ids), inplace=True),
+                ref,
+                self.dm3_ids,
+            )
+            return
+
+        seen = []
+        real_nj_red = nj_mod._nj_reduce
+        real_wt_red = nj_mod._reduce_weighted
+
+        def spy_nj(dm_, sums_, i, j, n, d_ij_, xp=np):
+            seen.append((dm_, sums_))
+            return real_nj_red(dm_, sums_, i, j, n, d_ij_, xp=xp)
+
+        def spy_wt(mat_, sums_, i, j, n_1, lam, mu, c, xp=np):
+            seen.append((mat_, sums_))
+            return real_wt_red(mat_, sums_, i, j, n_1, lam, mu, c, xp=xp)
+
+        dm = DistanceMatrix(self.make_array(xp, device, self.dm3_data), self.dm3_ids)
+        with mock.patch.object(nj_mod, "_nj_reduce", side_effect=spy_nj):
+            nj(dm)
+        self.assertGreater(len(seen), 0)
+        for mat_, sums_ in seen:
+            self.assert_type_preserved(mat_, xp, device)
+            self.assert_type_preserved(sums_, xp, device)
+
+        seen.clear()
+        with mock.patch.object(nj_mod, "_reduce_weighted", side_effect=spy_wt):
+            bionj(dm)
+        self.assertGreater(len(seen), 0)
+        for mat_, sums_ in seen:
+            self.assert_type_preserved(mat_, xp, device)
+            self.assert_type_preserved(sums_, xp, device)
+
+    def test_nj_minq_xp_numpy_direct(self):
+        # Exercise _nj_minq_xp directly on NumPy so the Array API Q-minimum
+        # kernel is covered under ordinary NumPy-only CI.
+        for dtype in (np.float64, np.float32):
+            for data in (self.dm1_data, self.dm3_data, self.noisy_data):
+                arr = data.astype(dtype)
+                n = arr.shape[0]
+                sums = arr.sum(axis=0)
+                idx = np.arange(n)
+                mask_ge = idx[:, None] >= idx[None, :]
+                qbuf = np.empty((n * n,), dtype=dtype)
+                self.assertEqual(
+                    _nj_minq_xp(np, arr, sums, mask_ge, qbuf),
+                    nj_minq_cy(arr, sums),
+                )
+
+    def test_unsupported_backend_raises(self):
+        import skbio.tree._nj as nj_mod
+
+        dm = DistanceMatrix(self.dm1_data, self.dm1_ids)
+        for fake_backend in ("jax", "dask"):
+            with mock.patch.object(
+                nj_mod, "_get_backend_name", return_value=fake_backend
+            ):
+                pattern = (
+                    f"Array backend '{fake_backend}' is not supported.*"
+                    r"np\.asarray"
+                )
+                for fn in (nj, bionj):
+                    with self.assertRaisesRegex(TypeError, pattern):
+                        fn(dm)
+
+        # If dask is installed, also verify with a real Dask-backed DistanceMatrix.
+        try:
+            import dask.array as da
+        except ImportError:
+            da = None
+        if da is not None:
+            dm_da = DistanceMatrix(da.from_array(self.dm1_data), self.dm1_ids)
+            for fn in (nj, bionj):
+                with self.assertRaisesRegex(
+                    TypeError, r"Array backend 'dask' is not supported.*np\.asarray"
+                ):
+                    fn(dm_da)
+
+    def test_array_api_doc_tables(self):
+        for fn in (nj, bionj):
+            doc = fn.__doc__
+            self.assertIn("Python array API standard", doc)
+            self.assertIn("NumPy", doc)
+            self.assertIn("PyTorch", doc)
+            self.assertIn("CuPy", doc)
+            self.assertNotIn("JAX", doc)
+            self.assertNotIn("Dask", doc)
+
+    @numba_code
+    @array_backends("numpy", "torch", "cupy")
+    def test_numba_engine_backends(self, xp, device):
+        ties = np.where(np.eye(8, dtype=bool), 0.0, 2.0)
+        for engine in ("numba", "fast"):
+            for data, ids in (
+                (self.dm1_data, self.dm1_ids),
+                (self.dm3_data, self.dm3_ids),
+                (self.dm_tri_data, self.dm_tri_ids),
+                (self.dm_dup_data, list("abcd")),
+                (self.dm_vneg_data, list("abcdef")),
+                (ties, [str(i) for i in range(8)]),
+            ):
+                for fn in (nj, bionj):
+                    ref = fn(DistanceMatrix(data, ids))
+                    dm = DistanceMatrix(self.make_array(xp, device, data), ids)
+                    self._assert_trees_match(fn(dm, engine=engine), ref, ids)
+
+            # Noisy 20-taxon matrix: NJ matches full cophenet; BioNJ matches topology.
+            dm_n = DistanceMatrix(
+                self.make_array(xp, device, self.noisy_data), self.noisy_ids
+            )
+            ref_nj = nj(DistanceMatrix(self.noisy_data, self.noisy_ids))
+            self._assert_trees_match(nj(dm_n, engine=engine), ref_nj, self.noisy_ids)
+            ref_bio = bionj(DistanceMatrix(self.noisy_data, self.noisy_ids))
+            self.assertEqual(
+                bionj(dm_n, engine=engine).compare_rfd(ref_bio, rooted=False), 0.0
+            )
+
+    @numba_code
+    @array_backends("numpy", "torch", "cupy")
+    def test_numba_engine_float32_backends(self, xp, device):
+        for fn in (nj, bionj):
+            ref = fn(DistanceMatrix(self.dm1_data.astype(np.float32), self.dm1_ids))
+            dm = DistanceMatrix(
+                self.make_array(xp, device, self.dm1_data, dtype=xp.float32),
+                self.dm1_ids,
+            )
+            self._assert_trees_match(
+                fn(dm, engine="numba"), ref, self.dm1_ids, atol=1e-4
+            )
+
+        dm_n = DistanceMatrix(
+            self.make_array(xp, device, self.noisy_data, dtype=xp.float32),
+            self.noisy_ids,
+        )
+        ref_nj = nj(DistanceMatrix(self.noisy_data.astype(np.float32), self.noisy_ids))
+        self._assert_trees_match(
+            nj(dm_n, engine="numba"), ref_nj, self.noisy_ids, atol=1e-4
+        )
+        ref_bio = bionj(
+            DistanceMatrix(self.noisy_data.astype(np.float32), self.noisy_ids)
+        )
+        self.assertEqual(
+            bionj(dm_n, engine="numba").compare_rfd(ref_bio, rooted=False), 0.0
+        )
+
+    @numba_code
+    @array_backends("numpy", "torch", "cupy")
+    def test_numba_engine_condensed_and_inplace_backends(self, xp, device):
+        cvec = DistanceMatrix(self.dm3_data, self.dm3_ids).condensed_form()
+        for fn in (nj, bionj):
+            ref = fn(DistanceMatrix(self.dm3_data, self.dm3_ids))
+
+            # Condensed input never mutated even with inplace=True.
+            arr_c = self.make_array(xp, device, cvec)
+            before_c = _to_numpy(arr_c).copy()
+            dm_c = DistanceMatrix(arr_c, self.dm3_ids, condensed=True)
+            self._assert_trees_match(
+                fn(dm_c, inplace=True, engine="numba"), ref, self.dm3_ids
+            )
+            npt.assert_array_equal(_to_numpy(dm_c.data), before_c)
+
+            # 2-D inplace=False preserves caller; inplace=True mutates caller.
+            arr = self.make_array(xp, device, self.dm3_data.copy())
+            before = _to_numpy(arr).copy()
+            dm = DistanceMatrix(arr, self.dm3_ids)
+            self._assert_trees_match(
+                fn(dm, inplace=False, engine="numba"), ref, self.dm3_ids
+            )
+            npt.assert_array_equal(_to_numpy(dm.data), before)
+            self._assert_trees_match(
+                fn(dm, inplace=True, engine="numba"), ref, self.dm3_ids
+            )
+            self.assertFalse(np.array_equal(_to_numpy(dm.data), before))
+
+    @numba_code
+    @array_backends("torch", "cupy")
+    def test_gpu_kernel_is_used_on_device_input(self, xp, device):
+        import skbio.stats.distance._gpu as gpu_mod
+        import skbio.tree._nj as nj_mod
+        from skbio.util._array import _get_backend_name
+
+        if device == "cpu":
+            self.skipTest("needs a device-resident CuPy or PyTorch matrix")
+        arr = self.make_array(xp, device, self.dm3_data)
+        if gpu_mod._numba_gpu_module_for(arr) is None:
+            self.skipTest("Numba GPU module is not available on this host")
+
+        nj_mod._nj_gpu_kernels.clear()
+        dm = DistanceMatrix(arr, self.dm3_ids)
+        nj(dm, engine="numba")
+        self.assertTrue(nj_mod._nj_gpu_kernels, "dispatch never reached GPU kernel")
+        self.assertNotIn(_get_backend_name(xp), gpu_mod._unavailable)
+
+        # engine='fast' also uses the fused GPU kernel on GPU-resident inputs.
+        nj_mod._nj_gpu_kernels.clear()
+        bionj(dm, engine="fast")
+        self.assertTrue(nj_mod._nj_gpu_kernels, "fast engine did not use GPU kernel")
+
+    @numba_code
+    @array_backends("torch", "cupy")
+    def test_gpu_device_mismatch_and_failure_fallback(self, xp, device):
+        import skbio.stats.distance._gpu as gpu_mod
+        import skbio.tree._nj as nj_mod
+        from skbio.util._array import _get_backend_name
+
+        if device == "cpu":
+            self.skipTest("needs a device-resident CuPy or PyTorch matrix")
+        arr = self.make_array(xp, device, self.dm3_data)
+        dm = DistanceMatrix(arr, self.dm3_ids)
+        ref = nj(DistanceMatrix(self.dm3_data, self.dm3_ids))
+
+        # Non-default GPU device falls back cleanly to _agglomerate_xp without
+        # launching the Numba GPU kernel or poisoning _unavailable.
+        with (
+            mock.patch.object(nj_mod, "_gpu_device_matches", return_value=False),
+            mock.patch.object(
+                nj_mod, "_agglomerate_gpu", side_effect=AssertionError("should skip")
+            ),
+        ):
+            obs = nj(dm, engine="numba")
+            self._assert_trees_match(obs, ref, self.dm3_ids)
+
+        # Kernel compile/launch error warns once and falls back to _agglomerate_xp.
+        if gpu_mod._numba_gpu_module_for(arr) is None:
+            self.skipTest("Numba GPU module is not available on this host")
+        saved = set(gpu_mod._unavailable)
+        try:
+            gpu_mod._unavailable.discard(_get_backend_name(xp))
+            with (
+                mock.patch.object(
+                    nj_mod, "_agglomerate_gpu", side_effect=RuntimeError("boom")
+                ),
+                self.assertWarnsRegex(
+                    UserWarning, "The Numba GPU kernel could not be used"
+                ),
+            ):
+                obs = nj(dm, engine="numba")
+                self._assert_trees_match(obs, ref, self.dm3_ids)
+            self.assertIn(_get_backend_name(xp), gpu_mod._unavailable)
+        finally:
+            gpu_mod._unavailable.clear()
+            gpu_mod._unavailable.update(saved)
 
 
 if __name__ == "__main__":

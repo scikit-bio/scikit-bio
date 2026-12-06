@@ -6,13 +6,22 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import warnings
+
 import numpy as np
+import array_api_compat as _aac
 
 from skbio._config import _resolve_engine
+from skbio.stats.distance._gpu import (
+    _TPB,
+    _get_kernel,
+    _mark_gpu_unavailable,
+    _numba_gpu_module_for,
+)
 from skbio.tree import TreeNode
-from skbio.util._decorator import params_aliased
+from skbio.util._array import _get_backend_name, copy_array, ingest_array
+from skbio.util._decorator import array_api_doc, params_aliased
 from skbio.util._warning import _warn_deprecated
-from skbio.stats.distance import DistanceMatrix
 from ._c_nj import _get_num_threads, nj_minq_cy, nj_minq_cy_p
 from ._utils import _validate_dm
 
@@ -30,6 +39,14 @@ except ImportError:
 # below 256 OpenMP fork/join overhead can outweigh the parallel savings on
 # multi-core systems.
 _PARALLEL_MIN_N = 256
+
+# Mutable array-API backends supported by nj and bionj.
+# Immutable/lazy backends (e.g., JAX, Dask) are excluded because NJ/BioNJ
+# relies on O(N) sequential in-place matrix reductions.
+_ARRAY_API_BACKENDS = ("numpy", "torch", "cupy")
+
+# (backend_name, elem_dtype) -> (minq_scan, join_and_reduce) compiled kernels.
+_nj_gpu_kernels = {}
 
 
 if NUMBA_AVAILABLE:
@@ -91,15 +108,19 @@ if NUMBA_AVAILABLE:
         return min_i, min_j
 
 
-def _resolve_nj_engine(engine):
+def _resolve_nj_engine(engine, gpu_resident=False):
     """Resolve the compute engine for NJ/BioNJ."""
-    # Prefer multithreaded OpenMP Cython when available; otherwise fall back
-    # to Numba if installed, else serial Cython.
-    fast = "cython" if _get_num_threads() > 1 or not NUMBA_AVAILABLE else "numba"
+    if gpu_resident:
+        fast = "numba" if NUMBA_AVAILABLE else "cython"
+    else:
+        # Prefer multithreaded OpenMP Cython when available; otherwise fall back
+        # to Numba if installed, else serial Cython.
+        fast = "cython" if _get_num_threads() > 1 or not NUMBA_AVAILABLE else "numba"
     return _resolve_engine(engine, ("cython", "numba"), fast=fast)
 
 
 @params_aliased([("neg_as_zero", "disallow_negative_branch_length", "0.6.3", True)])
+@array_api_doc(backends=["numpy", "torch", "cupy"])
 def nj(
     dm,
     neg_as_zero=True,
@@ -131,10 +152,15 @@ def nj(
 
     engine : {'cython', 'numba', 'fast'}, optional
         Compute engine for the minimum-Q search. If None (default), use the
-        global ``compute_engine`` setting (default ``'cython'``). ``'fast'``
-        selects Cython when OpenMP multithreading is available, otherwise
-        Numba if installed, otherwise Cython. See :ref:`compute_engines` for
-        details.
+        global ``compute_engine`` setting (default ``'cython'``). On
+        NumPy-backed and CPU-resident PyTorch matrices, ``'fast'`` selects
+        Cython when OpenMP multithreading is available, otherwise Numba if
+        installed, otherwise Cython. On GPU-resident PyTorch or CuPy matrices,
+        ``'numba'`` (and ``'fast'`` when Numba GPU support is installed) runs
+        fused CUDA/HIP kernels on the device without allocating a full
+        Q-matrix, falling back to the array-API path when unavailable;
+        ``'cython'`` uses the array-API path directly on the input device. See
+        :ref:`compute_engines` for details.
 
         .. versionadded:: 0.7.5
 
@@ -152,7 +178,8 @@ def nj(
         .. versionchanged:: 0.7.5
             The minimum-Q search is parallelized using OpenMP where available. The
             result is identical to the serial computation. The hidden ``parallel``
-            parameter controls when parallelization is used.
+            parameter controls when parallelization is used. Added support for
+            PyTorch and CuPy array-API inputs.
 
     See Also
     --------
@@ -257,10 +284,9 @@ def nj(
         )
         _warn_deprecated(nj, "0.6.3", msg)
 
-    engine = _resolve_nj_engine(engine)
-    dm_, taxa = _prepare_dm(dm, inplace)
-
-    lm = _nj(dm_, engine=engine, **kwargs)
+    lm, taxa = _dispatch_agglomerate(
+        dm, inplace=inplace, engine=engine, bionj=False, **kwargs
+    )
 
     tree = _tree_from_linkmat(lm, taxa, rooted=False, neg_as_zero=neg_as_zero)
     if result_constructor is not None:
@@ -268,6 +294,7 @@ def nj(
     return tree
 
 
+@array_api_doc(backends=["numpy", "torch", "cupy"])
 def bionj(dm, neg_as_zero=True, inplace=False, engine=None, **kwargs):
     r"""Perform BioNJ for phylogenetic reconstruction.
 
@@ -286,10 +313,15 @@ def bionj(dm, neg_as_zero=True, inplace=False, engine=None, **kwargs):
         False.
     engine : {'cython', 'numba', 'fast'}, optional
         Compute engine for the minimum-Q search. If None (default), use the
-        global ``compute_engine`` setting (default ``'cython'``). ``'fast'``
-        selects Cython when OpenMP multithreading is available, otherwise
-        Numba if installed, otherwise Cython. See :ref:`compute_engines` for
-        details.
+        global ``compute_engine`` setting (default ``'cython'``). On
+        NumPy-backed and CPU-resident PyTorch matrices, ``'fast'`` selects
+        Cython when OpenMP multithreading is available, otherwise Numba if
+        installed, otherwise Cython. On GPU-resident PyTorch or CuPy matrices,
+        ``'numba'`` (and ``'fast'`` when Numba GPU support is installed) runs
+        fused CUDA/HIP kernels on the device without allocating a full
+        Q-matrix, falling back to the array-API path when unavailable;
+        ``'cython'`` uses the array-API path directly on the input device. See
+        :ref:`compute_engines` for details.
 
     Returns
     -------
@@ -367,13 +399,48 @@ def bionj(dm, neg_as_zero=True, inplace=False, engine=None, **kwargs):
               \-d
 
     """
-    engine = _resolve_nj_engine(engine)
-    dm_, taxa = _prepare_dm(dm, inplace)
-
-    lm = _bionj(dm_, engine=engine, **kwargs)
+    lm, taxa = _dispatch_agglomerate(
+        dm, inplace=inplace, engine=engine, bionj=True, **kwargs
+    )
 
     tree = _tree_from_linkmat(lm, taxa, rooted=False, neg_as_zero=neg_as_zero)
     return tree
+
+
+def _nj_minq_xp(xp, dm_, sums_, mask_ge, qbuf):
+    """Find the Q-matrix minimum via Array API operations on a scratch buffer."""
+    n = dm_.shape[0]
+    q_ = xp.reshape(qbuf[: n * n], (n, n))
+    # Compute Q(i, j) = (n - 2) d(i, j) - s_i - s_j in-place in the
+    # preallocated scratch buffer, then mask lower triangle and diagonal via
+    # xp.where (avoids CuPy's slower boolean-mask scatter).
+    q_[:] = dm_
+    q_ *= n - 2
+    q_ -= sums_[:, None]
+    q_ -= sums_[None, :]
+    q_masked = xp.where(mask_ge[:n, :n], xp.inf, q_)
+    flat = int(xp.argmin(xp.reshape(q_masked, (-1,))))
+    return divmod(flat, n)
+
+
+def _dispatch_agglomerate(dm, inplace, engine, bionj, parallel=_PARALLEL_MIN_N):
+    """Resolve engine, prepare working matrix, and dispatch NJ/BioNJ."""
+    gpu_resident = hasattr(dm.data, "__cuda_array_interface__")
+    engine = _resolve_nj_engine(engine, gpu_resident=gpu_resident)
+    xp, dm_, taxa = _prepare_dm(dm, inplace)
+
+    if gpu_resident and engine == "numba":
+        gpu = _numba_gpu_module_for(dm_)
+        if gpu is not None and _gpu_device_matches(gpu, dm_):
+            try:
+                return _agglomerate_gpu(gpu, dm_, bionj=bionj, xp=xp), taxa
+            except Exception:
+                _mark_gpu_unavailable(dm_)
+
+    return (
+        _agglomerate(dm_, parallel=parallel, bionj=bionj, engine=engine, xp=xp),
+        taxa,
+    )
 
 
 def _prepare_dm(dm, inplace):
@@ -388,36 +455,63 @@ def _prepare_dm(dm, inplace):
 
     Returns
     -------
-    (ndarray, list of str)
-        The working data (the caller's buffer if ``inplace`` is True, otherwise
-        an independent copy), and the taxon names in matrix order.
+    (module, array, list of str)
+        The array namespace (``numpy`` for NumPy and CPU PyTorch views, else
+        the backend namespace), the working data (the caller's buffer if
+        ``inplace`` is True, otherwise an independent copy on the same device),
+        and the taxon names in matrix order.
 
     Notes
     -----
     A condensed distance matrix is expanded into a new redundant-form matrix
-    first, so the working data is always square; with ``inplace``, only the
-    expanded copy may be mutated, never the caller's condensed buffer.
+    on its own device, so the working data is always square; with ``inplace``,
+    only the expanded copy may be mutated, never the caller's condensed buffer.
+
+    CPU-resident PyTorch tensors are exposed as zero-copy writable NumPy views
+    (when ``inplace=True`` and row-contiguous) or C-contiguous NumPy copies
+    (when ``inplace=False``), so they run on the compiled Cython/Numba CPU
+    kernels instead of the slower array-API Q-matrix path.
 
     """
     _validate_dm(dm)
     taxa = list(dm.ids)
 
-    # convert to redundant form for now
+    xp, dm_ = ingest_array(dm.data)
+    backend = _get_backend_name(xp)
+    if backend not in _ARRAY_API_BACKENDS:
+        raise TypeError(
+            f"Array backend '{backend}' is not supported; supported "
+            "backends are NumPy, PyTorch, and CuPy. Convert to a NumPy "
+            "array first (e.g., DistanceMatrix(np.asarray(dm.data), dm.ids))."
+        )
+    if backend == "numpy":
+        xp = np
+
     if dm._flags["CONDENSED"]:
-        dm = DistanceMatrix(dm)
+        dm_ = dm.redundant_form()
+        inplace = True
 
-    dm_ = dm.data
-    if not inplace:
-        dm_ = dm_.copy()
-    return dm_, taxa
+    if backend == "torch" and dm_.device.type == "cpu":
+        if not inplace:
+            dm_ = dm_.detach().numpy().copy(order="C")
+            xp = np
+        else:
+            view = dm_.numpy()
+            if view.flags.writeable and view.strides[-1] == view.itemsize:
+                dm_ = view
+                xp = np
+    elif not inplace:
+        dm_ = copy_array(dm_)
+
+    return xp, dm_, taxa
 
 
-def _agglomerate(dm, parallel=_PARALLEL_MIN_N, bionj=False, engine="cython"):
+def _agglomerate(dm, parallel=_PARALLEL_MIN_N, bionj=False, engine="cython", xp=None):
     r"""Shared agglomeration driver for the NJ family of algorithms.
 
     Parameters
     ----------
-    dm : (N, N) ndarray
+    dm : (N, N) ndarray or array
         Distance matrix. Manipulated in place.
     parallel : bool or int, optional
         Control the parallel minimum-Q search: an integer is the number of
@@ -425,14 +519,15 @@ def _agglomerate(dm, parallel=_PARALLEL_MIN_N, bionj=False, engine="cython"):
         always, as the agglomeration loop starts at four clusters), ``True``
         means always, and a falsy value disables parallelization. The
         setting is honored only when more than one thread is available for
-        the active engine; the number of threads itself is controlled by the
-        environment (``OMP_NUM_THREADS`` or ``NUMBA_NUM_THREADS``), not by
-        this parameter.
+        the active CPU engine; ignored on the array-API fallback path.
     bionj : bool, optional
         If False (default), perform canonical NJ reduction. If True, maintain
         the Gascuel (1997) variance matrix and perform BioNJ reduction.
     engine : {'cython', 'numba'}, optional
-        Resolved compute engine for the minimum-Q search.
+        Resolved compute engine for the minimum-Q search on NumPy/CPU inputs.
+    xp : module, optional
+        Pre-resolved array namespace (``numpy`` for CPU Cython/Numba paths).
+        If None, inferred from ``dm``.
 
     Returns
     -------
@@ -442,53 +537,63 @@ def _agglomerate(dm, parallel=_PARALLEL_MIN_N, bionj=False, engine="cython"):
     Notes
     -----
     This driver holds everything the NJ-family methods share: the iterative
-    minimum-Q pair selection, the branch lengths computed from the pre-merge
+    minimum-Q pair selection (dispatching between the Cython, CPU Numba, and
+    Array API kernels), the branch lengths computed from the pre-merge
     distances and row sums, the linkage and cluster-index bookkeeping, and
-    the final-three-taxon construction. It reuses ``dm`` in place during
-    iteration, allocating only *O*\ (*N*) scratch arrays for the linkage matrix
-    and (when parallelized) per-row Q minima (plus one *O*\ (*N*\ :sup:`2`)
-    variance matrix for BioNJ).
+    the final-three-taxon construction. For NumPy (and zero-copy CPU PyTorch)
+    inputs it allocates only *O*\ (*N*) scratch arrays (plus one
+    *O*\ (*N*\ :sup:`2`) variance matrix for BioNJ). For non-NumPy array-API
+    inputs (e.g., GPU fallback), it stays on the input's device using a single
+    preallocated ``(N * N,)`` Q-matrix scratch buffer.
 
     """
-    if engine == "numba":
-        if dm.dtype not in (np.float32, np.float64):
-            raise TypeError(
-                f"Distance matrix dtype must be float32 or float64, got {dm.dtype}."
-            )
-        minq_ser, minq_par = _nj_minq_nb, _nj_minq_nb_p
-        nthreads = _nb_get_num_threads()
+    if xp is None:
+        xp = np if _aac.is_numpy_array(dm) else ingest_array(dm)[0]
+    is_np = xp is np
+
+    if is_np:
+        if engine == "numba":
+            minq_ser, minq_par = _nj_minq_nb, _nj_minq_nb_p
+            nthreads = _nb_get_num_threads()
+        else:
+            minq_ser, minq_par = nj_minq_cy, nj_minq_cy_p
+            nthreads = _get_num_threads()
     else:
-        minq_ser, minq_par = nj_minq_cy, nj_minq_cy_p
-        nthreads = _get_num_threads()
+        dev = getattr(dm, "device", None)
 
     N = n = dm.shape[0]  # dimension
-    sums = dm.sum(axis=0)  # distance sums
     idxs = np.arange(N)  # cluster indices
-    lm = np.empty((N - 1, 4), dtype=dm.dtype)  # linkage matrix
+    lm = np.empty((N - 1, 4), dtype=dm.dtype if is_np else np.float64)
 
-    if bionj:
-        # Estimated variances of the distances between clusters. Under the
-        # simple model of Gascuel (1997), the variance of a distance estimate
-        # is proportional to the distance itself. The proportionality constant
-        # cancels out of the weighting factor, so dm doubles as the initial
-        # variance matrix (kept in an independent workspace).
-        var = dm.copy()
-        vsums = sums.copy()
+    if N > 3:
+        sums = xp.sum(dm, axis=0)  # distance sums
+        if bionj:
+            # Estimated variances of the distances between clusters. Under the
+            # simple model of Gascuel (1997), the variance of a distance
+            # estimate is proportional to the distance itself. The
+            # proportionality constant cancels out of the weighting factor, so
+            # dm doubles as the initial variance matrix (kept in an independent
+            # workspace).
+            var = copy_array(dm)
+            vsums = copy_array(sums)
 
-    # Determine the parallelization plan: when more than one thread is
-    # available for the selected engine, the parallel Q-minimum kernel is used
-    # once the active dimension reaches `parallel` clusters (4 means always, as
-    # the agglomeration loop starts at four). A falsy `parallel` disables
-    # parallelization entirely. The check and the scratch buffers are hoisted
-    # out of the agglomeration loop; the per-iteration dispatch then only
-    # compares the active dimension against the threshold.
-    if nthreads > 1 and parallel:
-        par_n = max(4, parallel)
-        if par_n <= N:
-            qmin = np.empty(N, dtype=dm.dtype)
-            qarg = np.empty(N, dtype=np.intp)
-    else:
-        par_n = N + 1  # above any active dimension: never parallel
+        if is_np:
+            # Determine the parallelization plan: when more than one thread is
+            # available for the selected engine, the parallel Q-minimum kernel
+            # is used once the active dimension reaches `parallel` clusters
+            # (4 means always, as the agglomeration loop starts at four). A
+            # falsy `parallel` disables parallelization entirely.
+            if nthreads > 1 and parallel:
+                par_n = max(4, parallel)
+                if par_n <= N:
+                    qmin = np.empty(N, dtype=dm.dtype)
+                    qarg = np.empty(N, dtype=np.intp)
+            else:
+                par_n = N + 1  # above any active dimension: never parallel
+        else:
+            idx_all = xp.arange(N, device=dev)
+            mask_ge = idx_all[:, None] >= idx_all[None, :]
+            qbuf = xp.empty((N * N,), dtype=dm.dtype, device=dev)
 
     # Iteratively merge taxa until there are three left.
     while n > 3:
@@ -499,12 +604,9 @@ def _agglomerate(dm, parallel=_PARALLEL_MIN_N, bionj=False, engine="cython"):
 
         # Find the minimum value of the Q-matrix and return its position (i, j).
         #   Q(i, j) = (n - 2) d(i, j) - \sum d(i) - \sum d(j)
-        # The function call avoids constructing the entire Q-matrix, but instead
-        # computes values and finds the minimum as the computation goes. The
-        # parallel kernel computes the same quantity on mirrored row pairs and
-        # returns the identical selection; it is used while the active
-        # dimension is at or above the parallelization threshold.
-        if n >= par_n:
+        if not is_np:
+            i, j = _nj_minq_xp(xp, dm_, sums_, mask_ge, qbuf)
+        elif n >= par_n:
             i, j = minq_par(dm_, sums_, qmin, qarg)
         else:
             i, j = minq_ser(dm_, sums_)
@@ -514,16 +616,25 @@ def _agglomerate(dm, parallel=_PARALLEL_MIN_N, bionj=False, engine="cython"):
         #   \delta = (\sum d(i) - \sum d(j)) / (2(n - 2))
         #   L(i) = d(i, j) / 2 + \delta
         #   L(j) = d(i, j) / 2 - \delta
-        d_ij_ = dm_[i, j] / 2
-        delta_ = (sums_[i] - sums_[j]) / (2 * n - 4)
+        d_ij = dm_[i, j]
+        s_i = sums_[i]
+        s_j = sums_[j]
+        if not is_np:
+            d_ij = float(d_ij)
+            s_i = float(s_i)
+            s_j = float(s_j)
+        d_ij_ = d_ij / 2
+        delta_ = (s_i - s_j) / (2 * n - 4)
         L_i = d_ij_ + delta_
         L_j = d_ij_ - delta_
 
         # Perform the method-specific matrix reduction.
         if bionj:
-            _bionj_reduce(dm_, sums_, var[:n, :n], vsums[:n], i, j, n, L_i, L_j)
+            _bionj_reduce(
+                dm_, sums_, var[:n, :n], vsums[:n], i, j, n, L_i, L_j, xp=xp
+            )
         else:
-            _nj_reduce(dm_, sums_, i, j, n, d_ij_)
+            _nj_reduce(dm_, sums_, i, j, n, d_ij_, xp=xp)
 
         # Store the taxa and branch lengths to the linkage matrix.
         lm[N - n] = idxs_[i], idxs_[j], L_i, L_j
@@ -538,10 +649,422 @@ def _agglomerate(dm, parallel=_PARALLEL_MIN_N, bionj=False, engine="cython"):
 
     # Perform final calculation on the three remaining taxa. They will become
     # children of the root node, and the entire tree is unrooted.
-    L_0 = (dm[0, 1] + dm[0, 2] - dm[1, 2]) / 2
-    lm[N - 3] = idxs[1], idxs[2], dm[0, 1] - L_0, dm[0, 2] - L_0
+    d01, d02, d12 = dm[0, 1], dm[0, 2], dm[1, 2]
+    if not is_np:
+        d01, d02, d12 = float(d01), float(d02), float(d12)
+    L_0 = (d01 + d02 - d12) / 2
+    lm[N - 3] = idxs[1], idxs[2], d01 - L_0, d02 - L_0
     lm[N - 2] = idxs[0], 2 * N - 3, L_0, 0
 
+    return lm
+
+
+def _gpu_device_matches(gpu, arr):
+    """Return whether ``arr`` lives on ``gpu``'s currently active device.
+
+    Numba GPU kernels launch against the active device context, while
+    ``__cuda_array_interface__`` carries no device ordinal; checking up front
+    prevents launching against a buffer from another GPU on multi-GPU hosts.
+    """
+    name = _get_backend_name(_aac.array_namespace(arr))
+    if name == "cupy":
+        buf_dev = arr.device.id
+    elif name == "torch":
+        buf_dev = arr.device.index
+        if buf_dev is None:
+            import torch
+
+            buf_dev = torch.cuda.current_device()
+    else:
+        return False
+    try:
+        cur_dev = gpu.get_current_device().id
+    except Exception:
+        return True
+    return buf_dev == cur_dev
+
+
+def _sync_gpu_stream(arr, backend_name):
+    """Synchronize ``arr``'s backend stream before handing it to Numba GPU."""
+    if backend_name == "torch":
+        import torch
+
+        torch.cuda.current_stream(arr.device).synchronize()
+    elif backend_name == "cupy":
+        import cupy
+
+        with arr.device:
+            cupy.cuda.get_current_stream().synchronize()
+
+
+def _build_nj_gpu_kernels(gpu, elem_dtype):
+    """Compile the two fused NJ/BioNJ GPU kernels for ``gpu`` and ``elem_dtype``.
+
+    Uses NumPy dtype constructors (``np.float64``/``np.float32``/``np.int64``)
+    rather than ``numba`` types for ``numba-cuda-mlir`` compatibility.
+    """
+    nb_i64 = np.int64
+    nb_f64 = np.float64
+    zero = elem_dtype(0.0)
+    half = elem_dtype(0.5)
+    one = elem_dtype(1.0)
+
+    @gpu.jit
+    def _minq_scan(dm, sums, n, blk_q, blk_i, blk_j, inf_val):  # pragma: no cover
+        # Runs on the device; coverage.py cannot instrument compiled PTX/HSACO.
+        g = gpu.blockIdx.x
+        tid = gpu.threadIdx.x
+        sh_q = gpu.shared.array(_TPB, elem_dtype)
+        sh_i = gpu.shared.array(_TPB, nb_i64)
+        sh_j = gpu.shared.array(_TPB, nb_i64)
+
+        n_2 = elem_dtype(n - 2)
+        best_q = inf_val
+        best_i = nb_i64(g)
+        best_j = nb_i64(g + 1)
+
+        # Scan row r1 = g with coalesced column reads.
+        r1 = g
+        s1 = sums[r1]
+        j = r1 + 1 + tid
+        while j < n:
+            q = (dm[r1, j] * n_2 - sums[j]) - s1
+            if q < best_q:
+                best_q = q
+                best_i = r1
+                best_j = j
+            j += _TPB
+
+        # Scan mirrored row r2 = n - 2 - g so every block scans n elements.
+        r2 = n - 2 - g
+        if r2 != r1:
+            s2 = sums[r2]
+            j = r2 + 1 + tid
+            while j < n:
+                q = (dm[r2, j] * n_2 - sums[j]) - s2
+                if q < best_q:
+                    best_q = q
+                    best_i = r2
+                    best_j = j
+                j += _TPB
+
+        # Deterministic lexicographical shared-memory minimum reduction.
+        sh_q[tid] = best_q
+        sh_i[tid] = best_i
+        sh_j[tid] = best_j
+        gpu.syncthreads()
+
+        stride = _TPB // 2
+        while stride > 0:
+            if tid < stride:
+                cq = sh_q[tid + stride]
+                ci = sh_i[tid + stride]
+                cj = sh_j[tid + stride]
+                bq = sh_q[tid]
+                bi = sh_i[tid]
+                bj = sh_j[tid]
+                if cq < bq or (cq == bq and (ci < bi or (ci == bi and cj < bj))):
+                    sh_q[tid] = cq
+                    sh_i[tid] = ci
+                    sh_j[tid] = cj
+            gpu.syncthreads()
+            stride //= 2
+
+        if tid == 0:
+            blk_q[g] = sh_q[0]
+            blk_i[g] = sh_i[0]
+            blk_j[g] = sh_j[0]
+
+    @gpu.jit
+    def _join_and_reduce(
+        blk_q,
+        blk_i,
+        blk_j,
+        n_groups,
+        dm,
+        sums,
+        var,
+        vsums,
+        idxs,
+        lm,
+        step,
+        n,
+        N,
+        bionj_flag,
+        inf_val,
+    ):  # pragma: no cover
+        # Single-block epilogue: global min reduction, branch lengths, linkage
+        # update, and O(n) matrix/variance reduction, swap, and row-sum refresh.
+        tid = gpu.threadIdx.x
+        sh_q = gpu.shared.array(_TPB, elem_dtype)
+        sh_i = gpu.shared.array(_TPB, nb_i64)
+        sh_j = gpu.shared.array(_TPB, nb_i64)
+        sh_params = gpu.shared.array(4, elem_dtype)
+        sh_vs = gpu.shared.array(_TPB, elem_dtype)
+
+        # 1. Global deterministic minimum over block minima.
+        best_q = inf_val
+        best_i = nb_i64(0)
+        best_j = nb_i64(1)
+        k = tid
+        while k < n_groups:
+            cq = blk_q[k]
+            ci = blk_i[k]
+            cj = blk_j[k]
+            if cq < best_q or (
+                cq == best_q and (ci < best_i or (ci == best_i and cj < best_j))
+            ):
+                best_q = cq
+                best_i = ci
+                best_j = cj
+            k += _TPB
+
+        sh_q[tid] = best_q
+        sh_i[tid] = best_i
+        sh_j[tid] = best_j
+        gpu.syncthreads()
+
+        stride = _TPB // 2
+        while stride > 0:
+            if tid < stride:
+                cq = sh_q[tid + stride]
+                ci = sh_i[tid + stride]
+                cj = sh_j[tid + stride]
+                bq = sh_q[tid]
+                bi = sh_i[tid]
+                bj = sh_j[tid]
+                if cq < bq or (cq == bq and (ci < bi or (ci == bi and cj < bj))):
+                    sh_q[tid] = cq
+                    sh_i[tid] = ci
+                    sh_j[tid] = cj
+            gpu.syncthreads()
+            stride //= 2
+
+        # 2. Thread 0 computes branch lengths, BioNJ lambda, and records join.
+        if tid == 0:
+            wi = sh_i[0]
+            wj = sh_j[0]
+            d_ij_ = dm[wi, wj] * half
+            delta_ = (sums[wi] - sums[wj]) / elem_dtype(2 * n - 4)
+            L_i = d_ij_ + delta_
+            L_j = d_ij_ - delta_
+
+            lm[step, 0] = nb_f64(idxs[wi])
+            lm[step, 1] = nb_f64(idxs[wj])
+            lm[step, 2] = nb_f64(L_i)
+            lm[step, 3] = nb_f64(L_j)
+
+            idxs[wi] = 2 * N - n
+            idxs[wj] = idxs[n - 1]
+
+            if bionj_flag != 0:
+                v_ij = var[wi, wj]
+                if v_ij != zero:
+                    lam = half + (vsums[wj] - vsums[wi]) / (
+                        elem_dtype(2 * (n - 2)) * v_ij
+                    )
+                    if lam < zero:
+                        lam = zero
+                    elif lam > one:
+                        lam = one
+                else:
+                    lam = half
+                mu = one - lam
+                c_d = lam * L_i + mu * L_j
+                c_v = lam * mu * v_ij
+            else:
+                lam = half
+                mu = half
+                c_d = d_ij_
+                c_v = zero
+
+            sh_params[0] = lam
+            sh_params[1] = mu
+            sh_params[2] = c_d
+            sh_params[3] = c_v
+
+        gpu.syncthreads()
+
+        wi = sh_i[0]
+        wj = sh_j[0]
+        lam = sh_params[0]
+        mu = sh_params[1]
+        c_d = sh_params[2]
+        c_v = sh_params[3]
+
+        # 3. Update row/col wi and row sums (and var/vsums for BioNJ).
+        k = tid
+        while k < n:
+            if k == wi:
+                dm[wi, wi] = zero
+                if bionj_flag != 0:
+                    var[wi, wi] = zero
+            elif k != wj:
+                a = dm[wi, k]
+                b = dm[wj, k]
+                val = lam * a + mu * b - c_d
+                dm[wi, k] = val
+                dm[k, wi] = val
+                sums[k] = (sums[k] - a - b) + val
+                if bionj_flag != 0:
+                    va = var[wi, k]
+                    vb = var[wj, k]
+                    vval = lam * va + mu * vb - c_v
+                    var[wi, k] = vval
+                    var[k, wi] = vval
+                    vsums[k] = (vsums[k] - va - vb) + vval
+            k += _TPB
+
+        gpu.syncthreads()
+
+        # 4. Swap last row/col (n - 1) into wj and accumulate new sums[wi].
+        n_1 = n - 1
+        acc_d = zero
+        acc_v = zero
+        k = tid
+        while k < n_1:
+            if wj != n_1:
+                if k == wj:
+                    dm[wj, wj] = zero
+                    acc_d += dm[n_1, wi]
+                    if bionj_flag != 0:
+                        var[wj, wj] = zero
+                        acc_v += var[n_1, wi]
+                else:
+                    vd = dm[n_1, k]
+                    dm[wj, k] = vd
+                    dm[k, wj] = vd
+                    acc_d += dm[wi, k]
+                    if bionj_flag != 0:
+                        vv = var[n_1, k]
+                        var[wj, k] = vv
+                        var[k, wj] = vv
+                        acc_v += var[wi, k]
+            else:
+                acc_d += dm[wi, k]
+                if bionj_flag != 0:
+                    acc_v += var[wi, k]
+            k += _TPB
+
+        sh_q[tid] = acc_d
+        if bionj_flag != 0:
+            sh_vs[tid] = acc_v
+        gpu.syncthreads()
+
+        stride = _TPB // 2
+        while stride > 0:
+            if tid < stride:
+                sh_q[tid] += sh_q[tid + stride]
+                if bionj_flag != 0:
+                    sh_vs[tid] += sh_vs[tid + stride]
+            gpu.syncthreads()
+            stride //= 2
+
+        if tid == 0:
+            sums[wi] = sh_q[0]
+            if wj != n_1:
+                sums[wj] = sums[n_1]
+            if bionj_flag != 0:
+                vsums[wi] = sh_vs[0]
+                if wj != n_1:
+                    vsums[wj] = vsums[n_1]
+
+    return _minq_scan, _join_and_reduce
+
+
+def _agglomerate_gpu(gpu, dm, bionj=False, xp=None):
+    r"""Fused Numba CUDA/HIP NJ/BioNJ agglomeration on a GPU-resident matrix.
+
+    Executes the entire agglomeration loop on the GPU with zero *O*\ (*N*\ :sup:`2`)
+    Q-matrix allocation and zero per-iteration host synchronizations, copying
+    only the *O*\ (*N*) linkage matrix back to host at the end.
+    """
+    if xp is None:
+        xp, dm = ingest_array(dm)
+    backend_name = _get_backend_name(xp)
+    elem_dtype = np.float32 if dm.dtype == xp.float32 else np.float64
+
+    N = n = dm.shape[0]
+    if N == 3:
+        d01 = float(dm[0, 1])
+        d02 = float(dm[0, 2])
+        d12 = float(dm[1, 2])
+        L_0 = (d01 + d02 - d12) / 2.0
+        return np.array(
+            [[1.0, 2.0, d01 - L_0, d02 - L_0], [0.0, 3.0, L_0, 0.0]],
+            dtype=np.float64,
+        )
+
+    k_scan, k_join = _get_kernel(
+        _nj_gpu_kernels,
+        lambda g: _build_nj_gpu_kernels(g, elem_dtype),
+        gpu,
+        (backend_name, elem_dtype),
+    )
+
+    sums = xp.sum(dm, axis=0)
+    if bionj:
+        var = copy_array(dm)
+        vsums = copy_array(sums)
+    else:
+        var = dm
+        vsums = sums
+
+    _sync_gpu_stream(dm, backend_name)
+
+    d_dm = gpu.as_cuda_array(dm)
+    d_sums = gpu.as_cuda_array(sums)
+    d_var = gpu.as_cuda_array(var) if bionj else d_dm
+    d_vsums = gpu.as_cuda_array(vsums) if bionj else d_sums
+
+    max_groups = N // 2
+    d_blk_q = gpu.device_array(max_groups, dtype=elem_dtype)
+    d_blk_i = gpu.device_array(max_groups, dtype=np.int64)
+    d_blk_j = gpu.device_array(max_groups, dtype=np.int64)
+    d_idxs = gpu.to_device(np.arange(N, dtype=np.int64))
+    d_lm = gpu.device_array((N - 1, 4), dtype=np.float64)
+    inf_val = elem_dtype(np.inf)
+    bf = 1 if bionj else 0
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="Grid size .* will likely result in GPU under-utilization",
+        )
+        step = 0
+        while n > 3:
+            n_groups = n // 2
+            k_scan[n_groups, _TPB](
+                d_dm, d_sums, n, d_blk_q, d_blk_i, d_blk_j, inf_val
+            )
+            k_join[1, _TPB](
+                d_blk_q,
+                d_blk_i,
+                d_blk_j,
+                n_groups,
+                d_dm,
+                d_sums,
+                d_var,
+                d_vsums,
+                d_idxs,
+                d_lm,
+                step,
+                n,
+                N,
+                bf,
+                inf_val,
+            )
+            step += 1
+            n -= 1
+
+    lm = d_lm.copy_to_host()
+    idxs3 = d_idxs[:3].copy_to_host()
+    d01 = float(dm[0, 1])
+    d02 = float(dm[0, 2])
+    d12 = float(dm[1, 2])
+    L_0 = (d01 + d02 - d12) / 2.0
+    lm[N - 3] = idxs3[1], idxs3[2], d01 - L_0, d02 - L_0
+    lm[N - 2] = idxs3[0], 2 * N - 3, L_0, 0.0
     return lm
 
 
@@ -553,7 +1076,7 @@ def _nj(dm, parallel=_PARALLEL_MIN_N, engine="cython"):
     return _agglomerate(dm, parallel=parallel, engine=engine)
 
 
-def _nj_reduce(dm_, sums_, i, j, n, d_ij_):
+def _nj_reduce(dm_, sums_, i, j, n, d_ij_, xp=np):
     r"""Reduce the active distance matrix and sums after a canonical NJ join.
 
     Parameters
@@ -604,7 +1127,7 @@ def _nj_reduce(dm_, sums_, i, j, n, d_ij_):
 
     # Then calculate the updated sum at i (now cluster {i, j}), which is the sum
     # of the updated distances.
-    sums_[i] = dm_[i, :n_1].sum()
+    sums_[i] = xp.sum(dm_[i, :n_1])
 
 
 def _bionj(dm, parallel=_PARALLEL_MIN_N, engine="cython"):
@@ -616,7 +1139,7 @@ def _bionj(dm, parallel=_PARALLEL_MIN_N, engine="cython"):
     return _agglomerate(dm, parallel=parallel, bionj=True, engine=engine)
 
 
-def _reduce_weighted(mat_, sums_, i, j, n_1, lam, mu, c):
+def _reduce_weighted(mat_, sums_, i, j, n_1, lam, mu, c, xp=np):
     r"""Apply BioNJ's in-place weighted reduction to a symmetric matrix and sums.
 
     Computes ``lam * mat_[i] + mu * mat_[j] - c`` into slot ``i`` without
@@ -638,15 +1161,15 @@ def _reduce_weighted(mat_, sums_, i, j, n_1, lam, mu, c):
     mat_[j] = mat_[n_1]
     mat_[:, j] = mat_[:, n_1]
     sums_[j] = sums_[n_1]
-    sums_[i] = mat_[i, :n_1].sum()
+    sums_[i] = xp.sum(mat_[i, :n_1])
 
 
-def _bionj_reduce(dm_, sums_, var_, vsums_, i, j, n, L_i, L_j):
+def _bionj_reduce(dm_, sums_, var_, vsums_, i, j, n, L_i, L_j, xp=np):
     r"""Reduce the active distance and variance matrices after a BioNJ join.
 
     Parameters
     ----------
-    dm_, sums_, var_, vsums_ : ndarray
+    dm_, sums_, var_, vsums_ : ndarray or array
         Active memory views of the distance matrix, variance matrix, and their
         row sums.
     i, j : int
@@ -656,6 +1179,8 @@ def _bionj_reduce(dm_, sums_, var_, vsums_, i, j, n, L_i, L_j):
     L_i, L_j : float
         Branch lengths of the two joined clusters, needed for the weighted
         reduction below.
+    xp : module, optional
+        Array namespace (defaults to NumPy).
 
     Notes
     -----
@@ -672,16 +1197,23 @@ def _bionj_reduce(dm_, sums_, var_, vsums_, i, j, n, L_i, L_j):
     with distinct constant offsets ``c_d`` and ``c_v``.
     """
     v_ij = var_[i, j]
+    if xp is not np:
+        v_ij = float(v_ij)
     if v_ij != 0:
-        lam = 0.5 + (vsums_[j] - vsums_[i]) / (2 * (n - 2) * v_ij)
+        vs_i = vsums_[i]
+        vs_j = vsums_[j]
+        if xp is not np:
+            vs_i = float(vs_i)
+            vs_j = float(vs_j)
+        lam = 0.5 + (vs_j - vs_i) / (2 * (n - 2) * v_ij)
         lam = min(1.0, max(0.0, lam))
     else:
         lam = 0.5
 
     mu = 1 - lam
     n_1 = n - 1
-    _reduce_weighted(dm_, sums_, i, j, n_1, lam, mu, lam * L_i + mu * L_j)
-    _reduce_weighted(var_, vsums_, i, j, n_1, lam, mu, lam * mu * v_ij)
+    _reduce_weighted(dm_, sums_, i, j, n_1, lam, mu, lam * L_i + mu * L_j, xp=xp)
+    _reduce_weighted(var_, vsums_, i, j, n_1, lam, mu, lam * mu * v_ij, xp=xp)
 
 
 def _tree_from_linkmat(lm, taxa, rooted=True, neg_as_zero=True):
