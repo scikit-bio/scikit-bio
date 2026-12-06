@@ -531,7 +531,8 @@ class _GpuSetupError(Exception):
 
 def _dispatch_agglomerate(dm, inplace, engine, bionj, parallel=_PARALLEL_MIN_N):
     """Resolve engine, prepare working matrix, and dispatch NJ/BioNJ."""
-    gpu_resident = hasattr(dm.data, "__cuda_array_interface__")
+    dev = getattr(dm.data, "device", None)
+    gpu_resident = dev is not None and str(dev) != "cpu"
     engine = _resolve_nj_engine(engine, gpu_resident=gpu_resident)
     xp, dm_, taxa = _prepare_dm(dm, inplace)
 
@@ -613,7 +614,7 @@ def _prepare_dm(dm, inplace):
                     dm_ = view
                     xp = np
     elif not inplace:
-        dm_ = copy_array(dm_)
+        dm_ = dm_.detach().clone() if backend == "torch" else copy_array(dm_)
     elif backend == "numpy" and dm_.strides[-1] != dm_.itemsize:
         # Compiled Cython kernels require unit column stride; a Fortran-order
         # symmetric matrix can be transposed zero-copy, while arbitrary
@@ -937,6 +938,8 @@ def _build_nj_gpu_kernels(gpu, elem_dtype):
     ):  # pragma: no cover
         # Single-block epilogue: global min reduction, branch lengths, linkage
         # update, and O(n) matrix/variance reduction, swap, and row-sum refresh.
+        if step < 0:
+            return
         tid = gpu.threadIdx.x
         sh_q = gpu.shared.array(_TPB, elem_dtype)
         sh_i = gpu.shared.array(_TPB, nb_i64)
@@ -1137,17 +1140,19 @@ def _agglomerate_gpu(gpu, dm, bionj=False, xp=None):
             dtype=np.float64,
         )
 
-    # Setup, buffer interop, and the first read-only scan do not mutate ``dm``,
-    # so any failure here is wrapped in ``_GpuSetupError`` to allow a clean
-    # fallback to ``_agglomerate``. Once the first mutating ``k_join`` kernel
-    # launches, errors propagate directly so a partially modified matrix is
-    # never passed to the fallback.
+    # Setup, buffer interop, read-only step-0 scan, and one-time dry-run
+    # compilation of ``k_join`` (``step=-1``) do not mutate ``dm``, so any
+    # failure here is wrapped in ``_GpuSetupError`` for a clean fallback to
+    # ``_agglomerate``. Once the first mutating ``k_join`` launches, errors
+    # propagate directly so a partially modified matrix never falls back.
+    cache_key = (backend_name, elem_dtype)
+    needs_compile = cache_key not in _nj_gpu_kernels
     try:
         k_scan, k_join = _get_kernel(
             _nj_gpu_kernels,
             lambda g: _build_nj_gpu_kernels(g, elem_dtype),
             gpu,
-            (backend_name, elem_dtype),
+            cache_key,
         )
 
         sums = xp.sum(dm, axis=0)
@@ -1182,7 +1187,28 @@ def _agglomerate_gpu(gpu, dm, bionj=False, xp=None):
             k_scan[n // 2, _TPB](
                 d_dm, d_sums, n, d_blk_q, d_blk_i, d_blk_j, inf_val
             )
+            if needs_compile:
+                # Force lazy compilation of k_join without mutating dm.
+                k_join[1, _TPB](
+                    d_blk_q,
+                    d_blk_i,
+                    d_blk_j,
+                    n // 2,
+                    d_dm,
+                    d_sums,
+                    d_var,
+                    d_vsums,
+                    d_idxs,
+                    d_lm,
+                    -1,
+                    n,
+                    N,
+                    bf,
+                    inf_val,
+                )
     except Exception as exc:
+        if needs_compile:
+            _nj_gpu_kernels.pop(cache_key, None)
         raise _GpuSetupError from exc
 
     with warnings.catch_warnings():
