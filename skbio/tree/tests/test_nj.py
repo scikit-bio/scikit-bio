@@ -1323,6 +1323,11 @@ class NjNumbaEngineTests(TestCase):
         # Within-engine determinism (serial vs. parallel Numba) is bit-exact;
         # cross-compiler comparisons (Numba LLVM vs. Cython C compiler) allow
         # small floating-point tolerances (e.g., FMA contraction differences).
+        # For BioNJ on non-additive matrices, the n = 4 complementary-pair Q
+        # tie is algebraically exact, so a 1-ULP difference can flip which
+        # cherry joins first (preserving topology while changing the final
+        # asymmetric reduction weight); verify exact joins through n = 5 and
+        # identical unrooted topology.
         for dtype, rtol, atol in (
             (np.float64, 1e-10, 1e-12),
             (np.float32, 1e-4, 1e-5),
@@ -1339,19 +1344,25 @@ class NjNumbaEngineTests(TestCase):
                         )
                         npt.assert_array_equal(obs_par, obs_ser)
 
+                    k = n - 4
+                    npt.assert_array_equal(obs_ser[:k, :2], exp[:k, :2])
+                    npt.assert_allclose(
+                        obs_ser[:k, 2:], exp[:k, 2:], rtol=rtol, atol=atol
+                    )
                     t_exp = _tree_from_linkmat(exp, taxa, rooted=False)
                     t_obs = _tree_from_linkmat(obs_ser, taxa, rooted=False)
                     self.assertEqual(
                         t_obs.compare_rfd(t_exp, rooted=False), 0.0
                     )
-                    npt.assert_allclose(
-                        t_obs.cophenet(endpoints=taxa).data,
-                        t_exp.cophenet(endpoints=taxa).data,
-                        rtol=rtol,
-                        atol=atol,
-                    )
+                    if fn is _nj:
+                        npt.assert_allclose(
+                            t_obs.cophenet(endpoints=taxa).data,
+                            t_exp.cophenet(endpoints=taxa).data,
+                            rtol=rtol,
+                            atol=atol,
+                        )
 
-        # Public API check on exact integer fixture and a 20-taxon matrix
+        # Public API check on exact additive integer fixture and a 20-taxon matrix
         for fn in (nj, bionj):
             self.assertEqual(
                 str(fn(self.dm1, engine="numba")),
@@ -1363,12 +1374,13 @@ class NjNumbaEngineTests(TestCase):
             t_nb = fn(dm, engine="numba")
             t_cy = fn(dm, engine="cython")
             self.assertEqual(t_nb.compare_rfd(t_cy, rooted=False), 0.0)
-            npt.assert_allclose(
-                t_nb.cophenet(endpoints=ids).data,
-                t_cy.cophenet(endpoints=ids).data,
-                rtol=1e-10,
-                atol=1e-12,
-            )
+            if fn is nj:
+                npt.assert_allclose(
+                    t_nb.cophenet(endpoints=ids).data,
+                    t_cy.cophenet(endpoints=ids).data,
+                    rtol=1e-10,
+                    atol=1e-12,
+                )
 
     @numba_code
     def test_numba_parallel_dispatch(self):
