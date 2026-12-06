@@ -33,9 +33,8 @@ both, the kernel runs in place. NVIDIA is unaffected.
 
 import numpy as np
 
-from skbio.util import get_rng
 from skbio.util._array import _get_backend_name
-from ._gpu import _TPB, _numba_gpu_module_for, _get_kernel
+from ._gpu import _TPB, _numba_gpu_module_for, _get_gpu_rng, _get_kernel
 
 _kernels = {}  # backend name -> compiled kernel (built on first use)
 
@@ -115,10 +114,10 @@ def _build_kernel(gpu):
 def _permutation_batch(grouping, permutations, seed):
     """The observed grouping followed by ``permutations`` permutations of it.
 
-    Uses ``get_rng(seed)`` and ``rng.permutation`` in the same order as the CPU
+    Uses ``rng.permutation`` in the same order as the CPU
     Monte-Carlo driver (``_run_monte_carlo_stats``), so p-values match exactly.
     """
-    rng = get_rng(seed)
+    rng = _get_gpu_rng(seed)
     out = np.empty((permutations + 1, grouping.shape[0]), dtype=np.int64)
     out[0] = grouping
     for i in range(permutations):
