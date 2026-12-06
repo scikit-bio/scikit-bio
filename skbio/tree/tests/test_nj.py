@@ -609,6 +609,71 @@ class NjCorpusTests(TestCase):
         nj(dm, inplace=True)
         npt.assert_array_equal(dm.data, before)
 
+    def test_fortran_and_strided_inplace(self):
+        # DistanceMatrix normalizes NumPy inputs to C-contiguous on construction;
+        # verify Fortran-order and strided inputs work with inplace=True/False
+        # both through the public constructor and if dm._data itself is
+        # Fortran-contiguous or double-strided.
+        base = np.array(
+            [[0, 5, 4, 7, 6, 8],
+             [5, 0, 7, 10, 9, 11],
+             [4, 7, 0, 7, 6, 8],
+             [7, 10, 7, 0, 5, 9],
+             [6, 9, 6, 5, 0, 8],
+             [8, 11, 8, 9, 8, 0]],
+            dtype=np.float64,
+        )
+        ids = list("abcdef")
+        for fn in (nj, bionj):
+            ref = fn(DistanceMatrix(base, ids))
+
+            # Public constructor with Fortran-order array (normalized to C-order).
+            dm_f = DistanceMatrix(np.asfortranarray(base), ids)
+            before = dm_f.data.copy()
+            self.assertEqual(fn(dm_f, inplace=False).compare_rfd(ref), 0.0)
+            npt.assert_array_equal(dm_f.data, before)
+            obs_f = fn(dm_f, inplace=True)
+            self.assertEqual(obs_f.compare_rfd(ref), 0.0)
+            npt.assert_allclose(
+                obs_f.cophenet(endpoints=ids).data,
+                ref.cophenet(endpoints=ids).data,
+                rtol=1e-12,
+                atol=1e-12,
+            )
+            self.assertFalse(np.array_equal(dm_f.data, before))
+
+            # Direct Fortran-contiguous buffer: zero-copy .T mutates in place.
+            dm_f2 = DistanceMatrix(base, ids)
+            f_arr = np.asfortranarray(base)
+            dm_f2._data = f_arr
+            before_f = f_arr.copy()
+            obs_f2 = fn(dm_f2, inplace=True)
+            self.assertEqual(obs_f2.compare_rfd(ref), 0.0)
+            npt.assert_allclose(
+                obs_f2.cophenet(endpoints=ids).data,
+                ref.cophenet(endpoints=ids).data,
+                rtol=1e-12,
+                atol=1e-12,
+            )
+            self.assertFalse(np.array_equal(f_arr, before_f))
+
+            # Direct double-strided view: copies cleanly without mutating caller.
+            big = np.zeros((12, 12), dtype=np.float64)
+            big[::2, ::2] = base
+            s_view = big[::2, ::2]
+            dm_s = DistanceMatrix(base, ids)
+            dm_s._data = s_view
+            before_s = s_view.copy()
+            obs_s = fn(dm_s, inplace=True)
+            self.assertEqual(obs_s.compare_rfd(ref), 0.0)
+            npt.assert_allclose(
+                obs_s.cophenet(endpoints=ids).data,
+                ref.cophenet(endpoints=ids).data,
+                rtol=1e-12,
+                atol=1e-12,
+            )
+            npt.assert_array_equal(s_view, before_s)
+
     def test_nan_rejected_at_construction(self):
         # the DistanceMatrix constructor rejects NaN through its symmetry
         # check, so NaN can never reach the algorithm
@@ -1770,10 +1835,23 @@ class NjArrayAPITests(TestCase, ArrayAPITestMixin):
                 self.dm3_ids,
             )
 
-            # Non-row-contiguous CPU PyTorch with inplace=True stays on xp path.
+            # Column-contiguous (transposed) CPU PyTorch takes zero-copy .T fast path.
             t_col = xp.tensor(self.dm3_data.copy(), dtype=xp.float64).T
+            before_col = _to_numpy(t_col).copy()
+            with mock.patch.object(nj_mod, "_nj_minq_xp", side_effect=_fail_xp):
+                self._assert_trees_match(
+                    nj(DistanceMatrix(t_col, self.dm3_ids), inplace=True),
+                    ref,
+                    self.dm3_ids,
+                )
+            self.assertFalse(np.array_equal(_to_numpy(t_col), before_col))
+
+            # Double-strided CPU PyTorch with inplace=True stays on xp path.
+            n = self.dm3_data.shape[0]
+            t_big = xp.zeros((2 * n, 2 * n), dtype=xp.float64)
+            t_big[::2, ::2] = xp.tensor(self.dm3_data, dtype=xp.float64)
             self._assert_trees_match(
-                nj(DistanceMatrix(t_col, self.dm3_ids), inplace=True),
+                nj(DistanceMatrix(t_big[::2, ::2], self.dm3_ids), inplace=True),
                 ref,
                 self.dm3_ids,
             )
@@ -1985,7 +2063,7 @@ class NjArrayAPITests(TestCase, ArrayAPITestMixin):
         dm = DistanceMatrix(arr, self.dm3_ids)
         ref = nj(DistanceMatrix(self.dm3_data, self.dm3_ids))
 
-        # Non-default GPU device falls back cleanly to _agglomerate_xp without
+        # Non-default GPU device falls back cleanly to _agglomerate without
         # launching the Numba GPU kernel or poisoning _unavailable.
         with (
             mock.patch.object(nj_mod, "_gpu_device_matches", return_value=False),
@@ -1996,15 +2074,23 @@ class NjArrayAPITests(TestCase, ArrayAPITestMixin):
             obs = nj(dm, engine="numba")
             self._assert_trees_match(obs, ref, self.dm3_ids)
 
-        # Kernel compile/launch error warns once and falls back to _agglomerate_xp.
+        # Conservative device check: inability to query active GPU returns False.
+        fake_gpu = mock.Mock()
+        fake_gpu.get_current_device.side_effect = RuntimeError("no context")
+        self.assertFalse(nj_mod._gpu_device_matches(fake_gpu, arr))
+
+        # Pre-mutation setup/compile error warns once and falls back cleanly.
         if gpu_mod._numba_gpu_module_for(arr) is None:
             self.skipTest("Numba GPU module is not available on this host")
         saved = set(gpu_mod._unavailable)
         try:
             gpu_mod._unavailable.discard(_get_backend_name(xp))
+            nj_mod._nj_gpu_kernels.clear()
             with (
                 mock.patch.object(
-                    nj_mod, "_agglomerate_gpu", side_effect=RuntimeError("boom")
+                    nj_mod,
+                    "_build_nj_gpu_kernels",
+                    side_effect=RuntimeError("compile boom"),
                 ),
                 self.assertWarnsRegex(
                     UserWarning, "The Numba GPU kernel could not be used"
@@ -2016,6 +2102,135 @@ class NjArrayAPITests(TestCase, ArrayAPITestMixin):
         finally:
             gpu_mod._unavailable.clear()
             gpu_mod._unavailable.update(saved)
+
+        # Post-mutation GPU error must propagate directly instead of falling
+        # back to _agglomerate on an already-corrupted matrix.
+        real_get_kernel = nj_mod._get_kernel
+
+        def _failing_after_step0(*args, **kwargs):
+            k_scan, real_k_join = real_get_kernel(*args, **kwargs)
+            calls = [0]
+
+            class _FailingJoin:
+                def __getitem__(self, cfg):
+                    bound = real_k_join[cfg]
+
+                    def _call(*kargs):
+                        if calls[0] == 0:
+                            calls[0] += 1
+                            return bound(*kargs)
+                        raise RuntimeError("mid-run CUDA error")
+
+                    return _call
+
+            return k_scan, _FailingJoin()
+
+        saved = set(gpu_mod._unavailable)
+        try:
+            gpu_mod._unavailable.discard(_get_backend_name(xp))
+            with (
+                mock.patch.object(
+                    nj_mod, "_get_kernel", side_effect=_failing_after_step0
+                ),
+                mock.patch.object(
+                    nj_mod,
+                    "_agglomerate",
+                    side_effect=AssertionError("must not fall back after mutation"),
+                ),
+                self.assertRaisesRegex(RuntimeError, "mid-run CUDA error"),
+            ):
+                nj(dm, engine="numba")
+            self.assertNotIn(_get_backend_name(xp), gpu_mod._unavailable)
+        finally:
+            gpu_mod._unavailable.clear()
+            gpu_mod._unavailable.update(saved)
+
+    @numba_code
+    @array_backends("torch", "cupy")
+    def test_gpu_differential_against_cpu(self, xp, device):
+        import skbio.stats.distance._gpu as gpu_mod
+        import skbio.tree._nj as nj_mod
+
+        if device == "cpu":
+            self.skipTest("needs a device-resident CuPy or PyTorch matrix")
+        probe = self.make_array(xp, device, self.dm3_data)
+        gpu = gpu_mod._numba_gpu_module_for(probe)
+        if gpu is None:
+            self.skipTest("Numba GPU module is not available on this host")
+
+        cases = [
+            (5, 11), (8, 22), (13, 33), (25, 44), (48, 55),
+            (7, 66), (16, 77), (32, 88),
+        ]
+        for dtype, xp_dt, rtol, atol in (
+            (np.float64, xp.float64, 1e-7, 1e-9),
+            (np.float32, xp.float32, 1e-4, 1e-4),
+        ):
+            for n, seed in cases:
+                rng = np.random.default_rng(seed)
+                raw = rng.uniform(0.05, 1.0, (n, n))
+                raw = ((raw + raw.T) * 0.5).astype(dtype)
+                np.fill_diagonal(raw, 0.0)
+                ids = [f"t{k}" for k in range(n)]
+
+                # NJ: full topology and cophenetic agreement.
+                ref_nj = nj(DistanceMatrix(raw, ids), engine="cython")
+                dm_g = DistanceMatrix(
+                    self.make_array(xp, device, raw, dtype=xp_dt), ids
+                )
+                obs_nj = nj(dm_g, engine="numba")
+                self._assert_trees_match(obs_nj, ref_nj, ids, atol=atol)
+
+                # BioNJ: exact joins and lengths through n = 5, identical topology.
+                ref_lm = _bionj(raw.copy(), engine="cython")
+                obs_lm = nj_mod._agglomerate_gpu(
+                    gpu, self.make_array(xp, device, raw, dtype=xp_dt),
+                    bionj=True, xp=xp,
+                )
+                k = n - 4
+                npt.assert_array_equal(obs_lm[:k, :2], ref_lm[:k, :2])
+                npt.assert_allclose(
+                    obs_lm[:k, 2:], ref_lm[:k, 2:], rtol=rtol, atol=atol
+                )
+                ref_bio = _tree_from_linkmat(ref_lm, ids, rooted=False)
+                obs_bio = _tree_from_linkmat(obs_lm, ids, rooted=False)
+                self.assertEqual(obs_bio.compare_rfd(ref_bio, rooted=False), 0.0)
+
+    @numba_code
+    @array_backends("torch", "cupy")
+    def test_gpu_nondefault_stream(self, xp, device):
+        import skbio.stats.distance._gpu as gpu_mod
+        from skbio.util._array import _get_backend_name
+
+        if device == "cpu":
+            self.skipTest("needs a device-resident CuPy or PyTorch matrix")
+        probe = self.make_array(xp, device, self.dm3_data)
+        if gpu_mod._numba_gpu_module_for(probe) is None:
+            self.skipTest("Numba GPU module is not available on this host")
+
+        backend = _get_backend_name(xp)
+        ref_nj = nj(DistanceMatrix(self.noisy_data, self.noisy_ids), engine="cython")
+        ref_bio = bionj(
+            DistanceMatrix(self.noisy_data, self.noisy_ids), engine="cython"
+        )
+
+        if backend == "torch":
+            stream = xp.cuda.Stream()
+            ctx = xp.cuda.stream(stream)
+        else:
+            stream = xp.cuda.Stream(non_blocking=True)
+            ctx = stream
+
+        with ctx:
+            # Populate matrix asynchronously on the non-default stream.
+            arr = self.make_array(xp, device, self.noisy_data)
+            arr = (arr + arr.T) * 0.5
+            dm = DistanceMatrix(arr, self.noisy_ids)
+            obs_nj = nj(dm, engine="numba")
+            obs_bio = bionj(dm, engine="numba")
+
+        self._assert_trees_match(obs_nj, ref_nj, self.noisy_ids)
+        self.assertEqual(obs_bio.compare_rfd(ref_bio, rooted=False), 0.0)
 
 
 if __name__ == "__main__":

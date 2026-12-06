@@ -220,8 +220,9 @@ def nj(
     inplace : bool, optional
         If True, the input distance matrix will be manipulated in-place to reduce
         memory consumption, at the cost of losing the original data. If ``dm`` is
-        stored in condensed form, it is first expanded into a square working copy
-        and the caller's condensed buffer is not modified. Default is False.
+        stored in condensed form or has a non-contiguous memory layout that
+        cannot be viewed as row-contiguous, a contiguous working copy is created
+        and the caller's buffer is not modified. Default is False.
 
         .. versionadded:: 0.6.3
 
@@ -397,9 +398,10 @@ def bionj(dm, neg_as_zero=True, inplace=False, engine=None, **kwargs):
     inplace : bool, optional
         If True, the input distance matrix will be manipulated in-place to reduce
         memory consumption, at the cost of losing the original data. If ``dm`` is
-        stored in condensed form, it is first expanded into a square working copy
-        and the caller's condensed buffer is not modified. The variance matrix
-        used by the algorithm is always a separate workspace. Default is False.
+        stored in condensed form or has a non-contiguous memory layout that
+        cannot be viewed as row-contiguous, a contiguous working copy is created
+        and the caller's buffer is not modified. The variance matrix used by the
+        algorithm is always a separate workspace. Default is False.
     engine : {'cython', 'numba', 'fast'}, optional
         Compute engine for agglomeration (minimum-Q search and matrix reduction).
         If None (default), use the global ``compute_engine`` setting (default
@@ -523,6 +525,10 @@ def _nj_minq_xp(xp, dm_, sums_, mask_ge, qbuf):
     return divmod(flat, n)
 
 
+class _GpuSetupError(Exception):
+    """Internal sentinel for GPU init/compile failures before ``dm`` is mutated."""
+
+
 def _dispatch_agglomerate(dm, inplace, engine, bionj, parallel=_PARALLEL_MIN_N):
     """Resolve engine, prepare working matrix, and dispatch NJ/BioNJ."""
     gpu_resident = hasattr(dm.data, "__cuda_array_interface__")
@@ -534,7 +540,7 @@ def _dispatch_agglomerate(dm, inplace, engine, bionj, parallel=_PARALLEL_MIN_N):
         if gpu is not None and _gpu_device_matches(gpu, dm_):
             try:
                 return _agglomerate_gpu(gpu, dm_, bionj=bionj, xp=xp), taxa
-            except Exception:
+            except _GpuSetupError:
                 _mark_gpu_unavailable(dm_)
 
     return (
@@ -597,11 +603,25 @@ def _prepare_dm(dm, inplace):
             xp = np
         else:
             view = dm_.numpy()
-            if view.flags.writeable and view.strides[-1] == view.itemsize:
-                dm_ = view
-                xp = np
+            if view.flags.writeable:
+                if (
+                    view.strides[-1] != view.itemsize
+                    and view.strides[0] == view.itemsize
+                ):
+                    view = view.T
+                if view.strides[-1] == view.itemsize:
+                    dm_ = view
+                    xp = np
     elif not inplace:
         dm_ = copy_array(dm_)
+    elif backend == "numpy" and dm_.strides[-1] != dm_.itemsize:
+        # Compiled Cython kernels require unit column stride; a Fortran-order
+        # symmetric matrix can be transposed zero-copy, while arbitrary
+        # double-strided views fall back to a contiguous copy.
+        if dm_.strides[0] == dm_.itemsize:
+            dm_ = dm_.T
+        else:
+            dm_ = np.ascontiguousarray(dm_)
 
     return xp, dm_, taxa
 
@@ -643,8 +663,10 @@ def _agglomerate(dm, parallel=_PARALLEL_MIN_N, bionj=False, engine="cython", xp=
     the final-three-taxon construction. For NumPy (and zero-copy CPU PyTorch)
     inputs it allocates only *O*\ (*N*) scratch arrays (plus one
     *O*\ (*N*\ :sup:`2`) variance matrix for BioNJ). For non-NumPy array-API
-    inputs (e.g., GPU fallback), it stays on the input's device using a single
-    preallocated ``(N * N,)`` Q-matrix scratch buffer.
+    inputs (e.g., GPU fallback), it stays on the input's device using a
+    preallocated ``(N * N,)`` Q-matrix scratch buffer, an ``(N, N)`` boolean
+    mask, and a per-step masked Q-array from ``xp.where`` (~4x input matrix
+    memory for NJ and ~5x for BioNJ when ``inplace=False``).
 
     """
     if xp is None:
@@ -800,7 +822,7 @@ def _gpu_device_matches(gpu, arr):
     try:
         cur_dev = gpu.get_current_device().id
     except Exception:
-        return True
+        return False
     return buf_dev == cur_dev
 
 
@@ -1115,36 +1137,53 @@ def _agglomerate_gpu(gpu, dm, bionj=False, xp=None):
             dtype=np.float64,
         )
 
-    k_scan, k_join = _get_kernel(
-        _nj_gpu_kernels,
-        lambda g: _build_nj_gpu_kernels(g, elem_dtype),
-        gpu,
-        (backend_name, elem_dtype),
-    )
+    # Setup, buffer interop, and the first read-only scan do not mutate ``dm``,
+    # so any failure here is wrapped in ``_GpuSetupError`` to allow a clean
+    # fallback to ``_agglomerate``. Once the first mutating ``k_join`` kernel
+    # launches, errors propagate directly so a partially modified matrix is
+    # never passed to the fallback.
+    try:
+        k_scan, k_join = _get_kernel(
+            _nj_gpu_kernels,
+            lambda g: _build_nj_gpu_kernels(g, elem_dtype),
+            gpu,
+            (backend_name, elem_dtype),
+        )
 
-    sums = xp.sum(dm, axis=0)
-    if bionj:
-        var = copy_array(dm)
-        vsums = copy_array(sums)
-    else:
-        var = dm
-        vsums = sums
+        sums = xp.sum(dm, axis=0)
+        if bionj:
+            var = copy_array(dm)
+            vsums = copy_array(sums)
+        else:
+            var = dm
+            vsums = sums
 
-    _sync_gpu_stream(dm, backend_name)
+        _sync_gpu_stream(dm, backend_name)
 
-    d_dm = gpu.as_cuda_array(dm)
-    d_sums = gpu.as_cuda_array(sums)
-    d_var = gpu.as_cuda_array(var) if bionj else d_dm
-    d_vsums = gpu.as_cuda_array(vsums) if bionj else d_sums
+        d_dm = gpu.as_cuda_array(dm)
+        d_sums = gpu.as_cuda_array(sums)
+        d_var = gpu.as_cuda_array(var) if bionj else d_dm
+        d_vsums = gpu.as_cuda_array(vsums) if bionj else d_sums
 
-    max_groups = N // 2
-    d_blk_q = gpu.device_array(max_groups, dtype=elem_dtype)
-    d_blk_i = gpu.device_array(max_groups, dtype=np.int64)
-    d_blk_j = gpu.device_array(max_groups, dtype=np.int64)
-    d_idxs = gpu.to_device(np.arange(N, dtype=np.int64))
-    d_lm = gpu.device_array((N - 1, 4), dtype=np.float64)
-    inf_val = elem_dtype(np.inf)
-    bf = 1 if bionj else 0
+        max_groups = N // 2
+        d_blk_q = gpu.device_array(max_groups, dtype=elem_dtype)
+        d_blk_i = gpu.device_array(max_groups, dtype=np.int64)
+        d_blk_j = gpu.device_array(max_groups, dtype=np.int64)
+        d_idxs = gpu.to_device(np.arange(N, dtype=np.int64))
+        d_lm = gpu.device_array((N - 1, 4), dtype=np.float64)
+        inf_val = elem_dtype(np.inf)
+        bf = 1 if bionj else 0
+
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="Grid size .* will likely result in GPU under-utilization",
+            )
+            k_scan[n // 2, _TPB](
+                d_dm, d_sums, n, d_blk_q, d_blk_i, d_blk_j, inf_val
+            )
+    except Exception as exc:
+        raise _GpuSetupError from exc
 
     with warnings.catch_warnings():
         warnings.filterwarnings(
@@ -1154,9 +1193,10 @@ def _agglomerate_gpu(gpu, dm, bionj=False, xp=None):
         step = 0
         while n > 3:
             n_groups = n // 2
-            k_scan[n_groups, _TPB](
-                d_dm, d_sums, n, d_blk_q, d_blk_i, d_blk_j, inf_val
-            )
+            if step > 0:
+                k_scan[n_groups, _TPB](
+                    d_dm, d_sums, n, d_blk_q, d_blk_i, d_blk_j, inf_val
+                )
             k_join[1, _TPB](
                 d_blk_q,
                 d_blk_i,
