@@ -694,9 +694,16 @@ def array_backends(*backend_names, cpu_only=False):
                 )
 
             ran_any = False
+            matched_backend = False
             for name in backend_names:
                 if name not in _BACKENDS:
                     continue
+                if not env_backend:
+                    if name != "numpy":
+                        continue
+                elif env_backend != "all" and env_backend != name:
+                    continue
+                matched_backend = True
                 xp, devices = _BACKENDS[name]
                 for device in devices:
                     if cpu_only and device != "cpu":
@@ -708,7 +715,7 @@ def array_backends(*backend_names, cpu_only=False):
                     with self.subTest(backend=name, device=device):
                         test_func(self, xp, device)
             if not ran_any:
-                if env_device:
+                if env_device and matched_backend:
                     raise RuntimeError(
                         f"SKBIO_DEVICE={env_device!r} was requested but no "
                         f"backend has that device available."
