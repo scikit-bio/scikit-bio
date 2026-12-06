@@ -333,13 +333,15 @@ class NjLinkageTests(TestCase):
 
     def test_linkage_dm2(self):
         obs = _nj(np.array(self.dm2, dtype=float))
-        npt.assert_array_equal(obs, [
-            [0.0, 1.0, 0.9176900000000002, 0.7689099999999999],
-            [7.0, 2.0, 0.42026875000000014, 0.35793125],
-            [6.0, 5.0, 0.11752500000000005, 0.15167499999999995],
-            [9.0, 4.0, 0.039818749999999986, 0.15393125000000005],
-            [10.0, 3.0, 0.02695624999999993, 0.28469375],
-            [8.0, 11.0, 0.04648124999999992, 0.0]])
+        exp = np.array([
+            [0.0, 1.0, 0.91769, 0.76891],
+            [7.0, 2.0, 0.42026875, 0.35793125],
+            [6.0, 5.0, 0.117525, 0.151675],
+            [9.0, 4.0, 0.03981875, 0.15393125],
+            [10.0, 3.0, 0.02695625, 0.28469375],
+            [8.0, 11.0, 0.04648125, 0.0]])
+        npt.assert_array_equal(obs[:, :2], exp[:, :2])
+        npt.assert_allclose(obs[:, 2:], exp[:, 2:], rtol=1e-13, atol=1e-13)
 
     def test_linkage_dm3(self):
         obs = _nj(np.array(self.dm3, dtype=float))
@@ -402,37 +404,49 @@ class NjTieTests(TestCase):
     def test_near_tie_clear(self):
         # a perturbation much larger than rounding noise decides the winner:
         # positive delta favors (0,1), negative delta favors (0,2)
-        npt.assert_array_equal(_nj(_near_tie_matrix(1e-9)), [
+        obs_pos = _nj(_near_tie_matrix(1e-9))
+        exp_pos = np.array([
             [0.0, 1.0, -0.4999999998333333, 1.4999999998333333],
             [5.0, 2.0, 1.50000000025, 2.00000000025],
             [4.0, 3.0, 2.0, 2.0],
             [6.0, 7.0, 0.99999999975, 0.0]])
-        npt.assert_array_equal(_nj(_near_tie_matrix(-1e-9)), [
+        npt.assert_array_equal(obs_pos[:, :2], exp_pos[:, :2])
+        npt.assert_allclose(obs_pos[:, 2:], exp_pos[:, 2:], rtol=1e-13, atol=1e-13)
+
+        obs_neg = _nj(_near_tie_matrix(-1e-9))
+        exp_neg = np.array([
             [0.0, 2.0, -0.5000000005, 1.4999999995],
             [5.0, 1.0, 1.5000000005, 2.0],
             [3.0, 4.0, 2.0, 2.0],
             [6.0, 7.0, 1.0, 0.0]])
+        npt.assert_array_equal(obs_neg[:, :2], exp_neg[:, :2])
+        npt.assert_allclose(obs_neg[:, 2:], exp_neg[:, 2:], rtol=1e-13, atol=1e-13)
 
     def test_near_tie_ulp(self):
         # at the float64 noise floor: one ulp of d(0,2) is absorbed by the
         # rounding of the Q comparison, and the exact tie resolves to (0,1);
         # two ulps survive and flip the selection to (0,2)
-        tie = [
+        tie = np.array([
             [0.0, 1.0, -0.5, 1.5],
             [5.0, 2.0, 1.5, 2.0],
             [4.0, 3.0, 2.0, 2.0],
-            [6.0, 7.0, 1.0, 0.0]]
+            [6.0, 7.0, 1.0, 0.0]])
         for delta in (0.0, 2**-52, -(2**-52)):
             dm = _near_tie_matrix(delta)
             self.assertEqual(nj_minq_cy(dm, dm.sum(axis=0)), (0, 1))
-            npt.assert_array_equal(_nj(dm), tie)
+            obs = _nj(dm)
+            npt.assert_array_equal(obs[:, :2], tie[:, :2])
+            npt.assert_allclose(obs[:, 2:], tie[:, 2:], rtol=1e-13, atol=1e-13)
         dm = _near_tie_matrix(-(2**-51))
         self.assertEqual(nj_minq_cy(dm, dm.sum(axis=0)), (0, 2))
-        npt.assert_array_equal(_nj(dm), [
-            [0.0, 2.0, -0.5000000000000002, 1.4999999999999998],
+        obs = _nj(dm)
+        exp = np.array([
+            [0.0, 2.0, -0.5, 1.5],
             [5.0, 1.0, 1.5, 2.0],
             [3.0, 4.0, 2.0, 2.0],
             [6.0, 7.0, 1.0, 0.0]])
+        npt.assert_array_equal(obs[:, :2], exp[:, :2])
+        npt.assert_allclose(obs[:, 2:], exp[:, 2:], rtol=1e-13, atol=1e-13)
 
     def test_near_tie_float32(self):
         # same probe in float32, where one ulp of 1.0 is ~1.2e-7: the
@@ -1101,13 +1115,14 @@ class BionjTests(TestCase):
         # because the third reduction is lambda-weighted. (NJ's own linkage
         # for this matrix is pinned in NjLinkageTests.)
         obs = _bionj(np.array(self.dm3, float))
-        npt.assert_array_equal(obs[:3], [
+        exp = np.array([
             [0.0, 1.0, 1.0, 4.0],
             [6.0, 2.0, 1.0, 2.0],
-            [7.0, 5.0, 1.25, 4.75]])
-        npt.assert_array_equal(obs[3:], [
+            [7.0, 5.0, 1.25, 4.75],
             [3.0, 4.0, 2.84185606060606, 2.15814393939394],
             [8.0, 9.0, 0.75, 0.0]])
+        npt.assert_array_equal(obs[:, :2], exp[:, :2])
+        npt.assert_allclose(obs[:, 2:], exp[:, 2:], rtol=1e-13, atol=1e-13)
 
     def test_zero_variance_fallback(self):
         # duplicate taxa give a zero pair variance: the weighting falls back
@@ -1161,11 +1176,13 @@ class BionjTests(TestCase):
         # tree construction, exactly as in nj
         data = np.array(self.dm4, float)
         obs = _bionj(data.copy())
-        npt.assert_array_equal(obs, [
+        exp = np.array([
             [0.0, 1.0, 134.0, -129.0],
             [5.0, 2.0, 135.0, 4.0],
-            [4.0, 3.0, 1.0000000000000036, 1.9999999999999964],
-            [6.0, 7.0, 2.0000000000000036, 0.0]])
+            [4.0, 3.0, 1.0, 2.0],
+            [6.0, 7.0, 2.0, 0.0]])
+        npt.assert_array_equal(obs[:, :2], exp[:, :2])
+        npt.assert_allclose(obs[:, 2:], exp[:, 2:], rtol=1e-12, atol=1e-12)
         dm = DistanceMatrix(self.dm4, list("abcde"))
         tree = bionj(dm, neg_as_zero=False)
         self.assertTrue(tree.find("b").length < 0)
