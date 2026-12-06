@@ -773,6 +773,20 @@ class TestBackendsDecorator(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     t.test_it()
 
+    def test_unsupported_backend_with_device_skips(self):
+        """Skip if SKBIO_ARRAY_BACKEND isn't in backend_names even with SKBIO_DEVICE."""
+        class FakeTest(unittest.TestCase):
+            @array_backends('numpy', 'torch', 'cupy')
+            def test_it(self, xp, device):
+                pass
+
+        with patch('skbio.util._testing._read_env', return_value=('jax', 'cpu')):
+            with patch('skbio.util._testing._BACKENDS',
+                       {'numpy': (np, ['cpu']), 'jax': (np, ['cpu'])}):
+                t = FakeTest()
+                with self.assertRaises(unittest.SkipTest):
+                    t.test_it()
+
 
 class TestArrayAPITestMixin(unittest.TestCase, ArrayAPITestMixin):
     def test_make_array(self):

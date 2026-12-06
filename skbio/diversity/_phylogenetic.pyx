@@ -6,9 +6,10 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+# cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
+
 import numpy as np
 cimport numpy as np
-cimport cython
 
 # platform-specific
 INDEX_DTYPE = np.intp
@@ -19,8 +20,7 @@ COUNT_DTYPE = np.int64
 ctypedef np.npy_intp intp_t
 ctypedef np.int64_t count_t
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def _tip_distances(np.ndarray[np.double_t, ndim=1] a, object t,
                    np.ndarray[intp_t, ndim=1] tip_indices):
     """Sets each tip to its distance from the root
@@ -68,8 +68,7 @@ def _tip_distances(np.ndarray[np.double_t, ndim=1] a, object t,
     return tip_ds
 
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 cdef _traverse_reduce(np.ndarray[intp_t, ndim=2] child_index,
                       np.ndarray[count_t, ndim=2] a):
     """Apply a[k] = sum[i:j]
@@ -143,8 +142,7 @@ cdef _traverse_reduce(np.ndarray[intp_t, ndim=2] child_index,
                 a[node, k] += a[j, k]
 
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def _nodes_by_counts(np.ndarray counts,
                      np.ndarray tip_ids,
                      dict indexed):

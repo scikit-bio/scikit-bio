@@ -37,6 +37,7 @@ Algorithms for phylogenetic reconstruction based on distance matrices.
 
     upgma
     nj
+    bionj
     gme
     bme
 
@@ -630,7 +631,7 @@ Likewise, we can calculate this metric between multiple trees using :func:`path_
 
 from ._tree import TreeNode
 from ._upgma import upgma
-from ._nj import nj
+from ._nj import nj, bionj
 from ._me import gme, bme, nni
 from ._majority_rule import majority_rule
 from ._compare import rf_dists, wrf_dists, path_dists
@@ -647,6 +648,7 @@ __all__ = [
     "TreeNode",
     "upgma",
     "nj",
+    "bionj",
     "gme",
     "bme",
     "nni",

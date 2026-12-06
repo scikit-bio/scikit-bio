@@ -22,7 +22,7 @@ from ._base import (
     DistanceMatrix,
 )
 from ._cutils import permanova_f_stat_sW_cy, permanova_f_stat_sW_condensed_cy
-from ._gpu import _mark_gpu_unavailable
+from ._gpu import _GpuAttemptSeed, _mark_gpu_unavailable
 from ._permanova_gpu import _numba_gpu_module_for, _run_permanova_gpu
 from skbio.binaries import (
     permanova_available as _skbb_permanova_available,
@@ -701,20 +701,23 @@ def permanova(
         data = distmat.redundant_form()
         gpu = _numba_gpu_module_for(data) if engine == "numba" else None
         if gpu is not None:
+            attempt_seed = _GpuAttemptSeed(seed)
             try:
-                return _run_permanova_gpu(
-                    gpu,
-                    data,
-                    grouping,
-                    column,
-                    permutations,
-                    seed,
-                    ids=distmat.ids,
-                )
+                with attempt_seed.attempt():
+                    return _run_permanova_gpu(
+                        gpu,
+                        data,
+                        grouping,
+                        column,
+                        permutations,
+                        attempt_seed,
+                        ids=distmat.ids,
+                    )
             except Exception:
                 # The fused kernel could not build/run on this stack (e.g. a
                 # numba-hip build that fails to compile); record it and fall
                 # back to the array-API path, which is correct on any backend.
+                seed = attempt_seed.for_fallback()
                 _mark_gpu_unavailable(distmat.data)
         return _permanova_array_api(
             data, grouping, column, permutations, seed, ids=distmat.ids

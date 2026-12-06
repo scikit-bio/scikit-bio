@@ -1,4 +1,3 @@
-# cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 # ----------------------------------------------------------------------------
 # Copyright (c) 2013--, scikit-bio development team.
 #
@@ -9,6 +8,8 @@
 #
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
+
+# cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 
 """Cython compute engine for :class:`skbio.tree.BPTree`.
 
@@ -136,6 +137,8 @@ cdef class _BPKernel:
 
     cpdef Py_ssize_t edge_from_number(self, INT32_t n):
         """Position of the node of edge number ``n``."""
+        if self._edge_lookup is None:
+            raise ValueError("The tree has no edge numbers.")
         return self._edge_lookup[n]
 
     cdef inline Py_ssize_t rank(self, Py_ssize_t t, Py_ssize_t i) noexcept nogil:
