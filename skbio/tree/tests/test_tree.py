@@ -2903,6 +2903,32 @@ class TreeTests(TestCase):
         with self.assertRaisesRegex(MissingNodeError, msg):
             t.find(TreeNode("c"))
 
+    def test_rename_invalidates_lookup_cache(self):
+        t = self.simple_t
+        t.cache_attr(lambda node: 1, "subtree_size", sum)
+        tip = t.find("a")
+        internal = t.find("i1")
+
+        tip.name = "x"
+        with self.assertRaises(MissingNodeError):
+            t.find("a")
+        self.assertIs(t.find("x"), tip)
+
+        internal.name = "y"
+        with self.assertRaises(MissingNodeError):
+            t.find_all("i1")
+        self.assertEqual(t.find_all("y"), [internal])
+        self.assertEqual(t.subtree_size, 7)
+
+    def test_subclass_can_set_name_before_initialization(self):
+        class NamedNode(TreeNode):
+            def __init__(self):
+                self.name = "first"
+                self.name = "second"
+                super().__init__(self.name)
+
+        self.assertEqual(NamedNode().name, "second")
+
     def test_find_all(self):
         t = TreeNode.read(["((a,b)c,((d,e)c)c,(f,(g,h)c)a)root;"])
 
