@@ -347,6 +347,28 @@ class TestNewick(unittest.TestCase):
             fh.close()
             fh2.close()
 
+    def test_tree_node_to_newick_whitespace_label(self):
+        # Only a plain space has the underscore convention to fall back on, so
+        # any other whitespace has to be quoted or the output does not re-parse.
+        # A label of nothing but whitespace used to be read back as no label.
+        cases = [
+            ("taxon\tA", "('taxon\tA',sibling)root;\n"),
+            ("taxon\nA", "('taxon\nA',sibling)root;\n"),
+            ("\t", "('\t',sibling)root;\n"),
+            ("a b\tc", "('a b\tc',sibling)root;\n"),
+            ("taxon A", "(taxon_A,sibling)root;\n"),
+        ]
+        for label, expected in cases:
+            tree = TreeNode(name="root")
+            tree.extend([TreeNode(name=label), TreeNode(name="sibling")])
+            fh = io.StringIO()
+            _tree_node_to_newick(tree, fh)
+            self.assertEqual(fh.getvalue(), expected)
+
+            fh.seek(0)
+            self.assertEqual(_newick_to_tree_node(fh).children[0].name, label)
+            fh.close()
+
     def test_newick_to_tree_node_convert_underscores(self):
         fh = io.StringIO('(_:0.1, _a, _b)__;')
         tree = _newick_to_tree_node(fh, convert_underscores=False)
