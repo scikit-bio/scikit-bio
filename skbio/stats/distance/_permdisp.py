@@ -28,6 +28,7 @@ from ._permdisp_gpu import (
     _run_permdisp_median_gpu,
 )
 from skbio.stats.ordination import pcoa, OrdinationResults
+from skbio.stats.ordination._principal_coordinate_analysis import _pcoa_signed
 from skbio.util import get_rng
 from skbio.util._decorator import params_aliased
 from skbio._config import _resolve_engine
@@ -87,7 +88,7 @@ if NUMBA_AVAILABLE:
         return ms_between / ms_within
 
     @njit
-    def _permdisp_f_stat_centroid_nb(samples, codes, num_groups):
+    def _permdisp_f_stat_centroid_nb(samples, signs, codes, num_groups):
         """Levene-style F statistic on distances to each group's centroid.
 
         Reproduces one call of ``_compute_groups(samples, "centroid", codes)``:
@@ -117,8 +118,8 @@ if NUMBA_AVAILABLE:
             acc = 0.0
             for j in range(d):
                 diff = samples[i, j] - centroids[g, j]
-                acc += diff * diff
-            val = np.sqrt(acc)
+                acc += signs[j] * diff * diff
+            val = np.sqrt(max(0.0, acc))
             dists[i] = val
             group_sums[g] += val
 
@@ -126,7 +127,7 @@ if NUMBA_AVAILABLE:
         return _anova_f_nb(dists, codes, counts, group_sums, num_groups)
 
     @njit(parallel=True)
-    def _permdisp_perm_stats_centroid_nb(samples, perm_codes, num_groups):
+    def _permdisp_perm_stats_centroid_nb(samples, signs, perm_codes, num_groups):
         """F statistic for a batch of groupings, one per row of ``perm_codes``.
 
         The permutation loop is batched, one call per chunk, because the
@@ -138,7 +139,9 @@ if NUMBA_AVAILABLE:
         n_perm = perm_codes.shape[0]
         out = np.empty(n_perm, np.float64)
         for p in prange(n_perm):
-            out[p] = _permdisp_f_stat_centroid_nb(samples, perm_codes[p], num_groups)
+            out[p] = _permdisp_f_stat_centroid_nb(
+                samples, signs, perm_codes[p], num_groups
+            )
         return out
 
     @njit
@@ -236,13 +239,14 @@ if NUMBA_AVAILABLE:
         return y
 
     @njit
-    def _permdisp_f_stat_median_nb(samples, codes, num_groups):
+    def _permdisp_f_stat_median_nb(samples, signs, codes, num_groups):
         """As :func:`_permdisp_f_stat_centroid_nb`, but around group medians.
 
         The center of each group is its geometric median rather than its mean,
         which is what ``test="median"`` selects.
         """
         n, d = samples.shape
+        n_pos = np.sum(signs > 0)
 
         counts = np.zeros(num_groups, np.int64)
         for i in range(n):
@@ -252,36 +256,44 @@ if NUMBA_AVAILABLE:
         group_sums = np.zeros(num_groups, np.float64)
         for g in range(num_groups):
             size = counts[g]
-            # geomedian_axis_one takes (dims, samples), so the group is gathered
-            # transposed.
-            grp = np.empty((d, size), np.float64)
+            # Positive axes precede negative axes in the signed ordination.
+            positive = np.empty((n_pos, size), np.float64)
+            negative = np.empty((d - n_pos, size), np.float64)
             idx = np.empty(size, np.int64)
             k = 0
             for i in range(n):
                 if codes[i] == g:
                     idx[k] = i
-                    for j in range(d):
-                        grp[j, k] = samples[i, j]
+                    for j in range(n_pos):
+                        positive[j, k] = samples[i, j]
+                    for j in range(d - n_pos):
+                        negative[j, k] = samples[i, n_pos + j]
                     k += 1
-            center = _geomedian_nb(grp)
+            center_pos = _geomedian_nb(positive)
+            center_neg = _geomedian_nb(negative) if n_pos < d else np.empty(0)
             for m in range(size):
                 acc = 0.0
-                for j in range(d):
-                    diff = samples[idx[m], j] - center[j]
+                for j in range(n_pos):
+                    diff = samples[idx[m], j] - center_pos[j]
                     acc += diff * diff
-                val = np.sqrt(acc)
+                for j in range(d - n_pos):
+                    diff = samples[idx[m], n_pos + j] - center_neg[j]
+                    acc -= diff * diff
+                val = np.sqrt(max(0.0, acc))
                 dists[idx[m]] = val
                 group_sums[g] += val
 
         return _anova_f_nb(dists, codes, counts, group_sums, num_groups)
 
     @njit(parallel=True)
-    def _permdisp_perm_stats_median_nb(samples, perm_codes, num_groups):
+    def _permdisp_perm_stats_median_nb(samples, signs, perm_codes, num_groups):
         """F statistic for a batch of groupings, around group medians."""
         n_perm = perm_codes.shape[0]
         out = np.empty(n_perm, np.float64)
         for p in prange(n_perm):
-            out[p] = _permdisp_f_stat_median_nb(samples, perm_codes[p], num_groups)
+            out[p] = _permdisp_f_stat_median_nb(
+                samples, signs, perm_codes[p], num_groups
+            )
         return out
 
 
@@ -351,9 +363,10 @@ def permdisp(
         value decomposition). See :func:`~skbio.stats.ordination.pcoa <pcoa>` for
         details.
     dimensions : int, optional
-        Number of principal coordinates to retain from matrix decomposition. Default
-        is 10. Use 0 to retain all coordinates or a positive integer up to the number
-        of samples.
+        Number of positive PCoA axes to retain with ``eigh`` (default 10), in
+        addition to all negative axes needed for signed distances. Set to 0
+        to use all axes, as in ``vegan::betadisper``. Passed to PCoA unchanged
+        when using ``fsvd``.
     seed : int, Generator or RandomState, optional
         A user-provided random seed or random generator instance. See
         :func:`details <skbio.util.get_rng>`.
@@ -439,12 +452,23 @@ def permdisp(
     the kernel accumulates in a different order.
 
     The kernel falls back to the CPU Numba engine, with no change in behavior,
-    when the backend has no usable Numba GPU module or when the ordination
-    retains more than 1024 dimensions.
+    when the backend has no usable Numba GPU module, when the ordination
+    retains negative eigenvalue axes, or when the ordination retains more than
+    1024 dimensions.
 
-    The significance of the results from this function will be the same as the
-    results found in vegan's betadisper, however due to floating point
-    variability the F-statistic results may vary slightly.
+    With a distance-matrix input and ``method="eigh"``, negative PCoA axes
+    are retained as a signed space: their squared distances are subtracted
+    from squared distances on positive axes, following ``vegan::betadisper``.
+    Full-space results require ``dimensions=0`` (or at least as many dimensions
+    as samples); the default retains only the leading ten positive axes.
+    An ``OrdinationResults`` input cannot recover axes already discarded by
+    PCoA and therefore keeps the coordinates supplied by the caller.
+
+    With ``dimensions=0``, the observed *F*-statistic matches ``vegan::betadisper``
+    (up to floating-point variability for centroids and iterative solver tolerance
+    for spatial medians). Permutation *p*-values can still differ because
+    scikit-bio permutes group labels and recomputes centers, whereas
+    ``vegan::permutest.betadisper`` permutes model residuals.
 
     References
     ----------
@@ -492,7 +516,7 @@ def permdisp(
     test statistic name        F-value
     sample size                      8
     number of groups                 2
-    test statistic            7.168732
+    test statistic            7.192201
     p-value                       0.02
     number of permutations          99
     Name: PERMDISP results, dtype: object
@@ -517,7 +541,7 @@ def permdisp(
     # A non-NumPy (e.g. GPU-resident) buffer lets the permutation loop below run
     # on the device.
     device_buf = None
-
+    axis_signs = None
     if isinstance(distmat, OrdinationResults):
         ordination = distmat
         ids = ordination.samples.axes[0].to_list()
@@ -539,17 +563,22 @@ def permdisp(
         if not _aac.is_numpy_array(distmat.data):
             device_buf = distmat.data
 
-        ordination = pcoa(
-            distmat,
-            method=method,
-            dimensions=dimensions,
-            seed=seed,
-            warn_neg_eigval=warn_neg_eigval,
-        )
+        if method == "eigh":
+            sample_data, axis_signs = _pcoa_signed(distmat, dimensions, warn_neg_eigval)
+            ordination = None
+        else:
+            ordination = pcoa(
+                distmat,
+                method=method,
+                dimensions=dimensions,
+                seed=seed,
+                warn_neg_eigval=warn_neg_eigval,
+            )
     else:
         raise TypeError("Input must be a DistanceMatrix or OrdinationResults.")
 
-    sample_data = ordination.samples.to_numpy(copy=False)
+    if ordination is not None:
+        sample_data = ordination.samples.to_numpy(copy=False)
 
     num_groups, grouping = _preprocess_input_sng(ids, sample_size, grouping, column)
 
@@ -563,9 +592,11 @@ def permdisp(
     # definitions. On a device-resident matrix it runs that loop on the GPU;
     # pcoa has already brought the much smaller ordination coordinates across,
     # which is the one crossing this path cannot avoid.
+    signed = axis_signs is not None and np.any(axis_signs < 0)
+
     if engine == "numba":
         result = None
-        if device_buf is not None:
+        if device_buf is not None and not signed:
             attempt_seed = _GpuAttemptSeed(seed)
             result = _try_permdisp_gpu(
                 device_buf,
@@ -580,11 +611,22 @@ def permdisp(
                 seed = attempt_seed.for_fallback()
         if result is None:
             result = _run_permdisp_numba(
-                sample_data, grouping, num_groups, permutations, seed, test
+                sample_data,
+                grouping,
+                num_groups,
+                permutations,
+                seed,
+                test,
+                axis_signs,
             )
         stat, p_value = result
     else:
-        test_stat_function = partial(_compute_groups, sample_data, test)
+        if axis_signs is None or np.all(axis_signs > 0):
+            test_stat_function = partial(_compute_groups, sample_data, test)
+        else:
+            test_stat_function = partial(
+                _compute_groups_signed, sample_data, axis_signs, test
+            )
 
         stat, p_value = _run_monte_carlo_stats(
             test_stat_function, grouping, permutations, seed
@@ -656,7 +698,9 @@ def _try_permdisp_gpu(buf, sample_data, codes, num_groups, permutations, seed, t
         return None
 
 
-def _run_permdisp_numba(sample_data, grouping, num_groups, permutations, seed, test):
+def _run_permdisp_numba(
+    sample_data, grouping, num_groups, permutations, seed, test, axis_signs=None
+):
     """Observed statistic and p-value via the Numba engine.
 
     Draws the permutations on the host in the same order as
@@ -674,6 +718,8 @@ def _run_permdisp_numba(sample_data, grouping, num_groups, permutations, seed, t
     codes = np.ascontiguousarray(grouping, dtype=np.int32)
     sample_size = codes.shape[0]
 
+    signed = axis_signs is not None and np.any(axis_signs < 0)
+    signs = axis_signs if signed else np.ones(samples.shape[1], np.float64)
     if test == "centroid":
         batch = _permdisp_perm_stats_centroid_nb
     else:
@@ -702,7 +748,7 @@ def _run_permdisp_numba(sample_data, grouping, num_groups, permutations, seed, t
                 buf[0] = codes
             else:
                 buf[i - start] = rng.permutation(codes)
-        stats[start:end] = batch(samples, buf[: end - start], num_groups)
+        stats[start:end] = batch(samples, signs, buf[: end - start], num_groups)
 
     stat = float(stats[0])
     if permutations == 0:
@@ -726,6 +772,33 @@ def _compute_groups(samples, test_type, grouping):
 
         # Distances from each sample in this group to the group center.
         groups.append(np.linalg.norm(group_data - center, axis=1))
+
+    stat, _ = f_oneway(*groups)
+    return float(np.ravel(stat)[0])
+
+
+def _compute_groups_signed(samples, signs, test_type, grouping):
+    """Compute PERMDISP in the signed space of a non-Euclidean distance."""
+    data = np.asarray(samples)
+    positive = signs > 0
+    groups = []
+    grouping_array = np.asarray(grouping)
+    for group_id in np.unique(grouping_array):
+        group_data = data[grouping_array == group_id]
+        if test_type == "centroid":
+            center_positive = group_data[:, positive].mean(axis=0)
+            center_negative = group_data[:, ~positive].mean(axis=0)
+        else:
+            center_positive = np.asarray(geomedian_axis_one(group_data[:, positive].T))
+            center_negative = np.asarray(geomedian_axis_one(group_data[:, ~positive].T))
+
+        positive_squared = np.sum(
+            (group_data[:, positive] - center_positive) ** 2, axis=1
+        )
+        negative_squared = np.sum(
+            (group_data[:, ~positive] - center_negative) ** 2, axis=1
+        )
+        groups.append(np.sqrt(np.maximum(0.0, positive_squared - negative_squared)))
 
     stat, _ = f_oneway(*groups)
     return float(np.ravel(stat)[0])
