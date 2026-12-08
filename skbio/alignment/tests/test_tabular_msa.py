@@ -878,7 +878,7 @@ class TestTabularMSA(unittest.TestCase, ReallyEqualMixin):
         self.assertEqual(d2, d1)
         self.assertIs(d1['a'], d2['a'])
         self.assertIs(d1[42], d2[42])
-    
+
     def test_from_path_seqs(self):
         # whole sequences
         path = AlignPath(lengths=[3, 2, 5, 1, 4, 3, 2],
@@ -918,15 +918,29 @@ class TestTabularMSA(unittest.TestCase, ReallyEqualMixin):
         for seq, i in zip(obs, range(len(seqs))):
             self.assertEqual(seq.metadata["id"], "S" + str(i))
 
-        msg = "`seqs` must be of skbio.Sequence type."
-        with self.assertRaises(ValueError) as cm:
-            TabularMSA.from_path_seqs(path=path, seqs=[1, 2, 3])
-        self.assertEqual(str(cm.exception), msg)
+        msg = "`seqs` must be of `skbio.GrammaredSequence` type."
+        for invalid_seqs in ([1, 2, 3], [Sequence("ACGT")]):
+            with self.subTest(invalid_seqs=invalid_seqs):
+                with self.assertRaises(ValueError) as cm:
+                    TabularMSA.from_path_seqs(path=path, seqs=invalid_seqs)
+                self.assertEqual(str(cm.exception), msg)
 
         msg = "Sequence counts in `path` and `seqs` do not match."
         with self.assertRaises(ValueError) as cm:
             TabularMSA.from_path_seqs(path=path, seqs=seqs[:-1])
         self.assertEqual(str(cm.exception), msg)
+
+    def test_from_path_seqs_mixed_sequence_types(self):
+        path = AlignPath(
+            lengths=[2, 2, 2, 1, 1], states=[0, 2, 0, 6, 0], starts=[0, 0, 0]
+        )
+        seqs = [DNA("CGTCGTGC"), Protein("CAGTC"), DNA("CGTCGTT")]
+
+        with self.assertRaisesRegex(
+            TypeError,
+            r"matching type.*Protein.*DNA",
+        ):
+            TabularMSA.from_path_seqs(path, seqs)
 
     def test_from_path_seqs_no_gap_char(self):
         path = AlignPath.from_bits(np.zeros((2, 2), dtype=bool))
