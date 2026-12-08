@@ -136,6 +136,21 @@ class TestTaxdumpReader(unittest.TestCase):
         _data_frame_to_default_int_type(exp)
         assert_data_frame_almost_equal(obs, exp)
 
+    def test_nodes_new_plastid_genetic_code_ids_are_integers(self):
+        rows = []
+        for tax_id, code_id in enumerate((0, 1, 11), start=1):
+            fields = [
+                tax_id, 1, "no rank", "", 8, 0, 1, 0, 0, 0, 0, 0, "",
+                code_id, 0, 0, 0, 0,
+            ]
+            rows.append("\t|\t".join(map(str, fields)) + "\t|\n")
+
+        obs = _taxdump_to_data_frame(StringIO("".join(rows)), scheme="nodes_new")
+
+        self.assertEqual(obs["plastid_genetic_code_id"].tolist(), [0, 1, 11])
+        self.assertTrue(pd.api.types.is_integer_dtype(obs["plastid_genetic_code_id"]))
+        self.assertEqual(obs["inherited_PGC_flag"].tolist(), [False, False, False])
+
     def test_custom_scheme(self):
         fs = StringIO('\n'.join(map('\t|\t'.join, [
             ('a', 'a'),
