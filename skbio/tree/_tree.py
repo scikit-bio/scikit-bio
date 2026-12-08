@@ -1848,6 +1848,12 @@ class TreeNode(SkbioObject):
             .. versionchanged:: 0.7.2
                 The sheared tree is returned regardless of ``inplace``.
 
+            .. versionchanged:: 0.7.5
+                The node that the method is called on is always retained. If no tip is
+                kept (e.g., ``names`` is empty), a tree with only that node is returned
+                instead of raising an error, and with ``inplace=True`` the node stays
+                attached to its parent.
+
         Raises
         ------
         ValueError
@@ -1912,7 +1918,8 @@ class TreeNode(SkbioObject):
             tree = self.copy()
 
         # mark desired tips and their ancestors
-        marked: set[Self] = set()
+        # the (sub)tree itself is always retained, even if no tip is kept
+        marked: set[Self] = {tree}
         marked_add = marked.add
         for tip in tree.tips():
             if tip.name in names:
