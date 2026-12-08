@@ -39,6 +39,10 @@
 * Added `BPTree.tip_positions` and `BPTree.positions`, which give the positions of the tips and of named nodes, resolving a name as `TreeNode.find` does, and the read-only properties `BPTree.lengths` and `BPTree.edges` ([#2629](https://github.com/scikit-bio/scikit-bio/pull/2629)).
 * `BPTree`'s topology parameter is now `data`, the name of the attribute it is kept as, rather than `B`, and `BPTree.to_npz` stores the topology under the key `data`. Added the read-only property `BPTree.names`, as for `lengths` and `edges`. The documentation now defines a node's position, which the `BPTree` methods take and return, as the index of its opening parenthesis in `data` ([#2654](https://github.com/scikit-bio/scikit-bio/pull/2654)).
 
+### Bug Fixes
+
+* Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
+
 ### Performance enhancements
 
 * Reduced `BPTree.rmq`, `rMq`, `lca`, `height`, and `deepest_node` from O(span) to O(log n) by answering range-minimum/maximum excess queries with the rmM (min-max) tree instead of linearly scanning the queried range. For distant node pairs and deep subtrees this scales with tree size: on large trees, `lca`, `rmq`, and `rMq` on far-apart nodes drop from milliseconds to a flat sub-microsecond — hundreds- to thousands-fold, across balanced, caterpillar, and random topologies alike — with no change to construction time or memory footprint ([#2541](https://github.com/scikit-bio/scikit-bio/pull/2541)).
