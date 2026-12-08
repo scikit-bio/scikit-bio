@@ -527,8 +527,8 @@ def _parse_line(line, idx, n_objs, square, strict, dtype):
 
 
 def _remove_whitespace(id_):
-    """Replace whitepace with underscores in IDs."""
-    return id_.replace(" ", "_")
+    """Replace whitespace with underscores in IDs."""
+    return "".join("_" if char.isspace() else char for char in id_)
 
 
 def _check_layout(layout):

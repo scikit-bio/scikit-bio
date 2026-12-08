@@ -327,17 +327,20 @@ class TestWriters(unittest.TestCase):
         fh.close()
 
     def test_colliding_normalized_ids_raise_before_writing(self):
-        dm = DistanceMatrix([[0, 1], [1, 0]], ids=["A B", "A_B"])
         msg = (
             "Sample IDs must remain unique after replacing whitespace with underscores."
         )
 
-        for layout in ("lower", "square"):
-            with self.subTest(layout=layout):
-                fh = io.StringIO()
-                with self.assertRaisesRegex(PhylipDMFormatError, msg):
-                    dm.write(fh, format="phylip_dm", layout=layout)
-                self.assertEqual(fh.getvalue(), "")
+        for id_with_whitespace in ("A B", "A\tB"):
+            dm = DistanceMatrix(
+                [[0, 1], [1, 0]], ids=[id_with_whitespace, "A_B"]
+            )
+            for layout in ("lower", "square"):
+                with self.subTest(id=id_with_whitespace, layout=layout):
+                    fh = io.StringIO()
+                    with self.assertRaisesRegex(PhylipDMFormatError, msg):
+                        dm.write(fh, format="phylip_dm", layout=layout)
+                    self.assertEqual(fh.getvalue(), "")
 
     def test_invalid_layout(self):
         """Test writing DistanceMatrix to invalid layout."""
