@@ -359,7 +359,8 @@ def _matrix_to_phylip_dm(obj, fh, delimiter, layout):
     TypeError
         If dtype is invalid.
     PhylipDMFormatError
-        If file is empty.
+        If there are fewer than two samples or the IDs collide after whitespace is
+        replaced with underscores.
 
     """
     n_samples = obj.shape[0]
@@ -369,15 +370,20 @@ def _matrix_to_phylip_dm(obj, fh, delimiter, layout):
             " two samples in the matrix."
         )
     ids = obj.ids
+    normalized_ids = [_remove_whitespace(id_) for id_ in ids]
+    if len(set(normalized_ids)) != n_samples:
+        raise PhylipDMFormatError(
+            "Sample IDs must remain unique after replacing whitespace with underscores."
+        )
     fh.write(f"{str(n_samples)}\n")
 
     # square layout
     if _check_layout(layout):
-        for id_, vals in zip(ids, obj.data):
+        for i, (id_, vals) in enumerate(zip(ids, obj.data)):
             # Here we are replacing whitespace with underscore on write, but we still
             # need to be able to index the DistanceMatrix object by id (which may
             # contain whitespace) so create a separate variable for writing the id
-            id_w = _remove_whitespace(id_)
+            id_w = normalized_ids[i]
             fh.write(id_w)
             fh.write(delimiter)
             fh.write(delimiter.join(np.asarray(obj[id_], dtype=str)))
@@ -389,7 +395,7 @@ def _matrix_to_phylip_dm(obj, fh, delimiter, layout):
             # Here we are replacing whitespace with underscore on write, but we still
             # need to be able to index the DistanceMatrix object by id (which may
             # contain whitespace) so create a separate variable for writing the id
-            id_w = _remove_whitespace(id_)
+            id_w = normalized_ids[i]
             fh.write(id_w)
             if i > 0:
                 fh.write(delimiter)
