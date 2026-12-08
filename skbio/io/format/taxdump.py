@@ -281,7 +281,7 @@ _taxdump_column_schemes = {
 _taxdump_column_schemes["nodes_new"] = dict(
     _taxdump_column_schemes["nodes"],
     **{
-        "plastid_genetic_code_id": bool,
+        "plastid_genetic_code_id": int,
         "inherited_PGC_flag": bool,
         "specified_species": bool,
         "hydrogenosome_genetic_code_id": int,
