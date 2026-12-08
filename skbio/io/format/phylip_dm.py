@@ -88,8 +88,8 @@ scikit-bio writes in relaxed format by default. For strict format compatibility 
 legacy PHYLIP tools, ensure your IDs are 10 characters or fewer and do not contain
 whitespace.
 
-.. note:: When writing, any whitespace in IDs is automatically replaced with
-   underscores to ensure compatibility with relaxed format.
+.. note:: When writing, spaces in IDs are replaced with underscores. IDs must
+   still be unique after this replacement.
 
 
 Format Parameters
@@ -170,7 +170,7 @@ which will cause parsing errors.
 **Strict format** supports whitespace in IDs because IDs are positional (first 10
 characters). To read files with whitespace in IDs, use ``strict=True``.
 
-When **writing** files, scikit-bio automatically replaces any whitespace in IDs
+When **writing** files, scikit-bio automatically replaces spaces in IDs
 with underscores to ensure compatibility::
 
     >>> ids = ['Sample 01', 'Sample 02', 'Sample 03']
@@ -214,6 +214,7 @@ import numpy as np
 
 from skbio.stats.distance import DistanceMatrix
 from skbio.io import create_format, PhylipDMFormatError
+from skbio.util import find_duplicates
 
 phylip_dm = create_format("phylip_dm")
 
@@ -356,10 +357,9 @@ def _matrix_to_phylip_dm(obj, fh, delimiter, layout):
 
     Raises
     ------
-    TypeError
-        If dtype is invalid.
     PhylipDMFormatError
-        If file is empty.
+        If there are fewer than two samples, the layout is unsupported, or
+        sample IDs are no longer unique after spaces are replaced.
 
     """
     n_samples = obj.shape[0]
@@ -368,33 +368,23 @@ def _matrix_to_phylip_dm(obj, fh, delimiter, layout):
             "DistanceMatrix can only be written in PHYLIP format if there are at least"
             " two samples in the matrix."
         )
-    ids = obj.ids
-    fh.write(f"{str(n_samples)}\n")
+    square = _check_layout(layout)
+    output_ids = [id_.replace(" ", "_") for id_ in obj.ids]
+    duplicates = find_duplicates(output_ids)
+    if duplicates:
+        labels = ", ".join(repr(label) for label in sorted(duplicates))
+        raise PhylipDMFormatError(
+            f"Duplicate IDs after replacing spaces with underscores: {labels}."
+        )
 
-    # square layout
-    if _check_layout(layout):
-        for id_, vals in zip(ids, obj.data):
-            # Here we are replacing whitespace with underscore on write, but we still
-            # need to be able to index the DistanceMatrix object by id (which may
-            # contain whitespace) so create a separate variable for writing the id
-            id_w = _remove_whitespace(id_)
-            fh.write(id_w)
+    fh.write(f"{n_samples}\n")
+    for i, (id_, output_id) in enumerate(zip(obj.ids, output_ids)):
+        fh.write(output_id)
+        if square or i > 0:
+            vals = obj[id_] if square else obj[id_][:i]
             fh.write(delimiter)
-            fh.write(delimiter.join(np.asarray(obj[id_], dtype=str)))
-            fh.write("\n")
-
-    # lower triangular layout (default)
-    else:
-        for i, id_ in enumerate(ids):
-            # Here we are replacing whitespace with underscore on write, but we still
-            # need to be able to index the DistanceMatrix object by id (which may
-            # contain whitespace) so create a separate variable for writing the id
-            id_w = _remove_whitespace(id_)
-            fh.write(id_w)
-            if i > 0:
-                fh.write(delimiter)
-                fh.write(delimiter.join(np.asarray(obj[id_][:i], dtype=str)))
-            fh.write("\n")
+            fh.write(delimiter.join(np.asarray(vals, dtype=str)))
+        fh.write("\n")
 
 
 def _parse_header(header):
@@ -518,11 +508,6 @@ def _parse_line(line, idx, n_objs, square, strict, dtype):
             )
 
     return id_, vals, n_vals
-
-
-def _remove_whitespace(id_):
-    """Replace whitepace with underscores in IDs."""
-    return id_.replace(" ", "_")
 
 
 def _check_layout(layout):
