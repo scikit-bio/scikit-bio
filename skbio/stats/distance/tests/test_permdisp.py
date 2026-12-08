@@ -494,6 +494,27 @@ class PERMDISPTests(TestCase):
             "explicitly passes dimensions=0 on a large matrix",
         )
 
+    def test_permdisp_caps_dimensions_for_small_distance_matrices(self):
+        from scipy.spatial.distance import pdist, squareform
+
+        rng = np.random.default_rng(0)
+        coords = rng.random((8, 3))
+        dm = DistanceMatrix(squareform(pdist(coords)))
+        grouping = ["a"] * 4 + ["b"] * 4
+
+        # The default of 10 dimensions should be reduced to the 8 available
+        # coordinates for both PCoA decomposition methods.
+        for method in ("eigh", "fsvd"):
+            with self.subTest(method=method):
+                result = permdisp(
+                    dm,
+                    grouping,
+                    method=method,
+                    permutations=0,
+                    warn_neg_eigval=False,
+                )
+                self.assertTrue(np.isfinite(result["test statistic"]))
+
 
 class PERMDISPEngineTests(TestCase):
     """The numba engine must agree with cython, statistic and p-value alike."""

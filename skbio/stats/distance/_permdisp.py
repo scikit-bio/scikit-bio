@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from functools import partial
+from numbers import Integral
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -353,7 +354,8 @@ def permdisp(
     dimensions : int, optional
         Number of principal coordinates to retain from matrix decomposition. Default
         is 10. Use 0 to retain all coordinates or a positive integer up to the number
-        of samples.
+        of samples. Values larger than the number of samples are capped at the sample
+        count.
     seed : int, Generator or RandomState, optional
         A user-provided random seed or random generator instance. See
         :func:`details <skbio.util.get_rng>`.
@@ -538,6 +540,11 @@ def permdisp(
         sample_size = distmat.shape[0]
         if not _aac.is_numpy_array(distmat.data):
             device_buf = distmat.data
+
+        # The default of 10 exceeds the number of available coordinates for small
+        # distance matrices. Retain all available coordinates in that case.
+        if isinstance(dimensions, Integral) and dimensions > sample_size:
+            dimensions = sample_size
 
         ordination = pcoa(
             distmat,
