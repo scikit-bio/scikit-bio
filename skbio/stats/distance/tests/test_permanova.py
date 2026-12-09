@@ -447,6 +447,33 @@ class InternalPERMANOVATests(PERMANOVATestData):
     def test_sW_condensed_cy(self):
         self._assert_sW(permanova_f_stat_sW_condensed_cy, self.dm_condensed)
 
+    def test_sW_cy_parallel_cutoff(self):
+        """Test both Cython kernels above the parallel row-work cutoff."""
+        rng = np.random.default_rng(0)
+        coordinates = rng.normal(size=(130, 4))
+        differences = coordinates[:, None, :] - coordinates[None, :, :]
+        dm_full = np.sqrt(np.sum(differences * differences, axis=2))
+        dm_condensed = squareform(dm_full, force='tovector', checks=False)
+        grouping = np.arange(len(dm_full)) % 4
+        group_sizes = np.bincount(grouping)
+
+        expected = sum(
+            dm_full[i, j] ** 2 / group_sizes[grouping[i]]
+            for i in range(len(dm_full))
+            for j in range(i + 1, len(dm_full))
+            if grouping[i] == grouping[j]
+        )
+
+        self.assertAlmostEqual(
+            permanova_f_stat_sW_cy(dm_full, group_sizes, grouping), expected
+        )
+        self.assertAlmostEqual(
+            permanova_f_stat_sW_condensed_cy(
+                dm_condensed, group_sizes, grouping
+            ),
+            expected,
+        )
+
     @numba_code
     def test_sW_condensed_nb(self):
         self._assert_sW(permanova_mod._permanova_f_stat_sW_condensed_nb,

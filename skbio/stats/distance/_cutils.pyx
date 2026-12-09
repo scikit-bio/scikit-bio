@@ -382,7 +382,10 @@ def permanova_f_stat_sW_cy(TReal[:, ::1] distance_matrix,
     cdef Py_ssize_t row, col, rowi, coli
     cdef Py_ssize_t in_n_2 = in_n//2
 
-    for rowi in prange(in_n_2, nogil=True):
+    # PERMANOVA calls this kernel once per permutation. Avoid starting an
+    # OpenMP team when the symmetric row pairs provide too little work to
+    # amortize that overhead (especially on high-core-count hosts).
+    for rowi in prange(in_n_2, nogil=True, use_threads_if=in_n_2 >= 64):
         # since columns get shorter, combine first and last
         row=rowi
         local_s_W = 0.0
@@ -431,7 +434,9 @@ def permanova_f_stat_sW_condensed_cy(TReal[::1] distance_matrix,
     cdef Py_ssize_t row, col, rowi, coli, row1, idx_
     cdef Py_ssize_t in_n_2 = n//2
 
-    for rowi in prange(in_n_2, nogil=True):
+    # Match the redundant-matrix kernel's cutoff: each permutation invokes
+    # this loop, so small inputs should not repeatedly start an OpenMP team.
+    for rowi in prange(in_n_2, nogil=True, use_threads_if=in_n_2 >= 64):
         # since columns get shorter, combine first and last
         row=rowi
         local_s_W = 0.0
