@@ -230,6 +230,43 @@ class InternalMantelTests(MantelTestData):
             mantel_mod._mantel_perm_pearsonr_condensed_nb,
             *self._perm_pearsonr_full_inputs())
 
+    def _condensed_nb_inputs(self, n, n_perm, dtype=np.float64):
+        rng = np.random.default_rng(0)
+        x_flat = rng.random(n * (n - 1) // 2).astype(dtype)
+        y_flat = x_flat + rng.random(len(x_flat))
+        xmean = x_flat.mean()
+        normxm = np.linalg.norm(x_flat - xmean)
+        ym = y_flat - y_flat.mean()
+        perm_order = np.stack(
+            [np.arange(n)] + [rng.permutation(n) for _ in range(n_perm - 1)]
+        ).astype(np.intp)
+        return x_flat, perm_order, xmean, normxm, ym / np.linalg.norm(ym)
+
+    def _assert_condensed_nb_matches_cy(self, n, n_perm, dtype=np.float64, atol=1e-12):
+        x_flat, perm_order, xmean, normxm, ym_norm = self._condensed_nb_inputs(
+            n, n_perm, dtype)
+        exp = np.empty(n_perm)
+        mantel_perm_pearsonr_cy(
+            squareform(x_flat.astype(np.float64)), perm_order, xmean, normxm,
+            ym_norm, exp)
+        obs = np.empty(n_perm)
+        mantel_mod._mantel_perm_pearsonr_condensed_nb(
+            x_flat, perm_order, xmean, normxm, ym_norm, obs)
+        npt.assert_allclose(obs, exp, rtol=0, atol=atol)
+
+    @numba_code
+    def test_perm_pearsonr_condensed_nb_panels(self):
+        # n below, at, just above, and across multiple panel heights.
+        for n in (3, 31, 32, 33, 64, 70):
+            for n_perm in (1, 10):
+                with self.subTest(n=n, n_perm=n_perm):
+                    self._assert_condensed_nb_matches_cy(n, n_perm)
+
+    @numba_code
+    def test_perm_pearsonr_condensed_nb_f32(self):
+        # With NUMBA_DISABLE_JIT the arithmetic runs in float32.
+        self._assert_condensed_nb_matches_cy(70, 10, np.float32, atol=1e-6)
+
     @numba_code
     def test_pearson_flat_engine_numba_matches_cython(self):
         y_flat = self.miny_dm.condensed_form()
@@ -1257,6 +1294,36 @@ class MantelArrayAPITests(TestCase, ArrayAPITestMixin):
             r, p, _ = mantel(mx, my, method=method, permutations=99, seed=0)
             self.assertAlmostEqual(r, r_ref, places=10)
             self.assertAlmostEqual(p, p_ref, places=10)
+
+    def _check_condensed(self, xp, device, engine):
+        # Condensed on both sides, and condensed against full: the device
+        # paths must expand the upper-triangle vector, not read it as a matrix.
+        cx = DistanceMatrix(self.x).condensed_form()
+        cy = DistanceMatrix(self.y).condensed_form()
+        for method in ("pearson", "spearman"):
+            r_ref, p_ref, _ = mantel(
+                DistanceMatrix(self.x), DistanceMatrix(self.y),
+                method=method, permutations=99, seed=0,
+            )
+            mx = DistanceMatrix(self.make_array(xp, device, cx), condensed=True)
+            for my in (
+                DistanceMatrix(self.make_array(xp, device, cy), condensed=True),
+                DistanceMatrix(self.make_array(xp, device, self.y)),
+            ):
+                r, p, _ = mantel(
+                    mx, my, method=method, permutations=99, seed=0, engine=engine
+                )
+                self.assertAlmostEqual(r, r_ref)
+                self.assertAlmostEqual(p, p_ref)
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_mantel_condensed_backends(self, xp, device):
+        self._check_condensed(xp, device, None)
+
+    @numba_code
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_mantel_numba_engine_condensed_backends(self, xp, device):
+        self._check_condensed(xp, device, "numba")
 
     @numba_code
     @array_backends("numpy", "jax", "torch", "cupy")

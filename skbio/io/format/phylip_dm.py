@@ -334,8 +334,8 @@ def _phylip_dm_to_matrix(fh, square, strict, dtype):
     # fill upper triangle of the array
     if not square:
         np.fill_diagonal(data, 0.0)
-        upper = np.triu_indices(n_objs, k=1)
-        data[upper] = data.T[upper]
+        for i in range(1, n_objs):
+            data[:i, i] = data[i, :i]
 
     return data, ids
 

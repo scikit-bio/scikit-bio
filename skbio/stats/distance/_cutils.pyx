@@ -6,10 +6,11 @@
 #  The full license is in the file LICENSE.txt, distributed with this software.
 # -----------------------------------------------------------------------------
 
+# cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
+
 import numpy as np
 cimport numpy as cnp
 cnp.import_array()
-cimport cython
 from cython.parallel import prange
 from libc.math cimport sqrt, fabs
 
@@ -27,8 +28,7 @@ ctypedef fused floating:
 ctypedef cnp.float64_t float64_t
 ctypedef cnp.float32_t float32_t
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 cdef inline Py_ssize_t condensed_index(Py_ssize_t i, Py_ssize_t j, Py_ssize_t n) nogil:
     """
     Get index for condensed form from redundant form indices.
@@ -61,8 +61,7 @@ cdef inline Py_ssize_t condensed_index(Py_ssize_t i, Py_ssize_t j, Py_ssize_t n)
     # Formula: i_min * n + j_max - ((i_min + 2) * (i_min + 1)) // 2
     return i_min * n + j_max - ((i_min + 2) * (i_min + 1)) // 2
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def is_symmetric_and_hollow_cy(TReal[:, ::1] mat):
     """
     Check if mat is symmetric and hollow.
@@ -110,8 +109,7 @@ def is_symmetric_and_hollow_cy(TReal[:, ::1] mat):
     return [(is_sym==True), (is_hollow==True)]
 
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def distmat_reorder_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
                        TReal[:, ::1] out_mat):
     """
@@ -162,8 +160,7 @@ def distmat_reorder_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
         for col in range(out_n):
            out_mat[row,col] = in_mat[vrow, reorder_vec[col]]
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def distmat_reorder_condensed_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
                                  TReal[::1] out_mat_condensed):
     """
@@ -212,8 +209,7 @@ def distmat_reorder_condensed_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
            out_mat_condensed[idx+col] = in_mat[vrow, reorder_vec[col+row+1]]
 
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def mantel_perm_pearsonr_cy(TReal[:, ::1] x_data, intp_t[:, ::1] perm_order,
                             TReal xmean, TReal normxm,
                             TReal[::1] ym_normalized,
@@ -294,8 +290,7 @@ def mantel_perm_pearsonr_cy(TReal[:, ::1] x_data, intp_t[:, ::1] perm_order,
         permuted_stats[p] = my_ps
 
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def mantel_perm_pearsonr_condensed_cy(TReal[::1] x_data_condensed, 
                                       intp_t[:, ::1] perm_order,
                                       TReal xmean, TReal normxm,
@@ -366,8 +361,7 @@ def mantel_perm_pearsonr_condensed_cy(TReal[::1] x_data_condensed,
         permuted_stats[p] = my_ps
 
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def permanova_f_stat_sW_cy(TReal[:, ::1] distance_matrix,
                            Py_ssize_t[::1] group_sizes,
                            Py_ssize_t[::1] grouping):
@@ -413,8 +407,7 @@ def permanova_f_stat_sW_cy(TReal[:, ::1] distance_matrix,
 
     return s_W
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def permanova_f_stat_sW_condensed_cy(TReal[::1] distance_matrix,
                            Py_ssize_t[::1] group_sizes,
                            Py_ssize_t[::1] grouping):
@@ -467,8 +460,7 @@ def permanova_f_stat_sW_condensed_cy(TReal[::1] distance_matrix,
 
     return s_W
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def geomedian_axis_one(floating[:, :] X, floating eps=1e-7,
                            size_t maxiters=500):
     """Compute high dimensional median.
@@ -561,7 +553,8 @@ def geomedian_axis_one(floating[:, :] X, floating eps=1e-7,
             
     return y
 
-cdef floating _dist_euclidean(floating[:] x, floating[:] y) nogil:
+
+cdef floating _dist_euclidean(floating[:] x, floating[:] y) noexcept nogil:
     cdef size_t n = x.shape[0]
     cdef float64_t d = 0.
     cdef float64_t tmp
@@ -570,14 +563,16 @@ cdef floating _dist_euclidean(floating[:] x, floating[:] y) nogil:
         d += tmp * tmp
     return <floating>sqrt(d)
 
-cdef floating _norm_euclidean(floating[:] x) nogil:
+
+cdef floating _norm_euclidean(floating[:] x) noexcept nogil:
     cdef size_t n = x.shape[0]
     cdef float64_t d = 0.
     for i in range(n):
         d += x[i] * x[i]
     return <floating>sqrt(d)
 
-cdef floating _sum(floating[:] x) nogil:
+
+cdef floating _sum(floating[:] x) noexcept nogil:
     cdef size_t n = x.shape[0]
     cdef float64_t total = 0.
     for i in range(n):

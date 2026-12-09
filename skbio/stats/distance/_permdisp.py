@@ -21,7 +21,7 @@ from ._base import (
     _build_results,
     DistanceMatrix,
 )
-from ._gpu import _mark_gpu_unavailable, _numba_gpu_module_for
+from ._gpu import _GpuAttemptSeed, _mark_gpu_unavailable, _numba_gpu_module_for
 from ._permdisp_gpu import (
     _kernel_supports_shape,
     _run_permdisp_centroid_gpu,
@@ -310,12 +310,11 @@ def permdisp(
     warn_neg_eigval: bool | float = 0.01,
     engine: str | None = None,
 ) -> pd.Series:
-    r"""Test for Homogeneity of Multivariate Groups Disperisons.
+    r"""Test for homogeneity of multivariate dispersions.
 
-    PERMDISP is a multivariate analog of Levene's test for homogeneity of multivariate
-    variances. Distances are handled by reducing the original distances to principal
-    coordinates. PERMDISP calculates an F-statistic to assess whether the dispersions
-    between groups is significant.
+    PERMDISP is a multivariate analog of Levene's test for equal variances. It uses
+    principal coordinates to measure how far each sample lies from its own group
+    center. An *F*-statistic compares the average of these distances across groups.
 
     Parameters
     ----------
@@ -340,20 +339,21 @@ def permdisp(
         Cannot be provided if `grouping` is 1-D ``array_like``.
     test : {'centroid', 'median'}, optional
         Determines whether the analysis is done using centroid or spatial
-        median (default).
+        median (default). See Notes for details.
     permutations : int, optional
         Number of permutations to use when assessing statistical
         significance. Must be greater than or equal to zero. If zero,
         statistical significance calculations will be skipped and the p-value
         will be ``np.nan``.
     method : {'eigh', 'fsvd'}, optional
-        Matrix decomposition method to use. Options are 'eigh' (eigendecomposition,
-        default) and 'fsvd' (fast singular value decomposition). See
-        :func:`~skbio.stats.ordination.pcoa <pcoa>` for details. Not used if
-        distmat is a OrdinationResults object.
+        Matrix decomposition method to use when ``distmat`` is a ``DistanceMatrix``.
+        Options are 'eigh' (eigendecomposition, default) and 'fsvd' (fast singular
+        value decomposition). See :func:`~skbio.stats.ordination.pcoa <pcoa>` for
+        details.
     dimensions : int, optional
-        Dimensions to reduce the distance matrix to if using the `fsvd` method.
-        Not used if the `eigh` method is being selected.
+        Number of principal coordinates to retain from matrix decomposition. Default
+        is 10. Use 0 to retain all coordinates or a positive integer up to the number
+        of samples.
     seed : int, Generator or RandomState, optional
         A user-provided random seed or random generator instance. See
         :func:`details <skbio.util.get_rng>`.
@@ -362,7 +362,8 @@ def permdisp(
 
     warn_neg_eigval : bool or float, optional
         Raise a warning if any negative eigenvalue of large magnitude is generated
-        during PCoA. See :func:`skbio.stats.ordination.pcoa <pcoa>` for details.
+        during matrix decomposition. See :func:`skbio.stats.ordination.pcoa <pcoa>`
+        for details.
 
         .. versionadded:: 0.6.3
 
@@ -412,11 +413,22 @@ def permdisp(
 
     Notes
     -----
+    PERMDISP was originally introduced in [1]_. This method is also available as
+    ``betadisper`` in the R package vegan [2]_.
+
+    PERMDISP computes variances based on two types of tests, using either centroids or
+    spatial medians, also commonly referred to as a geometric median. The spatial median
+    is thought to yield a more robust test statistic, and this test is used by default.
+    Spatial medians are computed using an iterative algorithm to find the optimally
+    minimum point from all other points in a group while centroids are computed using a
+    deterministic formula. As such the two different tests yield slightly different *F*
+    statistics.
+
+    **Performance**
+
     This function uses parallel computation for improved performance.
     See the :ref:`parallelization guide <parallelization>` for information on
     controlling the number of threads used.
-
-    This function uses Marti Anderson's PERMDISP2 procedure.
 
     On a GPU-resident distance matrix with ``engine='numba'``, the permutation
     loop runs in a fused GPU kernel, on CuPy or PyTorch matrices and on both
@@ -434,9 +446,6 @@ def permdisp(
     results found in vegan's betadisper, however due to floating point
     variability the F-statistic results may vary slightly.
 
-    See [1]_ for the original method reference, as well as
-    ``vegan::betadisper``, available in R's vegan package [2]_.
-
     References
     ----------
     .. [1] Anderson, M. J. (2006). Distance-based tests for homogeneity of multivariate
@@ -446,113 +455,60 @@ def permdisp(
 
     Examples
     --------
-    Load a 6x6 distance matrix and grouping vector denoting 2 groups of objects:
-
+    >>> import pandas as pd
     >>> from skbio import DistanceMatrix
-    >>> dm = DistanceMatrix([[0,    0.5,  0.75, 1, 0.66, 0.33],
-    ...                       [0.5,  0,    0.25, 0.33, 0.77, 0.61],
-    ...                       [0.75, 0.25, 0,    0.1, 0.44, 0.55],
-    ...                       [1,    0.33, 0.1,  0, 0.75, 0.88],
-    ...                       [0.66, 0.77, 0.44, 0.75, 0, 0.77],
-    ...                       [0.33, 0.61, 0.55, 0.88, 0.77, 0]],
-    ...                       ['s1', 's2', 's3', 's4', 's5', 's6'])
-    >>> grouping = ['G1', 'G1', 'G1', 'G2', 'G2', 'G2']
-
-    This illustrative distance matrix is non-Euclidean. The examples below disable
-    PCoA's negative-eigenvalue warning to keep the focus on PERMDISP usage. This does
-    not alter the results.
-
-    Run PERMDISP using 99 permutations to calculate the p-value. The seed is to make
-    the output deterministic. You may skip it if that's not necessary.
-
     >>> from skbio.stats.distance import permdisp
-    >>> permdisp(dm, grouping, permutations=99, seed=42,
-    ...          dimensions=dm.shape[0],
-    ...          warn_neg_eigval=False)  # doctest: +ELLIPSIS
+
+    Imagine sampling soil from four forest sites and four desert sites. How much
+    do microbial communities vary from site to site within each habitat? This
+    synthetic matrix contains distances between the sites' community profiles.
+
+    >>> ids = ["f1", "f2", "f3", "f4", "d1", "d2", "d3", "d4"]
+    >>> dm = DistanceMatrix([
+    ...     [0.000, 0.042, 0.051, 0.024, 0.447, 0.333, 0.529, 0.406],
+    ...     [0.042, 0.000, 0.037, 0.065, 0.414, 0.348, 0.535, 0.445],
+    ...     [0.051, 0.037, 0.000, 0.062, 0.445, 0.380, 0.497, 0.454],
+    ...     [0.024, 0.065, 0.062, 0.000, 0.471, 0.340, 0.515, 0.392],
+    ...     [0.447, 0.414, 0.445, 0.471, 0.000, 0.447, 0.900, 0.723],
+    ...     [0.333, 0.348, 0.380, 0.340, 0.447, 0.000, 0.847, 0.306],
+    ...     [0.529, 0.535, 0.497, 0.515, 0.900, 0.847, 0.000, 0.767],
+    ...     [0.406, 0.445, 0.454, 0.392, 0.723, 0.306, 0.767, 0.000],
+    ... ], ids=ids)
+
+    The metadata table contains habitat labels of the samples.
+
+    >>> metadata = pd.DataFrame(
+    ...     {"habitat": ["forest"] * 4 + ["desert"] * 4}, index=ids
+    ... )
+
+    Run PERMDISP to measure spread around the center of each group. The permutation
+    *p*-value provides evidence that one group has more site-to-site variation.
+
+    >>> result = permdisp(
+    ...     dm, metadata, column="habitat", permutations=99, dimensions=0, seed=42
+    ... )
+    >>> result
     method name               PERMDISP
     test statistic name        F-value
-    sample size                      6
+    sample size                      8
     number of groups                 2
-    test statistic             1.03296
-    p-value                       ...
+    test statistic            7.168732
+    p-value                       0.02
     number of permutations          99
     Name: PERMDISP results, dtype: object
 
-    The return value is a ``pandas.Series`` object containing the results of the
-    statistical test.
+    For a descriptive comparison, one may calculate the pairwise distances within each
+    group in the original matrix. The result shows that microbial communities in forest
+    plots are more similar to each other (smaller mean distance) than in desert plots.
 
-    To suppress calculation of the p-value and only obtain the F statistic, specify
-    zero permutations:
+    >>> for habitat, samples in metadata.groupby("habitat").groups.items():
+    ...     dists = dm.filter(samples).condensed_form()
+    ...     print(f"{habitat}: {dists.mean():.3f}")
+    desert: 0.665
+    forest: 0.047
 
-    >>> permdisp(dm, grouping, permutations=0, dimensions=dm.shape[0],
-    ...          warn_neg_eigval=False)
-    method name               PERMDISP
-    test statistic name        F-value
-    sample size                      6
-    number of groups                 2
-    test statistic             1.03296
-    p-value                        NaN
-    number of permutations           0
-    Name: PERMDISP results, dtype: object
-
-    PERMDISP computes variances based on two types of tests, using either
-    centroids or spatial medians, also commonly referred to as a geometric
-    median. The spatial median is thought to yield a more robust test
-    statistic, and this test is used by default. Spatial medians are computed
-    using an iterative algorithm to find the optimally minimum point from all
-    other points in a group while centroids are computed using a deterministic
-    formula. As such the two different tests yield slightly different F
-    statistics.
-
-    >>> permdisp(dm, grouping, test='centroid', permutations=6, seed=42,
-    ...          dimensions=dm.shape[0], warn_neg_eigval=False)
-    method name               PERMDISP
-    test statistic name        F-value
-    sample size                      6
-    number of groups                 2
-    test statistic            3.670816
-    p-value                   0.285714
-    number of permutations           6
-    Name: PERMDISP results, dtype: object
-
-    You can also provide a ``pandas.DataFrame`` and a column denoting the
-    grouping instead of a grouping vector. The following DataFrame's
-    Grouping column specifies the same grouping as the vector we used in the
-    previous examples.:
-
-    >>> import pandas as pd
-    >>> df = pd.DataFrame.from_dict(
-    ...      {'Grouping': {'s1': 'G1', 's2': 'G1', 's3': 'G1', 's4': 'G2',
-    ...                    's5': 'G2', 's6': 'G2'}})
-    >>> permdisp(dm, df, 'Grouping', permutations=6, test='centroid', seed=42,
-    ...          dimensions=dm.shape[0], warn_neg_eigval=False)
-    method name               PERMDISP
-    test statistic name        F-value
-    sample size                      6
-    number of groups                 2
-    test statistic            3.670816
-    p-value                   0.285714
-    number of permutations           6
-    Name: PERMDISP results, dtype: object
-
-    Note that when providing a ``DataFrame``, the ordering of rows and/or
-    columns does not affect the grouping vector that is extracted. The
-    ``DataFrame`` must be indexed by the distance matrix IDs (i.e., the row
-    labels must be distance matrix IDs).
-
-    If IDs (rows) are present in the ``DataFrame`` but not in the distance
-    matrix, they are ignored. The previous example's ``s7`` ID illustrates this
-    behavior: note that even though the ``DataFrame`` had 7 objects, only 6
-    were used in the test (see the 'Sample size' row in the results above to
-    confirm this). Thus, the ``DataFrame`` can be a superset of the distance
-    matrix IDs. Note that the reverse is not true: IDs in the distance matrix
-    *must* be present in the ``DataFrame`` or an error will be raised.
-
-    PERMDISP should be used to determine whether the dispersions between the
-    groups in your distance matrix are significantly separated.
-    A non-significant test result indicates that group dispersions are similar
-    to each other. PERMANOVA or ANOSIM should then be used in conjunction to
-    determine whether clustering within groups is significant.
+    One may also consider using :func:`permanova` to or :func:`anosim` test whether the
+    habitats differ in typical community composition.
 
     """
     if test not in ("centroid", "median"):
@@ -610,9 +566,18 @@ def permdisp(
     if engine == "numba":
         result = None
         if device_buf is not None:
+            attempt_seed = _GpuAttemptSeed(seed)
             result = _try_permdisp_gpu(
-                device_buf, sample_data, grouping, num_groups, permutations, seed, test
+                device_buf,
+                sample_data,
+                grouping,
+                num_groups,
+                permutations,
+                attempt_seed,
+                test,
             )
+            if result is None:
+                seed = attempt_seed.for_fallback()
         if result is None:
             result = _run_permdisp_numba(
                 sample_data, grouping, num_groups, permutations, seed, test
@@ -678,14 +643,15 @@ def _try_permdisp_gpu(buf, sample_data, codes, num_groups, permutations, seed, t
         _run_permdisp_centroid_gpu if test == "centroid" else _run_permdisp_median_gpu
     )
 
+    attempt_seed = seed if isinstance(seed, _GpuAttemptSeed) else _GpuAttemptSeed(seed)
     try:
-        return runner(gpu, sample_data, codes, num_groups, permutations, seed)
+        with attempt_seed.attempt():
+            return runner(
+                gpu, sample_data, codes, num_groups, permutations, attempt_seed
+            )
     except Exception:
         # The fused kernel could not be compiled or launched here. Flag the
         # backend so later calls go straight to the host, and take that now.
-        # Both branches get ``seed`` rather than a live generator, as in mantel
-        # and permanova, so with an integer seed the host path draws the same
-        # permutations the failed attempt did.
         _mark_gpu_unavailable(buf)
         return None
 

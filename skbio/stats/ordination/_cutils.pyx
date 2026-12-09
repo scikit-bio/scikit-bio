@@ -5,8 +5,10 @@
 #
 #  The full license is in the file LICENSE.txt, distributed with this software.
 # -----------------------------------------------------------------------------
+
+# cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
+
 import numpy as np
-cimport cython
 from cython.parallel import prange
 from cpython.mem cimport PyMem_Malloc, PyMem_Realloc, PyMem_Free
 
@@ -14,8 +16,7 @@ ctypedef fused TReal:
     float
     double
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def e_matrix_means_cy(TReal[:, ::1] mat, TReal[:, ::1] centered, TReal[::1] row_means):
     """
     Compute E matrix from a distance matrix, and 
@@ -72,8 +73,7 @@ def e_matrix_means_cy(TReal[:, ::1] mat, TReal[:, ::1] centered, TReal[::1] row_
 
     return global_mean
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def f_matrix_inplace_cy(TReal[::1] row_means, TReal global_mean, TReal[:, ::1] centered):
     """
     Compute F matrix from E matrix inplace.
@@ -118,8 +118,7 @@ def f_matrix_inplace_cy(TReal[::1] row_means, TReal global_mean, TReal[:, ::1] c
                     # Note: do not use +=, so it is not flagged as a global reduction
                     centered[row,col] = centered[row,col] + (gr_mean - row_means[col])
 
-@cython.boundscheck(False)
-@cython.wraparound(False)
+
 def center_distance_matrix_cy(TReal[:, ::1] mat, TReal[:, ::1] centered):
     """
     Centers a distance matrix.
