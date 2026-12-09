@@ -413,6 +413,7 @@
 * Fixed a bug in `skbio.diversity.get_beta_diversity_metrics` which does not display metrics other than UniFrac ([#2126](https://github.com/scikit-bio/scikit-bio/pull/2126)).
 * Raises an error when beta diversity metric `mahalanobis` is called but sample number is smaller than or equal to feature number in the data. Thank @quliping for noting this in [#2125](https://github.com/scikit-bio/scikit-bio/pull/2125).
 * Fixed a bug in `io.format.fasta` that improperly handled sequences containing spaces. ([#2156](https://github.com/scikit-bio/scikit-bio/pull/2156))
+* Fixed a bug in `skbio.stats.power._check_nans` which raised `TypeError` when encountering `pd.NA` in groupby keys. Now uses `pd.isna()` to handle missing-value representations including `np.nan`, `pd.NA`, and `None`.
 
 ### Miscellaneous
 
