@@ -57,6 +57,10 @@
 * Reduced peak memory consumption when reading Phylip distance matrices in lower triangular layout ([#2707](https://github.com/scikit-bio/scikit-bio/pull/2707)).
 * Accelerated `TabularMSA.iter_positions` with `ignore_metadata=True`, and thereby `TabularMSA.conservation`, `TabularMSA.consensus` and `TabularMSA.gap_frequencies`, by slicing positions from a stacked byte array instead of indexing each sequence at each position ([#2676](https://github.com/scikit-bio/scikit-bio/pull/2676)).
 
+### Performance enhancements
+
+* Accelerated `kmer_distance` by encoding canonical DNA k-mers as 2-bit integers and computing the Jaccard distance with NumPy instead of building Python string sets. The distance is unchanged, and sequences containing non-ACGT characters fall back to the existing implementation ([#1419](https://github.com/scikit-bio/scikit-bio/issues/1419)).
+
 ### Bug Fixes
 
 * The Clustal writer now rejects index labels that become duplicates after conversion to strings and removal of trailing whitespace ([#2665](https://github.com/scikit-bio/scikit-bio/pull/2665)).
