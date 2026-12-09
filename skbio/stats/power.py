@@ -744,10 +744,11 @@ def _check_nans(x, switch=False):
         return True
     elif isinstance(x, (float, int)):
         return not np.isnan(x)
-    elif switch and isinstance(x, (list, tuple)) and np.nan in x:
-        return False
     elif switch and isinstance(x, (list, tuple)):
-        return True
+        # Use pd.isna() to detect missing values, including np.nan and pd.NA.
+        # np.nan in x fails with pd.NA because pd.NA == pd.NA returns
+        # pd.NA (not True), causing TypeError: boolean value of NA is ambiguous.
+        return not any(pd.isna(v) for v in x)
     else:
         raise TypeError("input must be a string, float or a nan")
 
@@ -1032,11 +1033,12 @@ def _identify_sample_groups(meta, cat, control_cats, order, strict_match):
     # Avoid pandas 4 warning about single-element list keys.
     group_by = control_cats[0] if len(control_cats) == 1 else control_cats
 
-    # TODO: pandas 3.0 changed NaN normalization. The strict_match=False
-    # tests are skipped for pandas 3.0 until this is properly resolved.
-    # See: test_power.py::test__identify_sample_groups_not_strict
-    #      test_power.py::test_paired_subsamples_not_strict
-    ctrl_groups = meta.groupby(group_by).groups
+    # Use pd.isna() to detect missing values, including np.nan and pd.NA.
+    # Preserve groups containing missing values when matching on multiple
+    # control categories. This allows non-strict matching to pair samples
+    # that share the same non-missing control values.
+    is_single_col = len(control_cats) == 1
+    ctrl_groups = meta.groupby(group_by, dropna=is_single_col).groups
 
     # Identifies the samples that satisfy the control pairs. Keys are iterated
     # in sorted order so that results don't change with different dictionary
@@ -1047,7 +1049,8 @@ def _identify_sample_groups(meta, cat, control_cats, order, strict_match):
         if not _check_nans(g, switch=True) and strict_match:
             continue
         # Draws the samples that are matched for control cats
-        m_ids = meta.loc[ids].groupby(cat).groups
+        # Exclude samples with missing treatment categories.
+        m_ids = meta.loc[ids].groupby(cat, dropna=True).groups
         # Checks if samples from the cat groups are represented in those
         # Samples
         id_vecs = [sorted(m_ids[o]) for o in order if o in m_ids]

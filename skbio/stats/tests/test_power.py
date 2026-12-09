@@ -6,8 +6,7 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
-from unittest import TestCase, main, skipIf
-from packaging.version import Version
+from unittest import TestCase, main
 
 import numpy as np
 import numpy.testing as npt
@@ -27,8 +26,6 @@ from skbio.stats.power import (subsample_power,
                                _get_min_size,
                                paired_subsamples
                                )
-
-PANDAS_3 = Version(pd.__version__) >= Version("3.0.0")
 
 class PowerAnalysisTest(TestCase):
 
@@ -195,6 +192,33 @@ class PowerAnalysisTest(TestCase):
 
     def test__check_nans_list_nan(self):
         self.assertFalse(_check_nans(['foo', np.nan], switch=True))
+
+    def test__check_nans_list_pd_na(self):
+        self.assertFalse(_check_nans(['foo', pd.NA], switch=True))
+
+    def test__check_nans_list_none(self):
+        self.assertFalse(_check_nans(['foo', None], switch=True))
+
+    def test__identify_sample_groups_not_strict_with_pdna(self):
+        # Test the integration workflow with pd.NA in control columns.
+        # Verifies that _identify_sample_groups no longer raises TypeError
+        # when groupby keys contain pd.NA (the original bug) and produces
+        # correct groupings.
+        meta = pd.DataFrame({
+            'INT': ['N', 'Y', 'N', 'Y', 'N', 'Y'],
+            'ABX': [pd.NA, pd.NA, 'N', 'Y', 'N', 'Y'],
+            'SEX': ['M', 'M', 'M', 'M', 'F', 'F'],
+        })
+        pairs, index = _identify_sample_groups(
+            meta, 'INT', ['SEX', 'ABX'], order=['N', 'Y'], strict_match=False
+        )
+        # Only control group ('M', pd.NA) has both INT=N and INT=Y
+        # Rows 0 (INT=N) and 1 (INT=Y) should be paired
+        self.assertEqual(len(pairs), 1)
+        self.assertIn(0, pairs)
+        npt.assert_array_equal(pairs[0][0], np.array([0]))  # INT=N
+        npt.assert_array_equal(pairs[0][1], np.array([1]))  # INT=Y
+        npt.assert_array_equal(index, np.array([0]))
 
     def test__check_str_error(self):
         with self.assertRaises(TypeError):
@@ -444,7 +468,6 @@ class PowerAnalysisTest(TestCase):
         for v in test_array[1]:
             self.assertTrue(v in known_array)
 
-    @skipIf(PANDAS_3, reason="TODO: NaN behavior changed in pandas 3.0")
     def test_paired_subsamples_not_strict(self):
         known_array = [{'WM', 'MM', 'GW', 'SR', 'TS'},
                        {'LF', 'PC', 'CB', 'NR', 'CD'}]
@@ -476,7 +499,6 @@ class PowerAnalysisTest(TestCase):
                          sorted(test_pairs.values()))
         npt.assert_array_equal(known_index, test_index)
 
-    @skipIf(PANDAS_3, reason="TODO: NaN behavior changed in pandas 3.0")
     def test__identify_sample_groups_not_strict(self):
         # Defines the know values
         known_pairs = {1: [np.array(['PP'], dtype=object),
