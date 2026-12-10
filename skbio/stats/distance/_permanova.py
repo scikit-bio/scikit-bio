@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import math
-from functools import partial
 from warnings import warn
 from typing import TYPE_CHECKING
 
@@ -21,7 +20,12 @@ from ._base import (
     _build_results,
     DistanceMatrix,
 )
-from ._cutils import permanova_f_stat_sW_cy, permanova_f_stat_sW_condensed_cy
+from ._cutils import (
+    permanova_f_stat_sW_cy,
+    permanova_f_stat_sW_condensed_cy,
+    permanova_f_stat_sW_batch_cy,
+    permanova_f_stat_sW_condensed_batch_cy,
+)
 from ._gpu import _GpuAttemptSeed, _mark_gpu_unavailable
 from ._permanova_gpu import _numba_gpu_module_for, _run_permanova_gpu
 from skbio.binaries import (
@@ -775,11 +779,15 @@ def permanova(
             seed,
         )
     else:
-        test_stat_function = partial(
-            _compute_f_stat, sample_size, num_groups, distmat, group_sizes, s_T
-        )
-        stat, p_value = _run_monte_carlo_stats(
-            test_stat_function, grouping, permutations, seed
+        stat, p_value = _run_permanova_cy(
+            distmat,
+            grouping,
+            group_sizes,
+            s_T,
+            num_groups,
+            sample_size,
+            permutations,
+            seed,
         )
 
     return _build_results(
@@ -807,6 +815,46 @@ def _compute_f_stat(
 
     s_A = s_T - s_W
     return (s_A / (num_groups - 1)) / (s_W / (sample_size - num_groups))
+
+
+def _run_permanova_cy(
+    distmat, grouping, group_sizes, s_T, num_groups, sample_size, permutations, seed
+):
+    """Run PERMANOVA in bounded batches, parallelizing across permutations."""
+    if permutations < 0:
+        raise ValueError(
+            "Number of permutations must be greater than or equal to zero."
+        )
+
+    chunk_size = 256
+    n_total = permutations + 1
+    rng = get_rng(seed)
+    out_s_W = np.empty(n_total, dtype=np.float64)
+    kernel = (
+        permanova_f_stat_sW_condensed_batch_cy
+        if distmat._flags["CONDENSED"]
+        else permanova_f_stat_sW_batch_cy
+    )
+
+    for start in range(0, n_total, chunk_size):
+        end = min(start + chunk_size, n_total)
+        groupings = np.empty((end - start, sample_size), dtype=np.intp)
+        for i in range(start, end):
+            if i == 0:
+                groupings[i - start] = grouping
+            else:
+                groupings[i - start] = rng.permutation(grouping)
+        kernel(distmat.data, groupings, group_sizes, out_s_W[start:end])
+
+    f_stats = ((s_T - out_s_W) / (num_groups - 1)) / (
+        out_s_W / (sample_size - num_groups)
+    )
+    if permutations == 0:
+        return f_stats[0], np.nan
+    p_value = (np.count_nonzero(f_stats[1:] >= f_stats[0]) + 1) / (
+        permutations + 1
+    )
+    return f_stats[0], p_value
 
 
 def _permanova_sW_xp(xp, dm, grouping, inv_group_sizes):
