@@ -6,12 +6,33 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import functools
+
 import numpy as np
 
-from skbio.diversity._util import _validate_counts_vector
+from skbio.util._decorator import params_aliased
+from ._base import _validate_alpha
 
 
-def gini_index(data, method="rectangles"):
+def _validate_method(func):
+    """Reject an unknown `method` before `_validate_alpha` can return early."""
+
+    @functools.wraps(func)
+    def wrapper(counts, method="rectangles"):
+        if method not in ("rectangles", "trapezoids"):
+            raise ValueError(
+                "Method '%s' not implemented. Available methods: "
+                "'rectangles', 'trapezoids'." % method
+            )
+        return func(counts, method)
+
+    return wrapper
+
+
+@params_aliased([("counts", "data", "0.7.5", True)])
+@_validate_method
+@_validate_alpha(empty=np.nan)
+def gini_index(counts, method="rectangles"):
     r"""Calculate the Gini index.
 
     The Gini index is defined as:
@@ -26,7 +47,7 @@ def gini_index(data, method="rectangles"):
 
     Parameters
     ----------
-    data : 1-D array_like
+    counts : 1-D array_like
         Vector of counts, abundances, proportions, etc. All entries must be
         non-negative.
     method : {'rectangles', 'trapezoids'}
@@ -42,13 +63,18 @@ def gini_index(data, method="rectangles"):
     Returns
     -------
     float
-        Gini index.
+        Gini index. ``NaN`` if the community is empty (no taxa, or all counts
+        are zero), consistent with the other alpha diversity metrics.
 
     Raises
     ------
     ValueError
         If ``method`` isn't one of the supported methods for calculating the
         area under the curve.
+
+    .. versionchanged:: 0.7.5
+        Zero counts are now dropped before calculation, consistent with other
+        alpha diversity metrics.
 
     Notes
     -----
@@ -72,9 +98,7 @@ def gini_index(data, method="rectangles"):
        E, Salvemini, T). Rome: Libreria Eredi Virgilio Veschi (1955).
 
     """
-    # Suppress casting to int because this metric supports ints and floats.
-    data = _validate_counts_vector(data, cast_int=False)
-    lorenz_points = _lorenz_curve(data)
+    lorenz_points = _lorenz_curve(counts)
     B = _lorenz_curve_integrator(lorenz_points, method)
     return max(0.0, 1 - 2 * B)
 
