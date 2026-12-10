@@ -37,6 +37,31 @@ class BlockBetaDiversityTests(TestCase):
         npt.assert_equal(obs.data, exp.data)
         self.assertEqual(obs.ids, exp.ids)
 
+    def test_block_beta_diversity_normalized_weighted_unifrac(self):
+        for normalized in (True, False):
+            exp = beta_diversity(
+                'weighted_unifrac', self.table1, self.sids1,
+                tree=self.tree1, taxa=self.oids1, normalized=normalized
+            )
+            obs = block_beta_diversity(
+                'weighted_unifrac', self.table1, self.sids1,
+                taxa=self.oids1, tree=self.tree1, k=2, normalized=normalized
+            )
+            npt.assert_allclose(obs.data, exp.data)
+            self.assertEqual(obs.ids, exp.ids)
+
+    def test_block_beta_diversity_no_ids(self):
+        exp = beta_diversity(
+            'unweighted_unifrac', self.table1,
+            tree=self.tree1, taxa=self.oids1
+        )
+        obs = block_beta_diversity(
+            'unweighted_unifrac', self.table1,
+            taxa=self.oids1, tree=self.tree1, k=2
+        )
+        npt.assert_allclose(obs.data, exp.data)
+        self.assertEqual(obs.ids, exp.ids)
+
     def test_block_kwargs(self):
         kws = {'ids': [1, 2, 3, 4, 5], 'foo': 'bar', 'k': 2}
         exp = [{'row_ids': np.array((0, 1)),
