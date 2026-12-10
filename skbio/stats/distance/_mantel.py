@@ -9,12 +9,14 @@
 from __future__ import annotations
 
 from itertools import combinations
+from math import sqrt
 from warnings import warn
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import scipy.special
+from scipy.spatial.distance import squareform
 from scipy.stats import kendalltau, ConstantInputWarning, NearConstantInputWarning
 
 from ._cutils import mantel_perm_pearsonr_cy, mantel_perm_pearsonr_condensed_cy
@@ -190,6 +192,71 @@ if NUMBA_AVAILABLE:
                 my_ps = -1.0
             permuted_stats[p] = my_ps
 
+    @njit(parallel=True)
+    def _mantel_perm_cross_nb(x_data, perm_order, y_flat, cross):
+        """Exact int64 sums of x[perm] * y for each permutation.
+
+        x_data is the full integer matrix and y_flat the condensed integer
+        vector. The caller must have checked that no sum can overflow int64.
+        """
+        n_perm = perm_order.shape[0]
+        n = perm_order.shape[1]
+
+        for p in prange(n_perm):
+            acc = np.int64(0)
+            for row in range(n - 1):
+                vrow = perm_order[p, row]
+                row_start = row * (n - 1) - ((row - 1) * row) // 2
+                for icol in range(n - row - 1):
+                    col = icol + row + 1
+                    xval = np.int64(x_data[vrow, perm_order[p, col]])
+                    acc += xval * np.int64(y_flat[row_start + icol])
+            cross[p] = acc
+
+    @njit(parallel=True)
+    def _mantel_perm_cross_condensed_nb(x_data, perm_order, y_flat, cross):
+        """Same as _mantel_perm_cross_nb, with x_data in condensed form.
+
+        Rows of x are unpacked into a dense panel as in
+        _mantel_perm_pearsonr_condensed_nb.
+        """
+        n_perm = perm_order.shape[0]
+        n = perm_order.shape[1]
+
+        inv = np.empty((n_perm, n), dtype=np.int32)
+        for p in prange(n_perm):
+            for i in range(n):
+                inv[p, perm_order[p, i]] = i
+
+        # Same panel size as _mantel_perm_pearsonr_condensed_nb.
+        panel_rows = 32
+        panel = np.empty((panel_rows, n), dtype=x_data.dtype)
+        cross[:] = 0
+
+        for a0 in range(0, n, panel_rows):
+            a1 = min(a0 + panel_rows, n)
+            for a in prange(a0, a1):
+                r = a - a0
+                for c in range(n):
+                    if c < a:
+                        panel[r, c] = x_data[c * n + a - ((c + 2) * (c + 1)) // 2]
+                    elif c > a:
+                        panel[r, c] = x_data[a * n + c - ((a + 2) * (a + 1)) // 2]
+                    else:
+                        panel[r, c] = 0
+
+            for p in prange(n_perm):
+                acc = cross[p]
+                for a in range(a0, a1):
+                    row = np.int64(inv[p, a])
+                    if row < n - 1:
+                        row_start = row * (n - 1) - ((row - 1) * row) // 2
+                        for icol in range(n - row - 1):
+                            col = icol + row + 1
+                            xval = np.int64(panel[a - a0, perm_order[p, col]])
+                            acc += xval * np.int64(y_flat[row_start + icol])
+                cross[p] = acc
+
 
 @array_api_doc(backends=["numpy", "jax", "torch", "cupy"])
 def mantel(
@@ -354,6 +421,10 @@ def mantel(
     been observed to leave the GPU context unusable for the rest of the process.
     The array-API path, taken when ``engine='numba'`` is not requested, honors
     whichever device the input is on.
+
+    With ``method='pearson'`` and ``engine='numba'``, NumPy arrays of 8, 16 or 32
+    bit integers for both `x` and `y` are summed exactly in 64-bit integers. If a
+    sum could exceed that range, the float64 computation is used instead.
 
     ``np.nan`` will be returned for the p-value if `permutations` is zero or if
     the correlation coefficient is ``np.nan``. The correlation coefficient will
@@ -553,6 +624,11 @@ def mantel(
     if y_is_xp:
         y = DistanceMatrix(_get_array(y.data, to_numpy=True), y.ids)
 
+    # keep the integers, _order_dms casts them to float64
+    int_xy = None
+    if _is_small_int(x) and _is_small_int(y):
+        int_xy = (x, y)
+
     x, y = _order_dms(x, y, strict=strict, lookup=lookup)
 
     n = x.shape[0]
@@ -565,7 +641,7 @@ def mantel(
     if special:
         if method == "pearson":
             orig_stat, comp_stat, permuted_stats = _mantel_stats_pearson(
-                x, y, permutations, seed, engine
+                x, y, permutations, seed, engine, int_xy
             )
         else:
             orig_stat, comp_stat, permuted_stats = _mantel_stats_spearman(
@@ -838,7 +914,96 @@ def _mantel_stats_pearson_flat(x, y_flat, permutations, seed=None, engine=None):
     return orig_stat, comp_stat, permuted_stats
 
 
-def _mantel_stats_pearson(x, y, permutations, seed=None, engine=None):
+def _is_small_int(a):
+    """Whether `a` is a plain, native NumPy array of 8, 16 or 32 bit integers."""
+    return (
+        type(a) is np.ndarray
+        and a.dtype.kind in "iu"
+        and a.dtype.itemsize <= 4
+        and a.dtype.isnative
+    )
+
+
+def _mantel_stats_pearson_int(n, int_xy, permutations, seed=None):
+    """Compute Pearson Mantel statistics with exact int64 accumulation.
+
+    Only the sum of x[perm] * y changes with the permutation, so it is
+    accumulated in int64. The rest is computed from Python integers.
+
+    Parameters
+    ----------
+    n : int
+        Number of objects.
+    int_xy : tuple of ndarray
+        Integer data of x and y, full or condensed.
+    permutations : int
+        Number of times to randomly permute `x`.
+    seed : int, Generator or RandomState, optional
+        A user-provided random seed or random generator instance.
+
+    Returns
+    -------
+    tuple or None
+        ``orig_stat, comp_stat, permuted_stats`` as in
+        ``_mantel_stats_pearson_flat``, or None if a sum could overflow int64.
+
+    """
+    x_int, y_int = int_xy
+    # squareform keeps the integer dtype and needs no index arrays
+    x_flat = squareform(x_int, checks=False) if x_int.ndim == 2 else x_int
+    y_flat = squareform(y_int, checks=False) if y_int.ndim == 2 else y_int
+    m = x_flat.size
+
+    xlo, xhi = int(x_flat.min()), int(x_flat.max())
+    ylo, yhi = int(y_flat.min()), int(y_flat.max())
+    # each sum below has m products, none larger than vmax**2
+    vmax = max(-xlo, xhi, -ylo, yhi)
+    if m * vmax**2 > np.iinfo(np.int64).max:
+        return None
+
+    rng = get_rng(seed)
+
+    # If an input is constant, the correlation coefficient is not defined.
+    if xlo == xhi or ylo == yhi:
+        warn(ConstantInputWarning())
+        return np.nan, np.nan, []
+
+    def _dot(a, b):
+        # einsum casts to int64 in small buffers, without a full copy
+        return int(np.einsum("i,i->", a, b, dtype=np.int64))
+
+    sx, sy = int(x_flat.sum(dtype=np.int64)), int(y_flat.sum(dtype=np.int64))
+    denom = sqrt(m * _dot(x_flat, x_flat) - sx * sx) * sqrt(
+        m * _dot(y_flat, y_flat) - sy * sy
+    )
+    offset = sx * sy
+
+    def _stat(cross):
+        return max(min((m * cross - offset) / denom, 1.0), -1.0)
+
+    orig_stat = np.float64(_stat(_dot(x_flat, y_flat)))
+    permuted_stats = []
+    comp_stat = orig_stat
+    if permutations > 0:
+        perm_order = np.empty((permutations + 1, n), dtype=np.intp)
+        perm_order[0, :] = np.arange(n)
+        for row in range(1, permutations + 1):
+            perm_order[row, :] = rng.permutation(n)
+
+        x_data = np.ascontiguousarray(x_int)
+        cross = np.empty(permutations + 1, dtype=np.int64)
+        if x_data.ndim == 1:
+            _mantel_perm_cross_condensed_nb(x_data, perm_order, y_flat, cross)
+        else:
+            _mantel_perm_cross_nb(x_data, perm_order, y_flat, cross)
+        stats = np.array([_stat(c) for c in cross.tolist()])
+        comp_stat = stats[0]
+        permuted_stats = stats[1:]
+
+    return orig_stat, comp_stat, permuted_stats
+
+
+def _mantel_stats_pearson(x, y, permutations, seed=None, engine=None, int_xy=None):
     """Compute original and permuted stats using pearsonr.
 
     Parameters
@@ -852,6 +1017,9 @@ def _mantel_stats_pearson(x, y, permutations, seed=None, engine=None):
         permuted_stats will be an empty array.
     seed : int, Generator or RandomState, optional
         A user-provided random seed or random generator instance.
+    int_xy : tuple of ndarray, optional
+        Original small-integer data of `x` and `y`. With the numba engine, the
+        sums are then accumulated exactly in int64, unless they could overflow.
 
     Returns
     -------
@@ -866,6 +1034,10 @@ def _mantel_stats_pearson(x, y, permutations, seed=None, engine=None):
         Permuted correlation coefficients of the test.
 
     """
+    if int_xy is not None and engine == "numba":
+        res = _mantel_stats_pearson_int(x.shape[0], int_xy, permutations, seed)
+        if res is not None:
+            return res
     y_flat = y.condensed_form()
     return _mantel_stats_pearson_flat(x, y_flat, permutations, seed, engine)
 

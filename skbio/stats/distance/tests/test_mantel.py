@@ -1619,5 +1619,28 @@ class MantelGpuHostTests(TestCase):
         self.assertTrue(np.isnan(p))
 
 
+class MantelIntTests(TestCase):
+    @numba_code
+    def test_int_input_numba(self):
+        rng = np.random.default_rng(0)
+        x = squareform(rng.integers(1, 100, 45)).astype(np.int32)
+        y = squareform(rng.integers(1, 100, 45)).astype(np.int32)
+        # small values take the int64 path, large ones fall back to float64
+        for scale in (1, 21_000_000):
+            xs, ys = x * scale, y * scale
+            exp = mantel(xs * 1.0, ys * 1.0, permutations=99, seed=7,
+                         engine="numba")
+            for a, b in ((xs, ys), (squareform(xs), squareform(ys))):
+                obs = mantel(a, b, permutations=99, seed=7, engine="numba")
+                self.assertAlmostEqual(obs[0], exp[0], places=12)
+                self.assertEqual(obs[1], exp[1])
+
+        # no permutation has a smaller |r| than the observed one
+        x = np.array([1, 0, 1, 2, 3, 2], dtype=np.int32)
+        y = np.array([1, 3, 2, 2, 3, 0], dtype=np.int32)
+        obs = mantel(x, y, permutations=99, seed=3, engine="numba")
+        self.assertEqual(obs[1], 1.0)
+
+
 if __name__ == '__main__':
     main()
