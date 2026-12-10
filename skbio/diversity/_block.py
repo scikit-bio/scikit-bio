@@ -173,6 +173,7 @@ def _block_kwargs(**kwargs):
         "id_pairs",
         "validate",
         "otu_ids",
+        "normalized",
     }
     for row_ids, col_ids in _generate_id_blocks(kwargs["ids"], kwargs["k"]):
         id_pairs = _pairs_to_compute(row_ids, col_ids)
@@ -350,6 +351,6 @@ def block_beta_diversity(
     kwargs["validate"] = False  # we've already validated if necessary
 
     dm = reduce_f(map_f(_block_compute, _block_kwargs(**kwargs)))
-    dm.ids = ids
+    dm.ids = dm._generate_ids(dm.data) if ids is None else ids
 
     return dm
