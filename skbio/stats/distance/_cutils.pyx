@@ -379,31 +379,16 @@ def permanova_f_stat_sW_cy(TReal[:, ::1] distance_matrix,
     cdef double local_s_W
     cdef double val
 
-    cdef Py_ssize_t row, col, rowi, coli
-    cdef Py_ssize_t in_n_2 = in_n//2
+    cdef Py_ssize_t row, col
 
-    for rowi in prange(in_n_2, nogil=True):
-        # since columns get shorter, combine first and last
-        row=rowi
+    for row in range(in_n - 1):
         local_s_W = 0.0
         group_idx = grouping[row]
-        for coli in range(in_n-row-1):
-            col = coli+row+1
+        for col in range(row + 1, in_n):
             if grouping[col] == group_idx:
-                val = distance_matrix[row,col]
-                local_s_W = local_s_W + val * val
-        s_W += local_s_W/group_sizes[group_idx]
-
-        row = in_n-rowi-2
-        if row!=rowi: # don't double count
-            local_s_W = 0.0
-            group_idx = grouping[row]
-            for coli in range(in_n-row-1):
-                col = coli+row+1
-                if grouping[col] == group_idx:
-                    val = distance_matrix[row,col]
-                    local_s_W = local_s_W + val * val
-            s_W += local_s_W/group_sizes[group_idx]
+                val = distance_matrix[row, col]
+                local_s_W += val * val
+        s_W += local_s_W / group_sizes[group_idx]
 
     return s_W
 
@@ -428,37 +413,73 @@ def permanova_f_stat_sW_condensed_cy(TReal[::1] distance_matrix,
     cdef double local_s_W
     cdef double val
 
-    cdef Py_ssize_t row, col, rowi, coli, row1, idx_
-    cdef Py_ssize_t in_n_2 = n//2
+    cdef Py_ssize_t row, col, idx_
 
-    for rowi in prange(in_n_2, nogil=True):
-        # since columns get shorter, combine first and last
-        row=rowi
+    for row in range(n - 1):
         local_s_W = 0.0
         group_idx = grouping[row]
-        row1 = row + 1
-        for coli in range(n-row-1):
-            col = coli + row1
+        for col in range(row + 1, n):
             if grouping[col] == group_idx:
                 idx_ = condensed_index(row, col, n)
                 val = distance_matrix[idx_]
                 local_s_W += val * val
         s_W += local_s_W / group_sizes[group_idx]
 
-        row = n-rowi-2
-        if row!=rowi: # don't double count
+    return s_W
+
+
+def permanova_f_stat_sW_batch_cy(TReal[:, ::1] distance_matrix,
+                                 Py_ssize_t[:, ::1] groupings,
+                                 Py_ssize_t[::1] group_sizes,
+                                 double[::1] out_s_W):
+    """Compute s_W for a batch of groupings, parallelizing over permutations."""
+    cdef Py_ssize_t n = distance_matrix.shape[0]
+    cdef Py_ssize_t n_perm = groupings.shape[0]
+    cdef Py_ssize_t p, row, col, group_idx
+    cdef double local_s_W, val
+
+    assert distance_matrix.shape[1] == n
+    assert groupings.shape[1] == n
+    assert out_s_W.shape[0] == n_perm
+
+    for p in prange(n_perm, nogil=True, use_threads_if=n_perm >= 64):
+        out_s_W[p] = 0.0
+        for row in range(n - 1):
             local_s_W = 0.0
-            group_idx = grouping[row]
-            row1 = row + 1
-            for coli in range(n-row-1):
-                col = coli + row1
-                if grouping[col] == group_idx:
+            group_idx = groupings[p, row]
+            for col in range(row + 1, n):
+                if groupings[p, col] == group_idx:
+                    val = distance_matrix[row, col]
+                    local_s_W += val * val
+            out_s_W[p] += local_s_W / group_sizes[group_idx]
+
+
+def permanova_f_stat_sW_condensed_batch_cy(TReal[::1] distance_matrix,
+                                           Py_ssize_t[:, ::1] groupings,
+                                           Py_ssize_t[::1] group_sizes,
+                                           double[::1] out_s_W):
+    """Compute condensed s_W values, parallelizing over permutations."""
+    cdef Py_ssize_t condensed_size = distance_matrix.shape[0]
+    cdef Py_ssize_t n = <Py_ssize_t>((1 + sqrt(1.0 + 8.0 * condensed_size)) / 2.0)
+    cdef Py_ssize_t n_perm = groupings.shape[0]
+    cdef Py_ssize_t p, row, col, idx_, group_idx
+    cdef double local_s_W, val
+
+    assert groupings.shape[1] == n
+    assert condensed_size == ((n - 1) * n) // 2
+    assert out_s_W.shape[0] == n_perm
+
+    for p in prange(n_perm, nogil=True, use_threads_if=n_perm >= 64):
+        out_s_W[p] = 0.0
+        for row in range(n - 1):
+            local_s_W = 0.0
+            group_idx = groupings[p, row]
+            for col in range(row + 1, n):
+                if groupings[p, col] == group_idx:
                     idx_ = condensed_index(row, col, n)
                     val = distance_matrix[idx_]
                     local_s_W += val * val
-            s_W += local_s_W / group_sizes[group_idx]
-
-    return s_W
+            out_s_W[p] += local_s_W / group_sizes[group_idx]
 
 
 def geomedian_axis_one(floating[:, :] X, floating eps=1e-7,
