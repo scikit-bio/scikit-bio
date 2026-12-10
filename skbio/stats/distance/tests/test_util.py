@@ -11,7 +11,9 @@ from unittest import TestCase, main
 import numpy as np
 import numpy.testing as npt
 
+from skbio.stats.distance import _cutils
 from skbio.stats.distance._utils import (
+    _PARALLEL_MIN_N,
     is_symmetric_and_hollow,
     is_symmetric,
     is_hollow,
@@ -21,6 +23,11 @@ from skbio.stats.distance._utils import (
 
 
 class UtilsTests(TestCase):
+    sizes = (4, 60, _PARALLEL_MIN_N - 1, _PARALLEL_MIN_N, _PARALLEL_MIN_N + 1, 400)
+
+    def setUp(self):
+        self.rng = np.random.default_rng(42)
+
     def test_is_symmetric_and_hollow(self):
         # a symmetric and hollow matrix
         data = np.array([
@@ -140,6 +147,47 @@ class UtilsTests(TestCase):
         obs = distmat_reorder_condensed(mat, [2, 1, 2])
         exp = np.array([4, 0, 4]).astype(float)
         npt.assert_array_equal(obs, exp)
+
+    def _mat(self, n):
+        mat = self.rng.random((n, n))
+        mat = mat + mat.T
+        np.fill_diagonal(mat, 0)
+        return mat
+
+    def test_kernels_serial_vs_threads(self):
+        for n in self.sizes:
+            mat = self._mat(n)
+            vec = self.rng.permutation(n).astype(np.intp)
+            res = []
+            for par in (False, True):
+                sq = np.empty((n, n))
+                co = np.empty(n * (n - 1) // 2)
+                _cutils.distmat_reorder_cy(mat, vec, sq, par)
+                _cutils.distmat_reorder_condensed_cy(mat, vec, co, par)
+                sh = _cutils.is_symmetric_and_hollow_cy(mat, par)
+                res.append((sq, co, sh))
+            npt.assert_array_equal(res[0][0], res[1][0])
+            npt.assert_array_equal(res[0][1], res[1][1])
+            self.assertListEqual(res[0][2], res[1][2])
+
+    def test_reorder_around_threshold(self):
+        for n in self.sizes:
+            mat = self._mat(n)
+            vec = self.rng.permutation(n)
+            exp = mat[vec][:, vec]
+            npt.assert_array_equal(distmat_reorder(mat, vec), exp)
+            npt.assert_array_equal(
+                distmat_reorder_condensed(mat, vec), exp[np.triu_indices(n, 1)]
+            )
+
+    def test_sym_hollow_around_threshold(self):
+        for n in self.sizes:
+            mat = self._mat(n)
+            self.assertListEqual(is_symmetric_and_hollow(mat), [True, True])
+            mat[n - 1, 0] += 1.0
+            self.assertListEqual(is_symmetric_and_hollow(mat), [False, True])
+            mat[n - 1, n - 1] = 1.0
+            self.assertListEqual(is_symmetric_and_hollow(mat), [False, False])
 
 
 if __name__ == '__main__':
