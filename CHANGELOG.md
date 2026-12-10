@@ -8,6 +8,7 @@
 * Improved FASTA writing for sequences without positional metadata, such as `skbio.io.write(seqs, format="fasta", into=fp)` ([#2690](https://github.com/scikit-bio/scikit-bio/issues/2690)).
 * The Numba `mantel` kernel for a condensed `DistanceMatrix` with `method="pearson"` now reads rows of the matrix from a dense panel, which is about 5 times faster at 10000 samples and more. It uses 4 bytes per sample per permutation of extra memory ([#2706](https://github.com/scikit-bio/scikit-bio/pull/2706)).
 * Sped up `permdisp` with `test="median"` by declaring the helper functions of its geometric-median kernel `geomedian_axis_one` (`skbio.stats.distance._cutils`) `noexcept`, with bounds checking and wraparound disabled, which removes a GIL acquisition per helper call and the per-access bounds checks from the Weiszfeld iteration. The kernel is about 1.05–1.3× faster across shapes and dtypes, with bit-identical results.
+* `DistanceMatrix` construction, `DistanceMatrix.permute` and the `mantel` Kendall tau permutations no longer use OpenMP threads for matrices smaller than 256 samples, where starting the threads cost more than the computation, especially on a busy machine ([#2747](https://github.com/scikit-bio/scikit-bio/pull/2747)).
 
 ### Features
 
