@@ -12,6 +12,10 @@ import array_api_compat as _aac
 from ._cutils import is_symmetric_and_hollow_cy
 from ._cutils import distmat_reorder_cy, distmat_reorder_condensed_cy
 
+# Minimum matrix side for the Cython kernels to use OpenMP threads. Below it,
+# the fork/join cost of one OpenMP region can exceed the work.
+_PARALLEL_MIN_N = 256
+
 
 def is_symmetric_and_hollow(mat):
     """Check if a Distance Matrix is symmetric and hollow.
@@ -55,7 +59,7 @@ def is_symmetric_and_hollow(mat):
     if not mat.flags.c_contiguous:
         mat = np.asarray(mat, order="C")
 
-    return is_symmetric_and_hollow_cy(mat)
+    return is_symmetric_and_hollow_cy(mat, mat.shape[0] >= _PARALLEL_MIN_N)
 
 
 def is_symmetric(mat):
@@ -173,7 +177,7 @@ def distmat_reorder(in_mat, reorder_vec, validate=False):
         in_mat = np.asarray(in_mat, order="C")
 
     out_mat = np.empty([np_reorder.size, np_reorder.size], in_mat.dtype)
-    distmat_reorder_cy(in_mat, np_reorder, out_mat)
+    distmat_reorder_cy(in_mat, np_reorder, out_mat, np_reorder.size >= _PARALLEL_MIN_N)
     return out_mat
 
 
@@ -240,5 +244,7 @@ def distmat_reorder_condensed(in_mat, reorder_vec, validate=False):
 
     csize = ((np_reorder.size - 1) * np_reorder.size) // 2
     out_mat_condensed = np.empty([csize], in_mat.dtype)
-    distmat_reorder_condensed_cy(in_mat, np_reorder, out_mat_condensed)
+    distmat_reorder_condensed_cy(
+        in_mat, np_reorder, out_mat_condensed, np_reorder.size >= _PARALLEL_MIN_N
+    )
     return out_mat_condensed

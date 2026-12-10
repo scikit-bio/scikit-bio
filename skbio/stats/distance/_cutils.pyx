@@ -62,7 +62,7 @@ cdef inline Py_ssize_t condensed_index(Py_ssize_t i, Py_ssize_t j, Py_ssize_t n)
     return i_min * n + j_max - ((i_min + 2) * (i_min + 1)) // 2
 
 
-def is_symmetric_and_hollow_cy(TReal[:, ::1] mat):
+def is_symmetric_and_hollow_cy(TReal[:, ::1] mat, bint parallel=True):
     """
     Check if mat is symmetric and hollow.
     Equivalent to [not (mat.T != mat).any(), np.trace(mat) == 0]
@@ -71,6 +71,8 @@ def is_symmetric_and_hollow_cy(TReal[:, ::1] mat):
     ----------
     mat : 2D array_like
         Distance matrix.
+    parallel : bool, optional
+        Use OpenMP threads if True.
 
     Result:
     -------
@@ -95,7 +97,7 @@ def is_symmetric_and_hollow_cy(TReal[:, ::1] mat):
     cdef int is_hollow = True
 
     # use a tiled approach to maximize memory locality
-    for trow in prange(0, in_n, 24, nogil=True):
+    for trow in prange(0, in_n, 24, nogil=True, use_threads_if=parallel):
         trow_max = min(trow+24, in_n)
         for tcol in range(0, in_n, 24):
             tcol_max = min(tcol+24, in_n)
@@ -111,7 +113,7 @@ def is_symmetric_and_hollow_cy(TReal[:, ::1] mat):
 
 
 def distmat_reorder_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
-                       TReal[:, ::1] out_mat):
+                       TReal[:, ::1] out_mat, bint parallel=True):
     """
     Reorder the rows and columns of a distance matrix
     given a reorder vector.
@@ -141,6 +143,8 @@ def distmat_reorder_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
         List of permutation indexes
     out_mat : 2D array_like
         Output, Distance matrix, must be same size as reorder_vec
+    parallel : bool, optional
+        Use OpenMP threads if True.
     """
     cdef Py_ssize_t in_n = in_mat.shape[0]
     cdef Py_ssize_t in2 = in_mat.shape[1]
@@ -155,14 +159,15 @@ def distmat_reorder_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
     cdef Py_ssize_t row,col
     cdef Py_ssize_t vrow
 
-    for row in prange(out_n, nogil=True):
+    for row in prange(out_n, nogil=True, use_threads_if=parallel):
         vrow = reorder_vec[row]
         for col in range(out_n):
            out_mat[row,col] = in_mat[vrow, reorder_vec[col]]
 
 
 def distmat_reorder_condensed_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
-                                 TReal[::1] out_mat_condensed):
+                                 TReal[::1] out_mat_condensed,
+                                 bint parallel=True):
     """
     Reorder the rows and columns of a distance matrix
     given a reorder vector.
@@ -189,6 +194,8 @@ def distmat_reorder_condensed_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
         List of permutation indexes
     out_mat_condensed : 1D array_like
         Output, condensed distance matrix
+    parallel : bool, optional
+        Use OpenMP threads if True.
     """
     cdef Py_ssize_t in_n = in_mat.shape[0]
     cdef Py_ssize_t in2 = in_mat.shape[1]
@@ -202,7 +209,7 @@ def distmat_reorder_condensed_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
     cdef Py_ssize_t vrow
     cdef Py_ssize_t idx
 
-    for row in prange(out_n-1, nogil=True):
+    for row in prange(out_n-1, nogil=True, use_threads_if=parallel):
         vrow = reorder_vec[row]
         idx = row*(out_n-1) - ((row-1)*row)//2
         for col in range(out_n-row-1):
