@@ -6,32 +6,13 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
-import functools
-
 import numpy as np
 
 from skbio.util._decorator import params_aliased
 from ._base import _validate_alpha
 
 
-def _validate_method(func):
-    """Reject an unknown `method` before `_validate_alpha` can return early."""
-
-    @functools.wraps(func)
-    def wrapper(counts, method="rectangles"):
-        if method not in ("rectangles", "trapezoids"):
-            raise ValueError(
-                "Method '%s' not implemented. Available methods: "
-                "'rectangles', 'trapezoids'." % method
-            )
-        return func(counts, method)
-
-    return wrapper
-
-
 @params_aliased([("counts", "data", "0.7.5", True)])
-@_validate_method
-@_validate_alpha(empty=np.nan)
 def gini_index(counts, method="rectangles"):
     r"""Calculate the Gini index.
 
@@ -98,6 +79,17 @@ def gini_index(counts, method="rectangles"):
        E, Salvemini, T). Rome: Libreria Eredi Virgilio Veschi (1955).
 
     """
+    # Checked here because _validate_alpha returns early on empty input.
+    if method not in ("rectangles", "trapezoids"):
+        raise ValueError(
+            "Method '%s' not implemented. Available methods: "
+            "'rectangles', 'trapezoids'." % method
+        )
+    return _gini_index(counts, method)
+
+
+@_validate_alpha(empty=np.nan)
+def _gini_index(counts, method):
     lorenz_points = _lorenz_curve(counts)
     B = _lorenz_curve_integrator(lorenz_points, method)
     return max(0.0, 1 - 2 * B)
