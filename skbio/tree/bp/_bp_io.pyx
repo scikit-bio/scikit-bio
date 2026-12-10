@@ -1,5 +1,3 @@
-# encoding: utf-8
-# cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 # ----------------------------------------------------------------------------
 # Copyright (c) 2013--, scikit-bio development team.
 #
@@ -10,6 +8,8 @@
 #
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
+
+# cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 
 from ._bp_cy cimport _BPKernel
 from ._bp import BPTree
