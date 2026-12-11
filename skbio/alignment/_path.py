@@ -828,12 +828,14 @@ class AlignPath(SkbioObject):
 
         """
         if gap == "mask":
+            mask = np.ma.getmaskarray(indices)
+            starts = np.ma.getdata(indices)[
+                np.arange(indices.shape[0]),
+                np.argmax(~mask, axis=1),
+            ]
             return cls.from_bits(
-                np.ma.getmask(indices),
-                indices[
-                    np.arange(indices.shape[0]),
-                    np.argmax(indices != indices.fill_value, axis=1),
-                ],
+                mask,
+                starts,
             )
         else:
             if isinstance(indices, np.ma.MaskedArray):
