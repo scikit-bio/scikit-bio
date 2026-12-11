@@ -107,6 +107,10 @@
 * Added examples to the documentation of `permanova` and `pcoa`. Revised the examples of the documentation of `permdisp`, `dirmult_ttest` and `dirmult_lme` ([#2710](https://github.com/scikit-bio/scikit-bio/pull/2710)).
 * Updated the contributor guide for adding a module to show how to run its tests with pytest.
 
+### Backward-incompatible changes
+
+* The `TreeNode` Newick writer now raises `NewickFormatError` when a node label contains whitespace other than ordinary spaces or consists only of whitespace ([#2751](https://github.com/scikit-bio/scikit-bio/pull/2751)).
+
 
 ## Version 0.7.4
 

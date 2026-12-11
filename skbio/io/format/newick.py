@@ -124,7 +124,9 @@ and whitespace (space, tab, and newline).
 
 What if these characters are needed within a label? In the simple case of
 spaces, an underscore (``_``) will be translated as a space on read and vice
-versa on write.
+versa on write. Labels containing whitespace other than ordinary spaces, or
+consisting only of whitespace, cannot be written and raise
+``NewickFormatError``.
 
 What if a literal underscore or any of the others mentioned are needed?
 A label can be escaped (meaning that its contents are understood as regular
@@ -238,10 +240,14 @@ References
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import re
+
 from skbio.io import create_format, NewickFormatError
 from skbio.tree import TreeNode, BPTree
 
 newick = create_format("newick")
+
+_ILLEGAL_WHITESPACE = re.compile(r"[^\S ]")
 
 
 @newick.sniffer()
@@ -377,6 +383,16 @@ def _tree_node_to_newick(obj, fh):
             # are considered to be the absence of a label.
             label = node._node_label()
             if label:
+                if _ILLEGAL_WHITESPACE.search(label):
+                    raise NewickFormatError(
+                        f"Node label {label!r} contains whitespace other than "
+                        "spaces, which is not allowed in Newick."
+                    )
+                if label.isspace():
+                    raise NewickFormatError(
+                        f"Node label {label!r} contains only whitespace, "
+                        "which is not allowed in Newick."
+                    )
                 escaped = "%s" % label.replace("'", "''")
                 if any(t in operators for t in label):
                     fh.write("'")
