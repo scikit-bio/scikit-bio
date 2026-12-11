@@ -31,7 +31,7 @@ cwd = os.getcwd()
 os.chdir(os.path.join(os.path.dirname(__file__), rootdir))
 
 for file in glob.glob("**/*.html", recursive=True):
-    with open(file, "r") as fh:
+    with open(file, "r", encoding="utf-8") as fh:
         content = fh.read()
 
     # find first line of docstring (summary)
@@ -62,7 +62,7 @@ for file in glob.glob("**/*.html", recursive=True):
     pos = meta_match.end()
     content = content[:pos] + indent + line + content[pos:]
 
-    with open(file, "w") as fh:
+    with open(file, "w", encoding="utf-8") as fh:
         fh.write(content)
 
 os.chdir(cwd)
