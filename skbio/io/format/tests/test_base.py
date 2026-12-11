@@ -194,6 +194,34 @@ class PhredEncoderTests(unittest.TestCase):
             obs = _encode_phred_to_qual([42, 255, 33], phred_offset=42)
         self.assertEqual(obs, 'T~K')
 
+    def test_array_and_iterable_inputs(self):
+        # Unsigned array >= 256 clips without wrapping or mutating input.
+        arr_u64 = np.array([42, 256, 33], dtype=np.uint64)
+        with self.assertWarns(UserWarning):
+            obs = _encode_phred_to_qual(arr_u64, variant='sanger')
+        self.assertEqual(obs, 'K~B')
+        self.assertEqual(arr_u64[1], 256)
+
+        # Object-dtype Python ints (including values >= 2**64) and generators.
+        with self.assertWarns(UserWarning):
+            obs = _encode_phred_to_qual([42, 2**64], variant='sanger')
+        self.assertEqual(obs, 'K~')
+        obs = _encode_phred_to_qual((x for x in (42, 33)), variant='sanger')
+        self.assertEqual(obs, 'KB')
+
+        # Reject masked, float, bool, non-int object, and non-1D inputs.
+        masked = np.ma.array([30, 99], mask=[False, True])
+        for bad in (
+            masked,
+            [10.0, 20.0],
+            [True, False],
+            np.array([42, None], dtype=object),
+        ):
+            with self.assertRaises(TypeError):
+                _encode_phred_to_qual(bad, variant='sanger')
+        with self.assertRaises(ValueError):
+            _encode_phred_to_qual(np.array([[10, 20]]), variant='sanger')
+
 
 class TestGetNthSequence(unittest.TestCase):
     def setUp(self):

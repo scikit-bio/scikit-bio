@@ -469,13 +469,7 @@ def _generator_to_fastq(
         qual_str = _encode_phred_to_qual(
             qual_scores, variant=variant, phred_offset=phred_offset
         )
-        fh.write("@")
-        fh.write(header)
-        fh.write("\n")
-        fh.write(seq_str)
-        fh.write("\n+\n")
-        fh.write(qual_str)
-        fh.write("\n")
+        fh.write("@%s\n%s\n+\n%s\n" % (header, seq_str, qual_str))
 
 
 @fastq.writer(Sequence)
