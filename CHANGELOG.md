@@ -59,6 +59,7 @@
 
 ### Bug Fixes
 
+* Fixed `hommola_cospeciation` excluding mathematically tied permutations from its p-value because of floating-point roundoff. Correlations differing by at most 100 floating-point epsilons are now counted as ties; returned correlation statistics are unchanged ([#810](https://github.com/scikit-bio/scikit-bio/issues/810)).
 * The Clustal writer now rejects index labels that become duplicates after conversion to strings and removal of trailing whitespace ([#2665](https://github.com/scikit-bio/scikit-bio/pull/2665)).
 * Fixed `checklist.py` raising `UnicodeDecodeError` on platforms whose preferred encoding is not UTF-8, by explicitly reading source files as UTF-8 as declared in `.editorconfig` ([#2607](https://github.com/scikit-bio/scikit-bio/issues/2607)).
 * Fixed `ancombc2` producing NaN results when Gaussian mixture densities underflow to zero during bias estimation ([#2631](https://github.com/scikit-bio/scikit-bio/issues/2631)).
