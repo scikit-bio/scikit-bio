@@ -238,14 +238,17 @@ def local_pairwise_align(
     seq1 = _coerce_alignment_input_type(seq1)
     seq2 = _coerce_alignment_input_type(seq2)
 
-    score_matrix, traceback_matrix = _compute_score_and_traceback_matrices(
-        seq1,
-        seq2,
-        gap_open_penalty,
-        gap_extend_penalty,
-        substitution_matrix,
-        new_alignment_score=0.0,
-        init_matrices_f=_init_matrices_sw,
+    score_matrix, traceback_matrix, state_traceback = (
+        _compute_score_and_traceback_matrices(
+            seq1,
+            seq2,
+            gap_open_penalty,
+            gap_extend_penalty,
+            substitution_matrix,
+            new_alignment_score=0.0,
+            init_matrices_f=_init_matrices_sw,
+            return_state_matrices=True,
+        )
     )
 
     end_row_position, end_col_position = np.unravel_index(
@@ -253,7 +256,13 @@ def local_pairwise_align(
     )
 
     aligned1, aligned2, score, seq1_start_position, seq2_start_position = _traceback(
-        traceback_matrix, score_matrix, seq1, seq2, end_row_position, end_col_position
+        traceback_matrix,
+        score_matrix,
+        seq1,
+        seq2,
+        end_row_position,
+        end_col_position,
+        state_traceback=state_traceback,
     )
     start_end_positions = [
         (seq1_start_position, end_col_position - 1),
@@ -558,22 +567,31 @@ def global_pairwise_align(
     else:
         init_matrices_f = _init_matrices_nw_no_terminal_gap_penalty
 
-    score_matrix, traceback_matrix = _compute_score_and_traceback_matrices(
-        seq1,
-        seq2,
-        gap_open_penalty,
-        gap_extend_penalty,
-        substitution_matrix,
-        new_alignment_score=-np.inf,
-        init_matrices_f=init_matrices_f,
-        penalize_terminal_gaps=penalize_terminal_gaps,
+    score_matrix, traceback_matrix, state_traceback = (
+        _compute_score_and_traceback_matrices(
+            seq1,
+            seq2,
+            gap_open_penalty,
+            gap_extend_penalty,
+            substitution_matrix,
+            new_alignment_score=-np.inf,
+            init_matrices_f=init_matrices_f,
+            penalize_terminal_gaps=penalize_terminal_gaps,
+            return_state_matrices=True,
+        )
     )
 
     end_row_position = traceback_matrix.shape[0] - 1
     end_col_position = traceback_matrix.shape[1] - 1
 
     aligned1, aligned2, score, seq1_start_position, seq2_start_position = _traceback(
-        traceback_matrix, score_matrix, seq1, seq2, end_row_position, end_col_position
+        traceback_matrix,
+        score_matrix,
+        seq1,
+        seq2,
+        end_row_position,
+        end_col_position,
+        state_traceback=state_traceback,
     )
     start_end_positions = [
         (seq1_start_position, end_col_position - 1),
@@ -698,6 +716,7 @@ def _compute_score_and_traceback_matrices(
     init_matrices_f=_init_matrices_nw,
     penalize_terminal_gaps=True,
     gap_substitution_score=0,
+    return_state_matrices=False,
 ):
     """Return dynamic programming (score) and traceback matrices.
 
@@ -721,14 +740,39 @@ def _compute_score_and_traceback_matrices(
     match = _traceback_encoding["match"]
     vgap = _traceback_encoding["vertical-gap"]
     hgap = _traceback_encoding["horizontal-gap"]
+    uninit = _traceback_encoding["uninitialized"]
 
     new_alignment_score = (new_alignment_score, aend)
 
-    # Initialize a matrix to use for scoring the alignment and for tracing
-    # back the best alignment
+    # Initialize matrices for the three Gotoh affine-gap states:
+    # M (match/mismatch), V (vertical gap in aln1), and H (horizontal gap in aln2)
     score_matrix, traceback_matrix = init_matrices_f(
         aln1, aln2, gap_open_penalty, gap_extend_penalty
     )
+    shape = score_matrix.shape
+    match_scores = np.full(shape, -np.inf)
+    vgap_scores = np.full(shape, -np.inf)
+    hgap_scores = np.full(shape, -np.inf)
+
+    match_tback = np.full(shape, uninit, dtype=int)
+    vgap_tback = np.full(shape, uninit, dtype=int)
+    hgap_tback = np.full(shape, uninit, dtype=int)
+
+    match_scores[0, 0] = 0.0
+    match_tback[0, 0] = aend
+
+    if init_matrices_f is _init_matrices_sw:
+        match_scores[0, :] = 0.0
+        match_scores[:, 0] = 0.0
+        match_tback[0, :] = aend
+        match_tback[:, 0] = aend
+    else:
+        for i in range(1, shape[0]):
+            vgap_scores[i, 0] = score_matrix[i, 0]
+            vgap_tback[i, 0] = match if i == 1 else vgap
+        for j in range(1, shape[1]):
+            hgap_scores[0, j] = score_matrix[0, j]
+            hgap_tback[0, j] = match if j == 1 else hgap
 
     # Iterate over the characters in aln2 (which corresponds to the vertical
     # sequence in the matrix)
@@ -751,61 +795,127 @@ def _compute_score_and_traceback_matrices(
                 aln1.dtype.gap_chars,
             )
 
-            diag_score = (
-                score_matrix[aln2_pos - 1, aln1_pos - 1] + substitution_score,
-                match,
+            match_best = _first_largest(
+                [
+                    new_alignment_score,
+                    (
+                        match_scores[aln2_pos - 1, aln1_pos - 1] + substitution_score,
+                        match,
+                    ),
+                    (
+                        hgap_scores[aln2_pos - 1, aln1_pos - 1] + substitution_score,
+                        hgap,
+                    ),
+                    (
+                        vgap_scores[aln2_pos - 1, aln1_pos - 1] + substitution_score,
+                        vgap,
+                    ),
+                ]
             )
+            match_scores[aln2_pos, aln1_pos] = match_best[0]
+            match_tback[aln2_pos, aln1_pos] = match_best[1]
 
             # compute the score for adding a gap in aln2 (vertical)
             if not penalize_terminal_gaps and (aln1_pos == aln1_length):
-                # we've reached the end of aln1, so adding vertical gaps
+                # we have reached the end of aln1, so adding vertical gaps
                 # (which become gaps in aln1) should no longer
                 # be penalized (if penalize_terminal_gaps == False)
-                up_score = (score_matrix[aln2_pos - 1, aln1_pos], vgap)
-            elif traceback_matrix[aln2_pos - 1, aln1_pos] == vgap:
-                # gap extend, because the cell above was also a gap
-                up_score = (
-                    score_matrix[aln2_pos - 1, aln1_pos] - gap_extend_penalty,
-                    vgap,
+                vgap_best = _first_largest(
+                    [
+                        new_alignment_score,
+                        (hgap_scores[aln2_pos - 1, aln1_pos], hgap),
+                        (match_scores[aln2_pos - 1, aln1_pos], match),
+                        (vgap_scores[aln2_pos - 1, aln1_pos], vgap),
+                    ]
                 )
             else:
-                # gap open, because the cell above was not a gap
-                up_score = (
-                    score_matrix[aln2_pos - 1, aln1_pos] - gap_open_penalty,
-                    vgap,
+                vgap_best = _first_largest(
+                    [
+                        new_alignment_score,
+                        (
+                            hgap_scores[aln2_pos - 1, aln1_pos] - gap_open_penalty,
+                            hgap,
+                        ),
+                        (
+                            match_scores[aln2_pos - 1, aln1_pos] - gap_open_penalty,
+                            match,
+                        ),
+                        (
+                            vgap_scores[aln2_pos - 1, aln1_pos] - gap_extend_penalty,
+                            vgap,
+                        ),
+                    ]
                 )
+            vgap_scores[aln2_pos, aln1_pos] = vgap_best[0]
+            vgap_tback[aln2_pos, aln1_pos] = vgap_best[1]
 
             # compute the score for adding a gap in aln1 (horizontal)
             if not penalize_terminal_gaps and (aln2_pos == aln2_length):
-                # we've reached the end of aln2, so adding horizontal gaps
+                # we have reached the end of aln2, so adding horizontal gaps
                 # (which become gaps in aln2) should no longer
                 # be penalized (if penalize_terminal_gaps == False)
-                left_score = (score_matrix[aln2_pos, aln1_pos - 1], hgap)
-            elif traceback_matrix[aln2_pos, aln1_pos - 1] == hgap:
-                # gap extend, because the cell to the left was also a gap
-                left_score = (
-                    score_matrix[aln2_pos, aln1_pos - 1] - gap_extend_penalty,
-                    hgap,
+                hgap_best = _first_largest(
+                    [
+                        new_alignment_score,
+                        (hgap_scores[aln2_pos, aln1_pos - 1], hgap),
+                        (match_scores[aln2_pos, aln1_pos - 1], match),
+                        (vgap_scores[aln2_pos, aln1_pos - 1], vgap),
+                    ]
                 )
             else:
-                # gap open, because the cell to the left was not a gap
-                left_score = (
-                    score_matrix[aln2_pos, aln1_pos - 1] - gap_open_penalty,
-                    hgap,
+                hgap_best = _first_largest(
+                    [
+                        new_alignment_score,
+                        (
+                            hgap_scores[aln2_pos, aln1_pos - 1] - gap_extend_penalty,
+                            hgap,
+                        ),
+                        (
+                            match_scores[aln2_pos, aln1_pos - 1] - gap_open_penalty,
+                            match,
+                        ),
+                        (
+                            vgap_scores[aln2_pos, aln1_pos - 1] - gap_open_penalty,
+                            vgap,
+                        ),
+                    ]
                 )
+            hgap_scores[aln2_pos, aln1_pos] = hgap_best[0]
+            hgap_tback[aln2_pos, aln1_pos] = hgap_best[1]
 
-            # identify the largest score, and use that information to populate
-            # the score and traceback matrices
+            # identify the largest score across states to populate the
+            # summary score and traceback matrices
             best_score = _first_largest(
-                [new_alignment_score, left_score, diag_score, up_score]
+                [
+                    new_alignment_score,
+                    (hgap_scores[aln2_pos, aln1_pos], hgap),
+                    (match_scores[aln2_pos, aln1_pos], match),
+                    (vgap_scores[aln2_pos, aln1_pos], vgap),
+                ]
             )
             score_matrix[aln2_pos, aln1_pos] = best_score[0]
             traceback_matrix[aln2_pos, aln1_pos] = best_score[1]
 
+    if return_state_matrices:
+        state_traceback = {
+            match: match_tback,
+            vgap: vgap_tback,
+            hgap: hgap_tback,
+        }
+        return score_matrix, traceback_matrix, state_traceback
+
     return score_matrix, traceback_matrix
 
 
-def _traceback(traceback_matrix, score_matrix, aln1, aln2, start_row, start_col):
+def _traceback(
+    traceback_matrix,
+    score_matrix,
+    aln1,
+    aln2,
+    start_row,
+    start_col,
+    state_traceback=None,
+):
     # cache some values for simpler reference
     aend = _traceback_encoding["alignment-end"]
     match = _traceback_encoding["match"]
@@ -824,10 +934,18 @@ def _traceback(traceback_matrix, score_matrix, aln1, aln2, start_row, start_col)
     current_col = start_col
 
     best_score = score_matrix[current_row, current_col]
-    current_value = None
+    current_value = traceback_matrix[current_row, current_col]
 
     while current_value != aend:
-        current_value = traceback_matrix[current_row, current_col]
+        if current_value not in (match, vgap, hgap):
+            raise ValueError("Invalid value in traceback matrix: %s" % current_value)
+
+        if state_traceback is not None:
+            next_value = state_traceback[current_value][current_row, current_col]
+            if next_value == aend:
+                break
+        else:
+            next_value = None
 
         if current_value == match:
             for aligned_seq, input_seq in zip(aligned_seqs1, aln1):
@@ -852,10 +970,11 @@ def _traceback(traceback_matrix, score_matrix, aln1, aln2, start_row, start_col)
             for aligned_seq in aligned_seqs2:
                 aligned_seq.append(gap_character)
             current_col -= 1
-        elif current_value == aend:
-            continue
+
+        if state_traceback is not None:
+            current_value = next_value
         else:
-            raise ValueError("Invalid value in traceback matrix: %s" % current_value)
+            current_value = traceback_matrix[current_row, current_col]
 
     for i, (aligned_seq, original) in enumerate(zip(aligned_seqs1, aln1)):
         aligned_seq = "".join(aligned_seq)[::-1]

@@ -307,8 +307,8 @@ class PairwiseAlignmentTests(TestCase):
             obs_msa,
             TabularMSA([DNA("-------------------------ACCGTGGACCGTTAGGA"
                             "TTGGACCCAAGGTTG-------------------------"),
-                        DNA("TTTTTTTTTTTTTTTTTTTTTTTTTACCGTGGACCGT-AGGA"
-                            "TTGGACC-AAGGTTAAAAAAAAAAAAAAAAAAAAAAAAAA")]))
+                        DNA("TTTTTTTTTTTTTTTTTTTTTTTTTACCGTGGACCG-TAGGA"
+                            "TTGGA-CCAAGGTTAAAAAAAAAAAAAAAAAAAAAAAAAA")]))
         self.assertEqual(obs_score, 131.0)
 
         obs_msa, obs_score, obs_start_end = global_pairwise_align_nucleotide(
@@ -319,8 +319,8 @@ class PairwiseAlignmentTests(TestCase):
             obs_msa,
             TabularMSA([DNA("-------------------------ACCGTGGACCGTTAGGA"
                             "TTGGACCCAAGGTT-------------------------G"),
-                        DNA("TTTTTTTTTTTTTTTTTTTTTTTTTACCGTGGACCGT-AGGA"
-                            "TTGGACC-AAGGTTAAAAAAAAAAAAAAAAAAAAAAAAAA")]))
+                        DNA("TTTTTTTTTTTTTTTTTTTTTTTTTACCGTGGACCG-TAGGA"
+                            "TTGGA-CCAAGGTTAAAAAAAAAAAAAAAAAAAAAAAAAA")]))
         self.assertEqual(obs_score, 97.0)
 
     def test_local_pairwise_align_protein(self):
@@ -776,6 +776,45 @@ class PairwiseAlignmentTests(TestCase):
         # Note that max([(5, 'a'), (5, 'c')]) == max([(5, 'c'), (5, 'a')])
         # but for the purposes needed here, we want the max to be the same
         # regardless of what the second item in the tuple is.
+
+
+    def test_global_pairwise_align_affine_gap_penalty(self):
+        # Regression test for #1722: 3-state Gotoh DP must preserve gap-open
+        # vs. gap-extend states even when an intermediate diagonal scores higher.
+        obs_msa, obs_score, obs_start_end = global_pairwise_align_nucleotide(
+            DNA("GCAAAAGCTGGTATTAAAGT"),
+            DNA("GCATATTACGTGGTGATTCAAGAGGCCTTCG"),
+            gap_open_penalty=5,
+            gap_extend_penalty=1,
+            match_score=5,
+            mismatch_score=-2,
+            penalize_terminal_gaps=True,
+        )
+
+        self.assertEqual(
+            obs_msa,
+            TabularMSA([
+                DNA("GCAAA--AGCTGGT-ATTAAAG------T--"),
+                DNA("GCATATTACGTGGTGATTCAAGAGGCCTTCG"),
+            ]),
+        )
+        self.assertEqual(obs_score, 45.0)
+        self.assertEqual(obs_start_end, [(0, 19), (0, 30)])
+
+        # Symmetric case (sequences swapped) should yield identical optimal score
+        obs_msa_rev, obs_score_rev, obs_start_end_rev = (
+            global_pairwise_align_nucleotide(
+                DNA("GCATATTACGTGGTGATTCAAGAGGCCTTCG"),
+                DNA("GCAAAAGCTGGTATTAAAGT"),
+                gap_open_penalty=5,
+                gap_extend_penalty=1,
+                match_score=5,
+                mismatch_score=-2,
+                penalize_terminal_gaps=True,
+            )
+        )
+        self.assertEqual(obs_score_rev, 45.0)
+        self.assertEqual(obs_start_end_rev, [(0, 30), (0, 19)])
 
 
 if __name__ == "__main__":

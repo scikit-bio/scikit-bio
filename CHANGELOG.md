@@ -401,6 +401,7 @@
 
 ### Bug fixes
 
+- Fixed an affine gap scoring bug in `global_pairwise_align` and `local_pairwise_align` (and their nucleotide/protein wrappers) where single-matrix dynamic programming overwrote gap states with intermediate match states, causing subsequent gap extensions to be penalized as new gap openings ([#1722](https://github.com/scikit-bio/scikit-bio/issues/1722)).
 * Fixed a bug in `TreeNode.find` which returns the input node object even if it's not in the current tree ([#2153](https://github.com/scikit-bio/scikit-bio/pull/2153)).
 * Fixed a bug in `TreeNode.get_max_distance` which returns tip names instead of tip instances when there are single-child nodes in the tree ([#2144](https://github.com/scikit-bio/scikit-bio/pull/2144)).
 * Fixed an issue in `subsets` and `cophenet` (renamed from `tip_tip_distances`) of `TreeNode` which leaves remnant attributes at each node after execution ([#2144](https://github.com/scikit-bio/scikit-bio/pull/2144)).
