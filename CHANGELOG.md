@@ -109,7 +109,7 @@
 
 ### Backward-incompatible changes
 
-* The `TreeNode` Newick writer now raises `NewickFormatError` when a node label contains whitespace other than ordinary spaces or consists only of whitespace ([#2751](https://github.com/scikit-bio/scikit-bio/pull/2751)).
+* The `TreeNode` Newick writer now raises `NewickFormatError` when a node label contains whitespace other than ordinary spaces or consists only of whitespace ([#2705](https://github.com/scikit-bio/scikit-bio/issues/2705), [#2751](https://github.com/scikit-bio/scikit-bio/pull/2751)).
 
 
 ## Version 0.7.4
