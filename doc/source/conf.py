@@ -235,7 +235,7 @@ intersphinx_mapping = {
     'statsmodels': ('https://www.statsmodels.org/stable/', None),
     # 'biom-format': ('https://biom-format.org/', None),
     'polars': ('https://docs.pola.rs/api/python/stable/', None),
-    'anndata': ('https://anndata.readthedocs.io/en/latest/', None),
+    'anndata': ('https://anndata.scverse.org/en/stable/', None),
     'array_api': ('https://data-apis.org/array-api/latest/', None),
 }
 
