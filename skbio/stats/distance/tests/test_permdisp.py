@@ -120,7 +120,7 @@ class PERMDISPTests(TestCase):
              [0.740681707488, 0.680785600439, 0.725100672826, 0.632524644216,
               0.727154987937, 0.699880573956, 0.560605525642, 0.575788039321,
               0.0]], unif_ids)
-        
+
         # condensed form
         self.unifrac_dm_condensed = DistanceMatrix(self.unifrac_dm)
 
@@ -445,9 +445,9 @@ class PERMDISPTests(TestCase):
     def test_no_mutation_of_ordination_results(self):
         po = pcoa(self.unifrac_dm, warn_neg_eigval=False)
         original_columns = po.samples.columns.tolist()
-        
+
         permdisp(po, self.unif_grouping, permutations=0, warn_neg_eigval=False)
-        
+
         self.assertEqual(po.samples.columns.tolist(), original_columns)
         self.assertNotIn("grouping", po.samples.columns.tolist())
 
@@ -493,6 +493,35 @@ class PERMDISPTests(TestCase):
             "permdisp must surface pcoa's EIGH warning when the caller "
             "explicitly passes dimensions=0 on a large matrix",
         )
+
+    def test_small_distance_matrix_caps_positive_dimensions(self):
+        from scipy.spatial.distance import pdist, squareform
+
+        rng = np.random.default_rng(0)
+        dm = DistanceMatrix(squareform(pdist(rng.normal(size=(8, 3)))))
+        grouping = ["a"] * 4 + ["b"] * 4
+
+        for method in ("eigh", "fsvd"):
+            with self.subTest(method=method):
+                expected = permdisp(
+                    dm,
+                    grouping,
+                    permutations=9,
+                    method=method,
+                    dimensions=8,
+                    seed=0,
+                    warn_neg_eigval=False,
+                )
+                # The default is ten dimensions, which exceeds this matrix.
+                actual = permdisp(
+                    dm,
+                    grouping,
+                    permutations=9,
+                    method=method,
+                    seed=0,
+                    warn_neg_eigval=False,
+                )
+                self.assert_series_equal(actual, expected)
 
 
 class PERMDISPEngineTests(TestCase):

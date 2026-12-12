@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from functools import partial
+from numbers import Integral
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -539,10 +540,18 @@ def permdisp(
         if not _aac.is_numpy_array(distmat.data):
             device_buf = distmat.data
 
+        # PCoA cannot return more axes than there are samples. Keep zero and
+        # invalid values unchanged so pcoa can preserve its documented behavior.
+        pcoa_dimensions = (
+            min(dimensions, sample_size)
+            if isinstance(dimensions, Integral) and dimensions > 0
+            else dimensions
+        )
+
         ordination = pcoa(
             distmat,
             method=method,
-            dimensions=dimensions,
+            dimensions=pcoa_dimensions,
             seed=seed,
             warn_neg_eigval=warn_neg_eigval,
         )
