@@ -8,18 +8,18 @@
 
 from __future__ import annotations
 
-from functools import partial
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.stats import rankdata
 
-from ._base import _preprocess_input, _run_monte_carlo_stats, _build_results
+from ._base import DistanceMatrix, _build_results, _preprocess_input_sng
+from ._cutils import anosim_sW_condensed_cy
+from skbio.util import get_rng
 from skbio.util._decorator import params_aliased
 
 if TYPE_CHECKING:  # pragma: no cover
-    from ._base import DistanceMatrix
-    from numpy.typing import ArrayLike, NDArray
+    from numpy.typing import ArrayLike
     import pandas as pd
     from skbio.util._typing import SeedLike
 
@@ -96,6 +96,10 @@ def anosim(
     [2]_.
 
     The p-value will be ``np.nan`` if `permutations` is zero.
+
+    This function uses parallel computation for improved performance. See the
+    :ref:`parallelization guide <parallelization>` for information on
+    controlling the number of threads used.
 
     References
     ----------
@@ -184,45 +188,68 @@ def anosim(
     *must* be present in the ``DataFrame`` or an error will be raised.
 
     """
-    sample_size, num_groups, grouping, tri_idxs, distances = _preprocess_input(
-        distmat, grouping, column
+    if not isinstance(distmat, DistanceMatrix):
+        raise TypeError("Input must be a DistanceMatrix.")
+
+    sample_size = distmat.shape[0]
+    num_groups, grouping = _preprocess_input_sng(
+        distmat.ids, sample_size, grouping, column
     )
 
-    divisor = sample_size * ((sample_size - 1) / 4)
-    ranked_dists = rankdata(distances, method="average")
+    if permutations < 0:
+        raise ValueError(
+            "Number of permutations must be greater than or equal to zero."
+        )
+    rng = get_rng(seed)
 
-    test_stat_function = partial(_compute_r_stat, tri_idxs, ranked_dists, divisor)
-    stat, p_value = _run_monte_carlo_stats(
-        test_stat_function, grouping, permutations, seed
+    counts = np.bincount(grouping)
+    n_pairs = sample_size * (sample_size - 1) // 2
+    n_W = int((counts * (counts - 1) // 2).sum())
+    n_B = n_pairs - n_W
+
+    offsets = np.zeros(num_groups + 1, dtype=np.int32)
+    np.cumsum(counts, dtype=np.int32, out=offsets[1:])
+
+    # Center ranks around (n_pairs + 1) / 2 so R = -2 * out_cW / (n_W * n_B).
+    ranked_dists = rankdata(
+        np.asarray(distmat.condensed_form(), dtype=np.float64), method="average"
+    )
+    ranked_dists -= 0.5 * (n_pairs + 1)
+
+    codes = np.ascontiguousarray(grouping, dtype=np.int32)
+    n_total = permutations + 1
+    width = min(n_total, 256, max(16, 1_048_576 // sample_size))
+
+    buf = np.empty((width, sample_size), dtype=np.int32)
+    order_buf = np.empty((width, sample_size), dtype=np.int32)
+    heads_buf = np.empty((width, max(num_groups, 16)), dtype=np.int32)
+    out_cW = np.empty(n_total, dtype=np.float64)
+
+    buf[0] = codes
+    for start in range(0, n_total, width):
+        end = min(start + width, n_total)
+        batch_len = end - start
+        for idx in range(1 if start == 0 else 0, batch_len):
+            buf[idx] = rng.permutation(codes)
+
+        parallel = batch_len >= 16 and batch_len * n_W >= 250_000
+        anosim_sW_condensed_cy(
+            ranked_dists,
+            buf[:batch_len],
+            offsets,
+            order_buf,
+            heads_buf,
+            out_cW[start:end],
+            parallel,
+        )
+
+    stat = float((-2.0 * out_cW[0]) / (n_W * n_B)) + 0.0
+    p_value = (
+        float(((out_cW[1:] <= out_cW[0]).sum() + 1) / n_total)
+        if permutations
+        else np.nan
     )
 
     return _build_results(
         "ANOSIM", "R", sample_size, num_groups, stat, p_value, permutations
     )
-
-
-def _compute_r_stat(
-    tri_idxs: tuple[NDArray[np.int_], NDArray[np.int_]],
-    ranked_dists: NDArray[np.float64],
-    divisor: float,
-    grouping: NDArray[np.number],
-) -> np.floating[Any]:
-    """Compute ANOSIM R statistic (between -1 and +1)."""
-    # Create a matrix where True means that the two objects are in the same
-    # group. This ufunc requires that grouping is a numeric vector (e.g., it
-    # won't work with a grouping vector of strings).
-    grouping_matrix = np.equal.outer(grouping, grouping)
-
-    # Extract upper triangle from the grouping matrix. It is important to
-    # extract the values in the same order that the distances are extracted
-    # from the distance matrix (see ranked_dists). Extracting the upper
-    # triangle (excluding the diagonal) preserves this order.
-    grouping_tri = grouping_matrix[tri_idxs]
-
-    # within
-    r_W = np.mean(ranked_dists[grouping_tri])
-
-    # between
-    r_B = np.mean(ranked_dists[np.invert(grouping_tri)])
-
-    return (r_B - r_W) / divisor

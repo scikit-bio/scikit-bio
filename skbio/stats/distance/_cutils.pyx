@@ -8,6 +8,7 @@
 
 # cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 
+cimport cython
 import numpy as np
 cimport numpy as cnp
 cnp.import_array()
@@ -578,3 +579,68 @@ cdef floating _sum(floating[:] x) noexcept nogil:
     for i in range(n):
         total += x[i]
     return <floating>total
+
+
+cdef inline double _anosim_perm_cW(
+    const double* ranks_ptr,
+    const cnp.int32_t* grp_p,
+    const cnp.int32_t* off_ptr,
+    cnp.int32_t* ord_p,
+    cnp.int32_t* head_p,
+    Py_ssize_t n,
+    Py_ssize_t num_groups,
+) noexcept nogil:
+    cdef Py_ssize_t g, i, a, b, start, end
+    cdef cnp.int64_t u, n64 = n, row_base
+    cdef double s_w = 0.0
+
+    for g in range(num_groups):
+        head_p[g] = off_ptr[g]
+    for i in range(n):
+        g = grp_p[i]
+        ord_p[head_p[g]] = <cnp.int32_t>i
+        head_p[g] += 1
+
+    for g in range(num_groups):
+        start = off_ptr[g]
+        end = off_ptr[g + 1]
+        for a in range(start, end - 1):
+            u = ord_p[a]
+            row_base = u * n64 - ((u + 2) * (u + 1)) // 2
+            for b in range(a + 1, end):
+                s_w += ranks_ptr[row_base + ord_p[b]]
+    return s_w
+
+
+@cython.initializedcheck(False)
+def anosim_sW_condensed_cy(
+    const double[::1] ranked_dists,
+    const cnp.int32_t[:, ::1] groupings,
+    const cnp.int32_t[::1] offsets,
+    cnp.int32_t[:, ::1] order_buf,
+    cnp.int32_t[:, ::1] heads_buf,
+    double[::1] out,
+    bint parallel=False,
+):
+    """Compute within-group sums of condensed ranks for a batch of groupings."""
+    cdef Py_ssize_t batch_len = groupings.shape[0]
+    cdef Py_ssize_t n = groupings.shape[1]
+    cdef Py_ssize_t num_groups = offsets.shape[0] - 1
+    cdef Py_ssize_t p
+
+    assert batch_len >= 1 and n >= 2 and num_groups >= 1 and offsets[num_groups] == n
+    assert ranked_dists.shape[0] == (<cnp.int64_t>n * (<cnp.int64_t>n - 1)) // 2
+    assert order_buf.shape[0] >= batch_len and order_buf.shape[1] >= n
+    assert heads_buf.shape[0] >= batch_len and heads_buf.shape[1] >= num_groups
+    assert out.shape[0] >= batch_len
+
+    for p in prange(batch_len, nogil=True, schedule="static", use_threads_if=parallel):
+        out[p] = _anosim_perm_cW(
+            &ranked_dists[0],
+            &groupings[p, 0],
+            &offsets[0],
+            &order_buf[p, 0],
+            &heads_buf[p, 0],
+            n,
+            num_groups,
+        )
