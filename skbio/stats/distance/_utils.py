@@ -12,8 +12,9 @@ import array_api_compat as _aac
 from ._cutils import is_symmetric_and_hollow_cy
 from ._cutils import distmat_reorder_cy, distmat_reorder_condensed_cy
 
-# Minimum matrix side for the Cython kernels to use OpenMP threads. Below it,
-# the fork/join cost of one OpenMP region can exceed the work.
+# Minimum matrix side for the Cython kernels to use OpenMP threads, the same
+# threshold as the NJ kernels in skbio.tree._nj. Below it, the fork/join cost
+# of one OpenMP region can exceed the work.
 _PARALLEL_MIN_N = 256
 
 
