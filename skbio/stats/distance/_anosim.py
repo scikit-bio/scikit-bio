@@ -243,9 +243,9 @@ def anosim(
             parallel,
         )
 
-    stat = float((-2.0 * out_cW[0]) / (n_W * n_B)) + 0.0
+    stat = np.float64((-2.0 * out_cW[0]) / (n_W * n_B) + 0.0)
     p_value = (
-        float(((out_cW[1:] <= out_cW[0]).sum() + 1) / n_total)
+        np.float64(((out_cW[1:] <= out_cW[0]).sum() + 1) / n_total)
         if permutations
         else np.nan
     )
