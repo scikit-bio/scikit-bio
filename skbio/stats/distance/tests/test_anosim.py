@@ -13,9 +13,11 @@ from unittest import TestCase, main
 import numpy as np
 import pandas as pd
 from pandas.testing import assert_series_equal
+from scipy.stats import rankdata
 
 from skbio import DistanceMatrix
 from skbio.stats.distance import anosim
+from skbio.util import get_rng
 
 
 class TestANOSIM(TestCase):
@@ -127,6 +129,52 @@ class TestANOSIM(TestCase):
 
         obs = anosim(self.dm_unequal, self.grouping_unequal_relabeled, seed=42)
         self.assert_series_equal(obs, exp)
+
+    def test_invalid_inputs(self):
+        with self.assertRaisesRegex(TypeError, "DistanceMatrix"):
+            anosim([[0, 1], [1, 0]], ['a', 'b'])
+        with self.assertRaisesRegex(ValueError, "greater than or equal to zero"):
+            anosim(self.dm_no_ties, self.grouping_equal, permutations=-1)
+        with self.assertRaises(ValueError):
+            anosim(self.dm_no_ties, self.grouping_equal, permutations=0, seed='bad')
+
+    def test_float32_matches_float64(self):
+        exp = anosim(self.dm_ties, self.grouping_equal, seed=42)
+        for condensed in (False, True):
+            dm32 = DistanceMatrix(
+                self.dm_ties.data.astype(np.float32),
+                self.dm_ties.ids,
+                condensed=condensed,
+            )
+            self.assert_series_equal(anosim(dm32, self.grouping_equal, seed=42), exp)
+
+    def test_all_ties_positive_zero(self):
+        dm = DistanceMatrix(np.zeros((4, 4)), ['s1', 's2', 's3', 's4'])
+        obs = anosim(dm, self.grouping_equal, permutations=9, seed=42)
+        self.assertEqual(obs['test statistic'], 0.0)
+        self.assertFalse(np.signbit(obs['test statistic']))
+        self.assertEqual(obs['p-value'], 1.0)
+
+    def test_chunked_parallel_matches_reference(self):
+        n, perms = 80, 260
+        dists = np.round(np.random.default_rng(7).random(n * (n - 1) // 2), 2)
+        dm = DistanceMatrix(dists, condensed=True)
+        grouping = np.array([0] * 40 + [1] * 39 + [2])
+        obs = anosim(dm, grouping, permutations=perms, seed=42)
+
+        tri = np.triu_indices(n, k=1)
+        ranks = rankdata(dists, method='average')
+        divisor = n * ((n - 1) / 4)
+
+        def ref_r(g):
+            within = g[tri[0]] == g[tri[1]]
+            return (ranks[~within].mean() - ranks[within].mean()) / divisor
+
+        ref_stat = ref_r(grouping)
+        ref_rng = get_rng(42)
+        ge = sum(ref_r(ref_rng.permutation(grouping)) >= ref_stat for _ in range(perms))
+        self.assertAlmostEqual(obs['test statistic'], ref_stat, places=12)
+        self.assertEqual(obs['p-value'], (ge + 1) / (perms + 1))
 
 
 if __name__ == '__main__':
