@@ -628,6 +628,43 @@ class MantelTests(MantelTestData):
         with self.assertRaises(ValueError):
             mantel([[0, 3], [3, 0]], [[0, 2], [2, 0]])
 
+    def test_validate_false_skips_distance_matrix_validation(self):
+        # Regression test for issue #1581: floating-point rounding asymmetry
+        # in array_like inputs raises DistanceMatrixError by default, but can
+        # be bypassed with validate=False without pre-wrapping DistanceMatrix.
+        x_asym = np.array([
+            [0.0, 1.2, 1.3],
+            [1.2, 0.0, 2.2000000001],
+            [1.3, 2.2, 0.0],
+        ])
+        y_sym = np.array([
+            [0.0, 0.5, 0.8],
+            [0.5, 0.0, 0.3],
+            [0.8, 0.3, 0.0],
+        ])
+
+        with self.assertRaises(DistanceMatrixError):
+            mantel(x_asym, y_sym, permutations=0)
+
+        x_dm = DistanceMatrix(x_asym, validate=False)
+        y_dm = DistanceMatrix(y_sym, validate=False)
+        for method in ("pearson", "spearman", "kendalltau"):
+            obs = mantel(x_asym, y_sym, method=method, permutations=9,
+                         seed=42, validate=False)
+            exp = mantel(x_dm, y_dm, method=method, permutations=9, seed=42)
+            self.assertAlmostEqual(obs[0], exp[0])
+            self.assertEqual(obs[1], exp[1])
+            self.assertEqual(obs[2], exp[2])
+
+        with self.assertRaises(DistanceMatrixError):
+            pwmantel((x_asym, y_sym), permutations=0)
+
+        pw_obs = pwmantel((x_asym, y_sym), labels=("x", "y"),
+                          permutations=9, seed=42, validate=False)
+        pw_exp = pwmantel((x_dm, y_dm), labels=("x", "y"),
+                          permutations=9, seed=42)
+        assert_data_frame_almost_equal(pw_obs, pw_exp)
+
 
 class PairwiseMantelTests(MantelTestData):
     def setUp(self):
