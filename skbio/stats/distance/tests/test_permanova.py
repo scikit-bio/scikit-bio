@@ -20,7 +20,9 @@ from skbio.stats.distance import permanova
 from skbio.stats.distance import _permanova as permanova_mod
 from skbio.stats.distance._permanova import NUMBA_AVAILABLE
 from skbio.stats.distance._cutils import (permanova_f_stat_sW_cy,
-                                          permanova_f_stat_sW_condensed_cy)
+                                          permanova_f_stat_sW_condensed_cy,
+                                          permanova_f_stat_sW_batch_cy,
+                                          permanova_f_stat_sW_condensed_batch_cy)
 from skbio.util import get_data_path, numba_code, get_rng
 from skbio.util._array import _get_backend_name
 from skbio.util._testing import ArrayAPITestMixin, array_backends
@@ -446,6 +448,39 @@ class InternalPERMANOVATests(PERMANOVATestData):
 
     def test_sW_condensed_cy(self):
         self._assert_sW(permanova_f_stat_sW_condensed_cy, self.dm_condensed)
+
+    def test_sW_cy_batch_parallelizes_over_permutations(self):
+        """Batch kernels compute full and condensed s_W for each grouping."""
+        rng = np.random.default_rng(0)
+        coordinates = rng.normal(size=(130, 4))
+        differences = coordinates[:, None, :] - coordinates[None, :, :]
+        dm_full = np.sqrt(np.sum(differences * differences, axis=2))
+        dm_condensed = squareform(dm_full, force='tovector', checks=False)
+        grouping = np.arange(len(dm_full)) % 4
+        group_sizes = np.bincount(grouping)
+
+        groupings = np.ascontiguousarray(
+            np.vstack([grouping, rng.permutation(grouping), rng.permutation(grouping)])
+        )
+        expected = np.array([
+            sum(
+                dm_full[i, j] ** 2 / group_sizes[labels[i]]
+                for i in range(len(dm_full))
+                for j in range(i + 1, len(dm_full))
+                if labels[i] == labels[j]
+            )
+            for labels in groupings
+        ])
+        full_out = np.empty(len(groupings), dtype=np.float64)
+        condensed_out = np.empty_like(full_out)
+
+        permanova_f_stat_sW_batch_cy(dm_full, groupings, group_sizes, full_out)
+        permanova_f_stat_sW_condensed_batch_cy(
+            dm_condensed, groupings, group_sizes, condensed_out
+        )
+
+        np.testing.assert_allclose(full_out, expected)
+        np.testing.assert_allclose(condensed_out, expected)
 
     @numba_code
     def test_sW_condensed_nb(self):
