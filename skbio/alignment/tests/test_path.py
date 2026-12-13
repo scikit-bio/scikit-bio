@@ -805,6 +805,12 @@ class TestPairAlignPath(unittest.TestCase):
             PairAlignPath.from_cigar("αβγ")
         self.assertEqual(str(cm.exception), msg)
 
+        # test CIGAR strings ending with an incomplete operation
+        for cigar in ("3M2", "M3", "5"):
+            with self.subTest(cigar=cigar):
+                with self.assertRaises(ValueError):
+                    PairAlignPath.from_cigar(cigar)
+
         # test valid cigar with no 1's
         cigar = "MID12MI"
         path = PairAlignPath.from_cigar(cigar)
