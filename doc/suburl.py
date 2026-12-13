@@ -39,14 +39,14 @@ os.chdir(os.path.join(os.path.dirname(__file__), rootdir))
 for file in glob.glob("**/*.html", recursive=True):
     depth = len(os.path.normpath(file).split(os.sep))
     prefix = "../" * (depth - 1)
-    with open(file, "r") as fh:
+    with open(file, "r", encoding="utf-8") as fh:
         content = fh.read()
     content = content.replace(
         f'href="{source}"', f'href="{prefix}{target}/index.html"'
     )
     repl = partial(substitute, prefix=prefix)
     content = pattern.sub(repl, content)
-    with open(file, "w") as fh:
+    with open(file, "w", encoding="utf-8") as fh:
         fh.write(content)
 
 os.chdir(cwd)
