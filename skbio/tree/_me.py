@@ -125,7 +125,6 @@ from ._c_me import (
     _ols_lengths,
     _ols_lengths_d2,
     _bal_lengths,
-    _bal_lengths_c,
     _ols_min_branch_d2,
     _bal_min_branch,
     _bal_min_branch_p,
@@ -826,12 +825,12 @@ def _bme(dm, parallel=500, factor=10):
     deeps = np.empty(N, dtype=int)
     deeps[:3] = [0, 1, 1]
 
-    # average distances between all subtrees
+    # average distances between all subtrees (condensed upper-triangular)
     # (This is the dominant factor in BME, and what makes it more expensive than GME.)
-    adm = np.empty((N, N), dtype=dtype)
-    adm[0, 1] = adm[1, 0] = dm[0, 1]
-    adm[0, 2] = adm[2, 0] = dm[0, 2]
-    adm[1, 2] = adm[2, 1] = dm[1, 2]
+    adm = np.empty(_cond_n(N), dtype=dtype)
+    adm[0] = dm[0, 1]
+    adm[1] = dm[0, 2]
+    adm[N - 1] = dm[1, 2]
 
     # average distances from an added taxon (k) to each subtree (lower and upper).
     adk = np.empty((2, N), dtype=dtype)
@@ -847,7 +846,7 @@ def _bme(dm, parallel=500, factor=10):
     # ancestors of target (nodes from its parent to root in ascending order)
     ancs = np.empty(N, dtype=int)
 
-    # pointers to rows in `adm` representing individual ancestors
+    # condensed row offsets in `adm` representing individual ancestors
     ancx = np.empty(N, dtype=int)
 
     # Pre-calculate negative powers of 2 for quick lookup.
@@ -1193,7 +1192,7 @@ def _bnni(dm, tree, order, lens):
         )
 
     # Calculate branch lengths using a balanced framework.
-    _bal_lengths_c(lens, adm, tree)
+    _bal_lengths(lens, adm, tree)
 
 
 def _cond_n(n):

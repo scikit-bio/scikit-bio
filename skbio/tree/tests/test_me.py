@@ -48,7 +48,6 @@ from skbio.tree._c_me import (
     _ols_lengths,
     _ols_lengths_d2,
     _bal_lengths,
-    _bal_lengths_c,
     _ols_min_branch_d2,
     _bal_min_branch,
     _bal_min_branch_p,
@@ -86,19 +85,6 @@ def _check_tree(tree, n=None):
             assert tree[left, 2] == tree[right, 2] == i
             assert tree[left, 3] == right
             assert tree[right, 3] == left
-
-
-def _half_adm(adm, order, n=None):
-    """Replace the invalid half of an average distance matrix with zero.
-
-    A cell [i, j] is filled only when i < j in preorder traversal.
-
-    """
-    if n is None:
-        n = adm.shape[0]
-    for i in range(n):
-        for j in range(i + 1, n):
-            adm[order[j], order[i]] = 0
 
 
 def _halve_adm(adm, tree, n=None):
@@ -1269,6 +1255,7 @@ class MeTests(TestCase):
             [ 0. ,  0. ,  0. ,  0. ,  0. ,  0. ,  0. ],
             [ 0. ,  0. ,  0. ,  0. ,  0. ,  0. ,  0. ],
         ])
+        adm = squareform(adm + adm.T)
         adk = np.array([
             [7.  , 9.  , 5.  , 7.  , 3.  , 0.  , 0.  ],
             [8.  , 6.5 , 8.5 , 5.75, 7.75, 0.  , 0.  ],
@@ -1288,7 +1275,7 @@ class MeTests(TestCase):
             [ 0.  ,  0.  ,  0.  ,  0.  ,  8.75,  0.  ,  7.75],
             [ 0.  ,  0.  ,  0.  ,  0.  ,  0.  ,  0.  ,  0.  ],
         ])
-        npt.assert_allclose(obs, exp)
+        npt.assert_allclose(obs, squareform(exp + exp.T))
 
         # another example: all possible insertions
         dm, tree, order, sizes, deeps = (
@@ -1300,7 +1287,7 @@ class MeTests(TestCase):
         _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, sizes)
         adm = np.zeros((n, n))
         adm[:n_act, :n_act] = squareform(adm_c)
-        _half_adm(adm, order, n - 2)
+        adm = squareform(adm)
         _bal_avgdist_taxon(n - 2, m, dm, adk := np.zeros((2, n)), tree, order)
         npots = 2.0 ** -np.arange(m)
         diffs = np.zeros(n)
@@ -1316,10 +1303,8 @@ class MeTests(TestCase):
             )
             # insert taxon and calculate full matrix
             _insert_taxon(m, i, sizes_[order_[i]], tree_, order_)
-            exp_c = np.zeros(_cond_n(n))
-            _bal_avgdist_matrix(exp_c, dm, tree_, order_, sizes_)
-            exp = squareform(exp_c)
-            _half_adm(exp, order_, n)
+            exp = np.zeros(_cond_n(n))
+            _bal_avgdist_matrix(exp, dm, tree_, order_, sizes_)
 
             npt.assert_allclose(obs, exp)
 
@@ -1356,6 +1341,7 @@ class MeTests(TestCase):
             [ 0. ,  0. ,  0. ,  0. ,  0. ,  0. ,  0. ],
             [ 0. ,  0. ,  0. ,  0. ,  0. ,  0. ,  0. ],
         ])
+        adm = squareform(adm + adm.T)
         adk = np.array([
             [7.  , 9.  , 5.  , 7.  , 3.  , 0.  , 0.  ],
             [8.  , 6.5 , 8.5 , 5.75, 7.75, 0.  , 0.  ],
@@ -1396,7 +1382,7 @@ class MeTests(TestCase):
             [ 0.  ,  0.  ,  0.  ,  0.  ,  8.75,  0.  ,  7.75],
             [ 0.  ,  0.  ,  0.  ,  0.  ,  0.  ,  0.  ,  0.  ],
         ])
-        npt.assert_allclose(obs, exp)
+        npt.assert_allclose(obs, squareform(exp + exp.T))
 
     def test_bal_avgdist_insert_3(self):
         """Update balanced average distance matrix after taxon insertion.
@@ -1431,6 +1417,7 @@ class MeTests(TestCase):
             [ 0. ,  0. ,  0. ,  0. ,  0. ,  0. ,  0. ],
             [ 0. ,  0. ,  0. ,  0. ,  0. ,  0. ,  0. ],
         ])
+        adm = squareform(adm + adm.T)
         adk = np.array([
             [7.  , 9.  , 5.  , 7.  , 3.  , 0.  , 0.  ],
             [8.  , 6.5 , 8.5 , 5.75, 7.75, 0.  , 0.  ],
@@ -1460,7 +1447,7 @@ class MeTests(TestCase):
             [ 0.  ,  0.  ,  0.  ,  0.  ,  8.75,  0.  ,  7.75],
             [ 0.  ,  0.  ,  0.  ,  0.  ,  0.  ,  0.  ,  0.  ],
         ])
-        npt.assert_allclose(obs, exp)
+        npt.assert_allclose(obs, squareform(exp + exp.T))
 
     def test_bal_insert_plan(self):
         """Navigate a tree and plan on subsequent parallelization."""
@@ -1487,7 +1474,7 @@ class MeTests(TestCase):
         # Fill the matrices with zeros, as this test primarily concerns parallelization
         # planning, whereas numeric accuracy was assessed in `test_bal_avgdist_insert_
         # 2`.
-        adm = np.zeros((n + 2, n + 2), dtype=float)
+        adm = np.zeros(_cond_n(n + 2), dtype=float)
         adk = np.zeros((2, n + 2), dtype=float)
 
         # Allocate arrays that will be filled.
@@ -1513,7 +1500,7 @@ class MeTests(TestCase):
 
         # ancestors
         npt.assert_array_equal(ancs[:deep], [7, 1, 0])
-        npt.assert_array_equal(ancx[:deep], [147, 21, 0])  # == ancs * adm.shape[0]
+        npt.assert_array_equal(ancx[:deep], [111, 18, -1])  # condensed row offsets
 
         # segments (ancestors high-to-low, self, right cousins low-to-high)
         n_segs = (segs == n).argmax()
@@ -1559,7 +1546,7 @@ class MeTests(TestCase):
         _calc_deeps(n, tree, order, deeps)
         pairs = np.empty(n + 2, dtype=int)
         _calc_pairs(n, tree, order, sizes, pairs)
-        adm = np.zeros((n + 2, n + 2), dtype=float)
+        adm = np.zeros(_cond_n(n + 2), dtype=float)
         adk = np.zeros((2, n + 2), dtype=float)
         diffs = np.empty(n + 2, dtype=float)
         ancs = np.empty(n + 2, dtype=int)
@@ -1651,22 +1638,18 @@ class MeTests(TestCase):
         # same branch lengths.
         dm, tree, order, sizes = self.dm1, self.tree1, self.preodr1, self.sizes1
         n = sizes[0]
-        _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n)), dm, tree, order, sizes)
-        _bal_lengths(obs := np.zeros(n), squareform(adm_c), tree)
-        npt.assert_allclose(obs, self.lens1)
-        _bal_lengths_c(obs := np.zeros(n), adm_c, tree)
+        _bal_avgdist_matrix(adm := np.zeros(_cond_n(n)), dm, tree, order, sizes)
+        _bal_lengths(obs := np.zeros(n), adm, tree)
         npt.assert_allclose(obs, self.lens1)
 
         # Example 2: Also slightly different from the original branch lengths.
         dm, tree, order, sizes = self.dm2, self.tree2, self.preodr2, self.sizes2
         n = sizes[0]
-        _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n)), dm, tree, order, sizes)
-        _bal_lengths(obs := np.zeros(n), squareform(adm_c), tree)
+        _bal_avgdist_matrix(adm := np.zeros(_cond_n(n)), dm, tree, order, sizes)
+        _bal_lengths(obs := np.zeros(n), adm, tree)
         exp = np.array([
             0.92853125, 0.75806875, 0.41086875, 0.36733125, 0.04648125, 0.28469375,
             0.02695625, 0.15393125, 0.03981875, 0.11678125, 0.15241875])
-        npt.assert_allclose(obs, exp)
-        _bal_lengths_c(obs := np.zeros(n), adm_c, tree)
         npt.assert_allclose(obs, exp)
 
     def test_ols_min_branch_d2(self):
@@ -1731,6 +1714,7 @@ class MeTests(TestCase):
         _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, sizes)
         adm = np.zeros((n, n))
         adm[:n_act, :n_act] = squareform(adm_c)
+        adm = squareform(adm)
         _bal_avgdist_taxon(n - 2, k, dm, adk := np.zeros((2, n)), tree, order)
         res = _bal_min_branch(n - 2, obs := np.zeros(n), adm, adk, tree, order)
         self.assertEqual(res, 4)
@@ -1746,6 +1730,7 @@ class MeTests(TestCase):
         _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, sizes)
         adm = np.zeros((n, n))
         adm[:n_act, :n_act] = squareform(adm_c)
+        adm = squareform(adm)
         _bal_avgdist_taxon(n - 2, k, dm, adk := np.zeros((2, n)), tree, order)
         res = _bal_min_branch(n - 2, obs := np.zeros(n), adm, adk, tree, order)
         exp = np.zeros(n)
@@ -1755,7 +1740,7 @@ class MeTests(TestCase):
             _calc_sizes(n, tree_, order_, sizes_ := np.empty(n, dtype=int))
             adm_c = np.zeros(_cond_n(n))
             _bal_avgdist_matrix(adm_c, dm, tree_, order_, sizes_)
-            _bal_lengths_c(lens := np.zeros(n), adm_c, tree_)
+            _bal_lengths(lens := np.zeros(n), adm_c, tree_)
             exp[order[i]] = lens.sum()
         exp[:n - 2] -= exp[0]
 
@@ -1773,6 +1758,7 @@ class MeTests(TestCase):
         _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, sizes)
         adm = np.zeros((n, n))
         adm[:n_act, :n_act] = squareform(adm_c)
+        adm = squareform(adm)
         _bal_avgdist_taxon(n - 2, k, dm, adk := np.zeros((2, n)), tree, order)
 
         # additional preparations
@@ -1807,8 +1793,9 @@ class MeTests(TestCase):
         # Fill it with random data.
         rng = np.random.default_rng(42)
         adm = np.zeros((n + 2, n + 2), dtype=float)
-        adm[np.triu_indices(n, 1)] = rng.random(n * (n - 1) // 2)
+        adm[np.triu_indices(n, 1)] = rng.random(_cond_n(n))
         adm += adm.T
+        adm = squareform(adm)
         dm = rng.random(m).reshape(1, -1)  # we just need one row
         adk = np.zeros((2, n + 2), dtype=float)
         _bal_avgdist_taxon(n, 0, dm, adk, tree, order)
@@ -2083,7 +2070,7 @@ class MeTests(TestCase):
         n = tree.shape[0]
         npots = np.ldexp(1.0, -np.arange((n + 1) // 2))
         _bal_avgdist_matrix(adm := np.empty(_cond_n(n)), dm, tree, order, sizes)
-        _bal_lengths_c(lens := np.empty(n), adm, tree)
+        _bal_lengths(lens := np.empty(n), adm, tree)
         lensum = lens.sum()
 
         nodes = np.flatnonzero(tree[1:, 0]) + 1
@@ -2108,7 +2095,7 @@ class MeTests(TestCase):
             _bal_avgdist_swap(
                 adm_ := adm.copy(), node, side, tree_, order_, index_, sizes_, deeps_,
                 diffs, npots, stack)
-            _bal_lengths_c(lens_ := np.empty(n), adm_, tree_)
+            _bal_lengths(lens_ := np.empty(n), adm_, tree_)
 
             # The algorithm omits factor 0.25, therefore we need to x4 here.
             self.assertAlmostEqual(gains[branch], 4 * (lensum - lens_.sum()))

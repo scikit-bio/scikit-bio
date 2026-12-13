@@ -763,71 +763,18 @@ def _ols_lengths_d2(
 
 def _bal_lengths(
     floating[::1] lens,
-    floating[:, ::1] adm,
-    Py_ssize_t[:, ::1] tree,
-):
-    r"""Calculate branch lengths of a tree based on the balanced framework.
-
-    Using a balanced average distance matrix between all pairs of subtrees.
-
-    This function resembles :func:`_ols_lengths` but it uses the balanced framework.
-
-    Implemented according to Eqs. 3 & 4 and the description on top of pg. 691 of Desper
-    and Gascuel (2002).
-
-    """
-    cdef Py_ssize_t n = tree.shape[0]
-    cdef Py_ssize_t node, left, right, parent, sibling
-
-    for node in range(1, n):
-        left, parent, sibling = tree[node, 0], tree[node, 2], tree[node, 3]
-
-        # node is tip
-        if left == 0:
-            if tree[parent, 0] != node:
-                lens[node] = 0.5 * (
-                    adm[parent, node] + adm[sibling, node] - adm[parent, sibling]
-                )
-            else:
-                lens[node] = 0.5 * (
-                    adm[parent, node] + adm[node, sibling] - adm[parent, sibling]
-                )
-
-        # node is internal
-        else:
-            right = tree[node, 1]
-
-            # node is left, sibling is right
-            if tree[parent, 0] != node:
-                lens[node] = 0.25 * (
-                    adm[parent, left]
-                    + adm[sibling, right]
-                    + adm[parent, right]
-                    + adm[sibling, left]
-                ) - 0.5 * (adm[parent, sibling] + adm[left, right])
-
-            # sibling is left, node is right
-            else:
-                lens[node] = 0.25 * (
-                    adm[parent, left]
-                    + adm[right, sibling]
-                    + adm[parent, right]
-                    + adm[left, sibling]
-                ) - 0.5 * (adm[parent, sibling] + adm[left, right])
-
-    left, right = tree[0, 0], tree[0, 1]
-    lens[0] = 0.5 * (adm[0, left] + adm[0, right] - adm[left, right])
-
-
-def _bal_lengths_c(
-    floating[::1] lens,
     floating[::1] adm,
     Py_ssize_t[:, ::1] tree,
 ):
     r"""Calculate branch lengths of a tree based on the balanced framework.
 
-    Identical to :func:`_bal_lengths`, but reads from a condensed 1-D upper-triangular
-    ``adm`` (``u < v`` in node ID), as maintained by BNNI.
+    Using a condensed 1-D upper-triangular balanced average distance matrix (``u < v``
+    in node ID) between all pairs of subtrees.
+
+    This function resembles :func:`_ols_lengths` but it uses the balanced framework.
+
+    Implemented according to Eqs. 3 & 4 and the description on top of pg. 691 of Desper
+    and Gascuel (2002).
 
     """
     cdef Py_ssize_t n = tree.shape[0]
@@ -838,12 +785,15 @@ def _bal_lengths_c(
     for node in range(1, n):
         left, parent, sibling = tree[node, 0], tree[node, 2], tree[node, 3]
 
+        # node is tip
         if left == 0:
             lens[node] = 0.5 * (
                 _get_adm(adm_0, n2, parent, node)
                 + _get_adm(adm_0, n2, sibling, node)
                 - _get_adm(adm_0, n2, parent, sibling)
             )
+
+        # node is internal
         else:
             right = tree[node, 1]
             lens[node] = 0.25 * (
@@ -928,7 +878,7 @@ def _ols_min_branch_d2(
 def _bal_min_branch(
     Py_ssize_t n,
     floating[::1] lens,
-    floating[:, ::1] adm,
+    floating[::1] adm,
     floating[:, ::1] adk,
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] order,
@@ -944,10 +894,12 @@ def _bal_min_branch(
     """
     cdef Py_ssize_t i
     cdef Py_ssize_t node, parent
+    cdef Py_ssize_t n2 = 2 * order.shape[0] - 3
     cdef floating length
 
     cdef floating* adkl = &adk[0, 0]
     cdef floating* adku = &adk[1, 0]
+    cdef floating* adm_0 = &adm[0]
 
     cdef Py_ssize_t min_i = 0
     cdef floating min_len = 0
@@ -958,9 +910,9 @@ def _bal_min_branch(
         node = order[i]
         parent = tree[node, 2]
         lens[node] = length = lens[parent] + (
-            adm[parent, tree[node, 3]]  # parent-sibling
+            _get_adm(adm_0, n2, parent, tree[node, 3])  # parent-sibling
             + adkl[node]
-            - adm[tree[parent, 0], tree[parent, 1]]  # node-sibling
+            - _get_adm(adm_0, n2, tree[parent, 0], tree[parent, 1])  # node-sibling
             - adku[parent]
         )
         # NOTE: In the above code, `node` and `sibling` are looked up again to
@@ -1014,7 +966,7 @@ def _bal_min_branch(
 def _bal_min_branch_p(
     Py_ssize_t n,
     floating[::1] lens,
-    floating[:, ::1] adm,
+    floating[::1] adm,
     floating[:, ::1] adk,
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] order,
@@ -1071,11 +1023,13 @@ def _bal_min_branch_p(
     cdef Py_ssize_t node, min_node, parent
     cdef Py_ssize_t size, size_1
     cdef Py_ssize_t min_i = 0
+    cdef Py_ssize_t n2 = 2 * order.shape[0] - 3
     cdef floating length
     cdef floating min_len = 0
 
     cdef floating* adkl = &adk[0, 0]
     cdef floating* adku = &adk[1, 0]
+    cdef floating* adm_0 = &adm[0]
 
     # chunk capacity
     cdef Py_ssize_t capacity = max(1, (sizes[0] + enc - 1) // enc)
@@ -1104,9 +1058,9 @@ def _bal_min_branch_p(
         # calculate length change of the current node
         parent = tree[node, 2]
         rlens[iroo] = lens[node] = lens[parent] + (
-            adm[parent, tree[node, 3]]
+            _get_adm(adm_0, n2, parent, tree[node, 3])
             + adkl[node]
-            - adm[tree[parent, 0], tree[parent, 1]]
+            - _get_adm(adm_0, n2, tree[parent, 0], tree[parent, 1])
             - adku[parent]
         )
 
@@ -1150,9 +1104,9 @@ def _bal_min_branch_p(
                 node = order[j]
                 parent = tree[node, 2]
                 lens[node] = length = lens[parent] + (
-                    adm[parent, tree[node, 3]]
+                    _get_adm(adm_0, n2, parent, tree[node, 3])
                     + adkl[node]
-                    - adm[tree[parent, 0], tree[parent, 1]]
+                    - _get_adm(adm_0, n2, tree[parent, 0], tree[parent, 1])
                     - adku[parent]
                 )
                 if length < min_len:
@@ -1348,7 +1302,7 @@ def _avgdist_d2_insert(
 def _bal_avgdist_insert(
     Py_ssize_t n,
     Py_ssize_t itag,
-    floating[:, ::1] adm,
+    floating[::1] adm,
     floating[:, ::1] adk,
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] order,
@@ -1380,12 +1334,9 @@ def _bal_avgdist_insert(
         target  sibling           /  \
                              target  taxon (k)
 
-    This function only updates distance [i, j] but not [j, i], saving half of the
-    assignment operations, which are expensive given the size of the matrix. i and j
-    suffice i < j in a preorder traversal (parent - left - right), where 1) ancestors
-    are always earlier than their descendants, and 2) left children (and their
-    descendants) are always earlier than right children (and their descendants).
-    Therefore, the order of i, j can be easily determined during tree traversal.
+    `adm` is stored in condensed 1-D upper-triangular form (`u < v` in node ID,
+    matching SciPy's `squareform`), halving memory usage compared with a 2-D matrix
+    and matching the layout used by FastNNI/BNNI.
 
                  anc3 (root)
                  /   \
@@ -1435,8 +1386,8 @@ def _bal_avgdist_insert(
 
     - `ancs` is an integer array storing ancestral nodes of target.
 
-    - `ancx` is an integer array storing (index * stride) of ancestral nodes of
-      target. It facilitates locating individual cells in `adm`.
+    - `ancx` is an integer array storing condensed row offsets (`_adm_off`) of
+      ancestral nodes of target. It facilitates locating individual cells in `adm`.
 
     """
     # node indices as in tree
@@ -1447,12 +1398,12 @@ def _bal_avgdist_insert(
     cdef Py_ssize_t par = tree[tag, 2]  # parent
     cdef Py_ssize_t sib = tree[tag, 3]  # sibling
     cdef Py_ssize_t cur                 # current
-    cdef Py_ssize_t anc                 # ancestor
+    cdef Py_ssize_t anc, anc_j          # ancestor
     cdef Py_ssize_t lft                 # left child
 
     # node indices as in order
     cdef Py_ssize_t i, j
-    cdef Py_ssize_t icur, ianc, icuz    # current, ancestor, cousin
+    cdef Py_ssize_t icur, ianc, icuz, istart, iend
 
     # sizes (number of nodes in clade)
     cdef Py_ssize_t size = sizes[tag]
@@ -1468,18 +1419,12 @@ def _bal_avgdist_insert(
 
     cdef floating* adkl = &adk[0, 0]
     cdef floating* adku = &adk[1, 0]
-
-    # pointers to specific rows in `adm`
-    cdef floating* adm_0 = &adm[0, 0]
-    cdef floating* adm_t = &adm[tag, 0]
-    cdef floating* adm_l = &adm[lnk, 0]
-    cdef floating* adm_k = &adm[kay, 0]
-    cdef floating* adm_r  # ancestor
-    cdef floating* adm_a  # arbitrary node
+    cdef floating* adm_0 = &adm[0]
 
     cdef Py_ssize_t deg  # number of branches between two nodes
     cdef Py_ssize_t lvl  # number of branches above target's parent
-    cdef Py_ssize_t stride = adm.shape[1]  # width of `adm`
+    cdef Py_ssize_t n2 = 2 * order.shape[0] - 3
+    cdef Py_ssize_t off_t, off_a, off_r, idx_ta
     cdef floating* npots_2 = &npots[2]  # power array offset
 
     sizes[kay] = 1  # k is a tip with size = 1
@@ -1498,35 +1443,32 @@ def _bal_avgdist_insert(
         sizes[lnk] = n
         deeps[lnk] = deeps[kay] = 1
 
-        # Transfer distance between k and root (upper).
-        adm_t[kay] = adku[0]
+        # Transfer distance between k and root (upper); root is node 0 -> index k - 1.
+        adm_0[kay - 1] = adku[0]
 
         # k to link: equals to k to root (lower).
-        adm_l[kay] = adkl[0]
+        adm_0[_adm_off(lnk, n2) + kay] = adkl[0]
 
         # Root to link: de novo calculation according to the equation in A4.1(b). It is
         # basically the distance between the upper and lower subtrees of the root.
-        adm_t[lnk] = 0.5 * (adm_t[tree[0, 0]] + adm_t[tree[0, 1]])
+        adm_0[lnk - 1] = 0.5 * (adm_0[tree[0, 0] - 1] + adm_0[tree[0, 1] - 1])
 
         # Iterate over all nodes but root (first in preorder). It is important to do
         # this in reverse preorder, such that the intermediates (see below) of all
         # descendants of a node are already calculated when they are used.
         for i in range(n - 1, 0, -1):
             a = order[i]
-            adm_a = &adm[a, 0]
+            off_a = _adm_off(a, n2)
 
             # Transfer distances between the node (lower) and k.
-            adm_a[kay] = diff = adkl[a]
-            cell = adm_t[a]
+            adm_0[off_a + kay] = diff = adkl[a]
+            cell = adm_0[a - 1]
 
             # Calculate the distance between the node (lower) and link (upper, with two
             # taxa (0 and k) added) using Eq. 8.
-            adm_l[a] = 0.5 * (diff + cell)
+            adm_0[off_a + lnk] = 0.5 * (diff + cell)
 
-            # Calculate this intermediate and store in `adkl`, such that it won't need
-            # to be repeatedly calculated in the loop below. `adkl` will be completely
-            # re-calculated by `_bal_avgdist_taxon`, so it is fine to use it to store
-            # intermediates.
+            # Store intermediate in `diffs` for reuse in the loop below.
             diffs[i] = diff - cell
 
             # Update depth (entire tree +1 deeper).
@@ -1540,7 +1482,7 @@ def _bal_avgdist_insert(
             # above. The order of iteration is not important.
             npot = npots[deg]
             for j in range(i + 1, i + sizes[a]):
-                adm_a[order[j]] += npot * diffs[j]
+                adm_0[_adm_idx(a, off_a, order[j], n2)] += npot * diffs[j]
 
             # NOTE: `npots[deg] * num` can be replaced with `xldexp(num, -deg)`, but
             # tests found the current method is faster.
@@ -1561,37 +1503,39 @@ def _bal_avgdist_insert(
     sizes[lnk] = size + 2
     deeps[lnk] = deep = deeps[tag]
     deeps[kay] = deeps[tag] = deep + 1
+    off_t = _adm_off(tag, n2)
 
     # Distance between k (lower) and link (upper) equals to that between k and the
     # upper subtree of target.
-    adm_l[kay] = adku[tag]
+    adm_0[_adm_off(lnk, n2) + kay] = adku[tag]
 
     # Distance between target (lower) and link (upper) needs to be calculated using the
     # equation in A4.1(c). Basically, it is the distance between the lower and upper
     # subtrees of the same target.
-    cell = adm[tag, sib] if tree[par, 0] == tag else adm[sib, tag]
-    adm_l[tag] = 0.5 * (cell + adm[par, tag])
+    cell = _get_adm(adm_0, n2, tag, sib)
+    adm_0[off_t + lnk] = 0.5 * (cell + _get_adm(adm_0, n2, par, tag))
 
     # Transfer pre-calculated distance between target (lower) and k (lower).
-    adm_t[kay] = adkl[tag]
+    adm_0[off_t + kay] = adkl[tag]
 
     ### Step 2: Distances within the clade below target. ###
 
     # Locate the clade below target (excluding target).
     for i in range(itag + size - 1, itag, -1):
         a = order[i]
-        adm_a = &adm[a, 0]
+        off_a = _adm_off(a, n2)
 
         # Transfer pre-calculated distance between k (lower) and any node within
         # the clade (lower).
-        adm_a[kay] = diff = adkl[a]
+        adm_0[off_a + kay] = diff = adkl[a]
 
         # Distance between any descendant (lower) and link (upper) equals to that to
         # target.
-        adm_l[a] = cell = adm_t[a]
+        idx_ta = off_t + a if tag < a else off_a + tag
+        adm_0[off_a + lnk] = cell = adm_0[idx_ta]
 
         # Calculate the distance between each descendant (lower) and target (upper).
-        adm_t[a] = 0.5 * (diff + cell)
+        adm_0[idx_ta] = 0.5 * (diff + cell)
 
         diffs[i] = diff - cell
         deeps[a] = deg = deeps[a] + 1
@@ -1600,7 +1544,7 @@ def _bal_avgdist_insert(
         # the distance between a (upper, with k) and b (lower).
         npot = npots[deg - deep]
         for j in range(i + 1, i + sizes[a]):
-            adm_a[order[j]] += npot * diffs[j]
+            adm_0[_adm_idx(a, off_a, order[j], n2)] += npot * diffs[j]
 
     ### Step 3: Distances among nodes outside the clade. ###
 
@@ -1612,89 +1556,64 @@ def _bal_avgdist_insert(
     while icur:
         cur = order[icur]
 
-        # Determine ancestor node and its pointer in `adm`.
+        # Determine ancestor node and its row offset in `adm`.
         ancs[lvl] = anc = tree[cur, 2]
-        ancx[lvl] = stride * anc
-        adm_r = &adm[anc, 0]
+        ancx[lvl] = off_r = _adm_off(anc, n2)
 
         # Transfer the pre-calculated distance between k and ancestor (upper).
-        adm_r[kay] = diff = adku[anc]
+        adm_0[off_r + kay] = diff = adku[anc]
 
         # Calculate the distance between link (lower, with k) and ancestor (upper).
-        cell = adm_r[tag]
-        adm_r[lnk] = 0.5 * (diff + cell)
+        cell = adm_0[off_r + tag if anc < tag else off_t + anc]
+        adm_0[off_r + lnk] = 0.5 * (diff + cell)
 
         # Calculate the distance between each previous ancestor (lower, with k)
         # and the current ancestor (upper).
         diff -= cell
         for i in range(lvl):
-            adm_r[ancs[i]] += npots_2[i] * diff
+            anc_j = ancs[i]
+            adm_0[off_r + anc_j if anc < anc_j else ancx[i] + anc] += npots_2[i] * diff
 
-        # Determine whether cousin is the right or left child of the shared ancestor.
-        # This helps to determine the order of coordinates of each distance to be
-        # updated. Basically, if the left child of parent is current, then current is
-        # left and cousin is right. In this case, coordinates are [current, cousin].
+        # Determine the preorder bounds of the cousin clade (right or left).
         if (lft := tree[anc, 0]) == cur:
-
-            # Determine the indices of ancestor and cousin in preorder. The current
-            # solution is awkward as it is separate from the determination process in
-            # tree, due to the lack of mapping from tree indices to preorder indices.
-
-            # Since current is left, parent is -1 from current, and right cousin is
-            # current + its size.
             ianc = icur - 1
             icuz = icur + s_cur
             s_cuz = sizes[order[icuz]]
-
-            # Locate the cousin clade descending from the ancestor (including cousin).
-            for i in range(icuz + s_cuz - 1, icuz - 1, -1):
-                a = order[i]
-                adm_a = &adm[a, 0]
-
-                # Transfer the pre-calculated distances between k and each descendant
-                # (lower).
-                adm_k[a] = diff = adkl[a]
-
-                # Calculate the distance between link (lower, with k) and each
-                # descendant (lower).
-                cell = adm_t[a]
-                adm_l[a] = 0.5 * (diff + cell)
-
-                diffs[i] = diff = diff - cell  # intermediate
-
-                # Calculate the distance between each previous ancestor (lower, with k
-                # and each descendant (lower).
-                for j in range(lvl):
-                    # This is equivalent to: adm[ancs[j], a] += ... but faster (maybe).
-                    adm_0[ancx[j] + a] += npots_2[j] * diff
-
-                # Calculate the distance between a (upper, with k) and each of its
-                # descendants (lower).
-                npot = npots[deeps[a] + deg]
-                for j in range(i + 1, i + sizes[a]):
-                    adm_a[order[j]] += npot * diffs[j]
-
-        # Cousin is left, and coordinates are [cousin, current]. Otherwise the same.
+            istart = icuz + s_cuz - 1
+            iend = icuz - 1
         else:
-
-            # ancestor index = current index - cousin size - 1
             s_cuz = sizes[lft]
             ianc = icur - s_cuz - 1
+            istart = ianc + s_cuz
+            iend = ianc
 
-            # This is equivalent to range(icuz + s_cuz - 1, icuz - 1, -1), in which
-            # icuz = ianc + 1.
-            for i in range(ianc + s_cuz, ianc, -1):
-                a = order[i]
-                adm_a = &adm[a, 0]
-                diff, cell = adkl[a], adm_a[tag]
-                adm_a[kay] = diff
-                adm_a[lnk] = 0.5 * (diff + cell)
-                diffs[i] = diff = diff - cell
-                for j in range(lvl):
-                    adm_a[ancs[j]] += npots_2[j] * diff
-                npot = npots[deeps[a] + deg]
-                for j in range(i + 1, i + sizes[a]):
-                    adm_a[order[j]] += npot * diffs[j]
+        # Locate the cousin clade descending from the ancestor (including cousin).
+        for i in range(istart, iend, -1):
+            a = order[i]
+            off_a = _adm_off(a, n2)
+
+            # Transfer the pre-calculated distances between k and each descendant
+            # (lower).
+            adm_0[off_a + kay] = diff = adkl[a]
+
+            # Calculate the distance between link (lower, with k) and each descendant
+            # (lower).
+            cell = adm_0[off_t + a if tag < a else off_a + tag]
+            adm_0[off_a + lnk] = 0.5 * (diff + cell)
+
+            diffs[i] = diff = diff - cell  # intermediate
+
+            # Calculate the distance between each previous ancestor (lower, with k)
+            # and each descendant (lower).
+            for j in range(lvl):
+                anc_j = ancs[j]
+                adm_0[off_a + anc_j if a < anc_j else ancx[j] + a] += npots_2[j] * diff
+
+            # Calculate the distance between a (upper, with k) and each of its
+            # descendants (lower).
+            npot = npots[deeps[a] + deg]
+            for j in range(i + 1, i + sizes[a]):
+                adm_0[_adm_idx(a, off_a, order[j], n2)] += npot * diffs[j]
 
         # level up
         icur = ianc
@@ -1785,7 +1704,7 @@ def _calc_pairs(
 def _bal_insert_plan(
     Py_ssize_t n,
     Py_ssize_t itag,
-    floating[:, ::1] adm,
+    floating[::1] adm,
     floating[:, ::1] adk,
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] order,
@@ -1870,14 +1789,10 @@ def _bal_insert_plan(
 
     cdef floating* adkl = &adk[0, 0]
     cdef floating* adku = &adk[1, 0]
+    cdef floating* adm_0 = &adm[0]
 
-    cdef floating* adm_t = &adm[tag, 0]
-    cdef floating* adm_l = &adm[lnk, 0]
-    cdef floating* adm_k = &adm[kay, 0]
-    cdef floating* adm_r
-    cdef floating* adm_a
-
-    cdef Py_ssize_t stride = adm.shape[1]
+    cdef Py_ssize_t n2 = 2 * order.shape[0] - 3
+    cdef Py_ssize_t off_t, off_r, off_a, idx_ta
 
     # Accumulative number of horizontal operations to be assigned to each node in the
     # spine. This number += (cousin size + 1) * (level - 1) at each node.
@@ -1913,17 +1828,18 @@ def _bal_insert_plan(
         # workload of entire tree (see below).
         oops[0] = pair - size + 1
 
-        adm_t[kay] = adku[0]
-        adm_l[kay] = adkl[0]
-        adm_t[lnk] = 0.5 * (adm_t[tree[0, 0]] + adm_t[tree[0, 1]])
+        adm_0[kay - 1] = adku[0]
+        adm_0[_adm_off(lnk, n2) + kay] = adkl[0]
+        adm_0[lnk - 1] = 0.5 * (adm_0[tree[0, 0] - 1] + adm_0[tree[0, 1] - 1])
 
         # Unlike the serial version, order is not important here.
         if flat:
             for i in range(1, n):
                 a = order[i]
-                diff, cell = adkl[a], adm_t[a]
-                adm[a, kay] = diff
-                adm_l[a] = 0.5 * (diff + cell)
+                off_a = _adm_off(a, n2)
+                diff, cell = adkl[a], adm_0[a - 1]
+                adm_0[off_a + kay] = diff
+                adm_0[off_a + lnk] = 0.5 * (diff + cell)
                 diffs[i] = diff - cell
                 deeps[a] += 1
                 # this +1 here is important; it cannot be postponed to `_insert_taxon`
@@ -1936,6 +1852,7 @@ def _bal_insert_plan(
     sizes[lnk] = size + 2
     deeps[lnk] = deep
     deeps[kay] = deeps[tag] = deep + 1
+    off_t = _adm_off(tag, n2)
 
     # Pairs of link = pairs of target clade + size of clade (vs. each node) + 1 (k)
     pairs[lnk] = pair + size + 1
@@ -1957,20 +1874,22 @@ def _bal_insert_plan(
 
     ### Step 1: Distances around the insertion point. ###
 
-    adm_l[kay] = adku[tag]
-    cell = adm_t[sib] if tree[par, 0] == tag else adm[sib, tag]
-    adm_l[tag] = 0.5 * (cell + adm[par, tag])
-    adm_t[kay] = adkl[tag]
+    adm_0[_adm_off(lnk, n2) + kay] = adku[tag]
+    cell = _get_adm(adm_0, n2, tag, sib)
+    adm_0[off_t + lnk] = 0.5 * (cell + _get_adm(adm_0, n2, par, tag))
+    adm_0[off_t + kay] = adkl[tag]
 
     ### Step 2: Distances within the clade below target. ###
 
     if flat:
         for i in range(itag + 1, itag + size):
             a = order[i]
-            diff, cell = adkl[a], adm_t[a]
-            adm[a, kay] = diff
-            adm_l[a] = cell
-            adm_t[a] = 0.5 * (diff + cell)
+            off_a = _adm_off(a, n2)
+            idx_ta = off_t + a if tag < a else off_a + tag
+            diff, cell = adkl[a], adm_0[idx_ta]
+            adm_0[off_a + kay] = diff
+            adm_0[off_a + lnk] = cell
+            adm_0[idx_ta] = 0.5 * (diff + cell)
             diffs[i] = diff - cell
             deeps[a] += 1
 
@@ -1981,9 +1900,9 @@ def _bal_insert_plan(
     while icur:
         cur = order[icur]
         ancs[lvl] = anc = tree[cur, 2]
-        ancx[lvl] = stride * anc
+        ancx[lvl] = off_r = _adm_off(anc, n2)
 
-        # Current is left, cousin is right
+        # Current is left, cousin is right.
         if (lft := tree[anc, 0]) == cur:
             ianc = icur - 1
             icuz = icur + sizes[cur]
@@ -1996,18 +1915,6 @@ def _bal_insert_plan(
             oops[ri] = s_cuz * lvl + pairs[cuz]
             ri += 1
 
-            # TODO: ops of right cousins is the same as that of regular nodes. Can this
-            # be skipped?
-
-            if flat:
-                for i in range(icuz, icuz + s_cuz):
-                    a = order[i]
-                    adm_a = &adm[a, 0]
-                    diff, cell = adkl[a], adm_t[a]
-                    adm_k[a] = diff
-                    adm_l[a] = 0.5 * (diff + cell)
-                    diffs[i] = diff - cell
-
         # Cousin is left, current is right.
         else:
             icuz = icur - sizes[lft]
@@ -2015,21 +1922,21 @@ def _bal_insert_plan(
             cuz = order[icuz]
             s_cuz = sizes[cuz]
 
-            if flat:
-                for i in range(icuz, icuz + s_cuz):
-                    a = order[i]
-                    adm_a = &adm[a, 0]
-                    diff, cell = adkl[a], adm_a[tag]
-                    adm_a[kay] = diff
-                    adm_a[lnk] = 0.5 * (diff + cell)
-                    diffs[i] = diff - cell
-
-        # Update ancestor node in the end (because we need `anc_i`).
         if flat:
-            adm_r = &adm[anc, 0]
-            diff, cell = adku[anc], adm_r[tag]
-            adm_r[kay] = diff
-            adm_r[lnk] = 0.5 * (diff + cell)
+            for i in range(icuz, icuz + s_cuz):
+                a = order[i]
+                off_a = _adm_off(a, n2)
+                diff = adkl[a]
+                cell = adm_0[off_t + a if tag < a else off_a + tag]
+                adm_0[off_a + kay] = diff
+                adm_0[off_a + lnk] = 0.5 * (diff + cell)
+                diffs[i] = diff - cell
+
+            # Update ancestor node in the end (because we need `anc_i`).
+            diff = adku[anc]
+            cell = adm_0[off_r + tag if anc < tag else off_t + anc]
+            adm_0[off_r + kay] = diff
+            adm_0[off_r + lnk] = 0.5 * (diff + cell)
             diffs[ianc] = diff - cell
 
         # Transfer upper distance to lower distance, which will be utilized later.
@@ -2247,7 +2154,7 @@ def _bal_avgdist_flat(
     Py_ssize_t itag,
     Py_ssize_t size,
     Py_ssize_t[::1] order,
-    floating[:, ::1] adm,
+    floating[::1] adm,
     floating[:, ::1] adk,
     floating[::1] diffs,
     Py_ssize_t[::1] deeps,
@@ -2256,77 +2163,68 @@ def _bal_avgdist_flat(
 
     This function traverses the tree once and updates the distances between each node
     and several special nodes (target, link, and new taxon). It also calculates an
-    intermediate variable, which must be completed before entering the nexted loop.
+    intermediate variable, which must be completed before entering the nested loop.
 
     This function is O(n), therefore less costly than `_bal_avgdist_nest`. It is only
     beneficial when the tree is sufficiently large (e.g., over 10k taxa).
 
     """
-    cdef Py_ssize_t i, a
+    cdef Py_ssize_t i, a, off_a, idx_ta
 
     cdef Py_ssize_t tag = order[itag]
     cdef Py_ssize_t lnk = n
     cdef Py_ssize_t kay = n + 1
 
     cdef Py_ssize_t iaft = itag + size
+    cdef Py_ssize_t n2 = 2 * order.shape[0] - 3
+    cdef Py_ssize_t off_t = _adm_off(tag, n2)
 
     cdef floating* adkl = &adk[0, 0]
+    cdef floating* adm_0 = &adm[0]
 
     cdef floating diff, cell
-
-    cdef floating* adm_t = &adm[tag, 0]
-    cdef floating* adm_l = &adm[lnk, 0]
-    cdef floating* adm_k = &adm[kay, 0]
-    cdef floating* adm_a
 
     # special case
     if itag == 0:
         for i in prange(1, n, nogil=True):
             a = order[i]
+            off_a = _adm_off(a, n2)
             diff = adkl[a]
-            cell = adm_t[a]
-            adm[a, kay] = diff
-            adm_l[a] = 0.5 * (diff + cell)
+            cell = adm_0[a - 1]
+            adm_0[off_a + kay] = diff
+            adm_0[off_a + lnk] = 0.5 * (diff + cell)
             diffs[i] = diff - cell
             deeps[a] += 1
 
     # regular case
     else:
         for i in prange(n, nogil=True):
+            if i == itag:
+                continue
             a = order[i]
+            off_a = _adm_off(a, n2)
             diff = adkl[a]
+            idx_ta = off_t + a if tag < a else off_a + tag
+            cell = adm_0[idx_ta]
+            adm_0[off_a + kay] = diff
 
-            # before target clade (ancestors and left cousins)
-            if i < itag:
-                adm_a = &adm[a, 0]
-                cell = adm_a[tag]
-                adm_a[kay] = diff
-                adm_a[lnk] = 0.5 * (diff + cell)
-                diffs[i] = diff - cell
+            # within target clade
+            if i > itag and i < iaft:
+                adm_0[off_a + lnk] = cell
+                adm_0[idx_ta] = 0.5 * (diff + cell)
+                deeps[a] += 1
 
-            # skip target
-            elif i > itag:
-                cell = adm_t[a]
+            # outside target clade (ancestors and left/right cousins)
+            else:
+                adm_0[off_a + lnk] = 0.5 * (diff + cell)
 
-                # within target clade
-                if i < iaft:
-                    adm[a, kay] = diff
-                    adm_l[a] = cell
-                    adm_t[a] = 0.5 * (diff + cell)
-                    deeps[a] += 1
-
-                # after target clade (right cousins)
-                else:
-                    adm_k[a] = diff
-                    adm_l[a] = 0.5 * (diff + cell)
-
-                diffs[i] = diff - cell
+            diffs[i] = diff - cell
 
 
 def _bal_avgdist_nest(
     Py_ssize_t itag,
     Py_ssize_t deep,
-    floating[:, ::1] adm,
+    floating[::1] adm,
     Py_ssize_t[::1] order,
     Py_ssize_t[::1] sizes,
     Py_ssize_t[::1] deeps,
@@ -2346,17 +2244,18 @@ def _bal_avgdist_nest(
     O(nlogn) and O(n^2). Therefore parallelization is desired.
 
     """
-    cdef Py_ssize_t a     # nodes as in tree
-    cdef Py_ssize_t i, j  # nodes as in order
+    cdef Py_ssize_t a, anc  # nodes as in tree
+    cdef Py_ssize_t i, j    # nodes as in order
     cdef Py_ssize_t size
+    cdef Py_ssize_t n2 = 2 * order.shape[0] - 3
+    cdef Py_ssize_t off_a
     cdef Py_ssize_t dep2 = deep - 2  # intermediate
     cdef Py_ssize_t ichu  # chunk index
     cdef Py_ssize_t iseg  # segment index
     cdef Py_ssize_t seg   # segment bound
 
     cdef floating npot, diff
-    cdef floating* adm_0 = &adm[0, 0]
-    cdef floating* adm_a
+    cdef floating* adm_0 = &adm[0]
     cdef floating* npots_2 = &npots[2]
 
     # number of branches from insertion point to shared ancestor
@@ -2373,16 +2272,11 @@ def _bal_avgdist_nest(
 
         for i in range(chunks[ichu], chunks[ichu + 1]):
             a = order[i]
-            adm_a = &adm[a, 0]
+            off_a = _adm_off(a, n2)
             diff = diffs[i]
 
-            # Current node is at or before target in preorder. This means two things:
-            # 1) It is before any ancestor lower than the ancestor shared between it
-            #    and target. Therefore, the horizontally filled cell coordinates must
-            #    be [a, anc].
-            # 2) Every segment start it encounters is target or an ancestor, which are
-            #    skipped during vertical filling.
-            # This `if` would cost little compute due to branch prediction.
+            # At or before target, every segment start is target or an ancestor,
+            # which is skipped during vertical filling.
             if i <= itag:
                 if i == seg:
                     lvl = lvls[iseg]
@@ -2394,21 +2288,12 @@ def _bal_avgdist_nest(
                     deg = 2 * lvl - dep2
 
                 # If not in spine, trigger vertical fill.
-                # NOTE: This `if` isn't good for branch prediction because tips (size
-                # = 1) are frequent. But removing `if` will add two array reads. Test
-                # suggests keeping the current code is fine.
                 elif (size := sizes[a]) > 1:
                     npot = npots[deeps[a] + deg]
                     for j in range(i + 1, i + size):
-                        adm_a[order[j]] += npot * diffs[j]
+                        adm_0[_adm_idx(a, off_a, order[j], n2)] += npot * diffs[j]
 
-                # horizontal fill is guaranteed
-                for j in range(lvl):
-                    adm_a[ancs[j]] += npots_2[j] * diff
-                    # adm_a[ancs[j]] += ldexp(diff, -2 - j)
-
-            # Current node is after target. This means: 1) Horizontal Cell coordinates
-            # are [anc, a]. 2) Segment starts are right cousins.
+            # After target, segment starts are right cousins and are vertically filled.
             else:
                 if i == seg:
                     lvl = lvls[iseg]
@@ -2416,15 +2301,15 @@ def _bal_avgdist_nest(
                     seg = segs[iseg]
                     deg = 2 * lvl - dep2
 
-                # both fills are guaranteed
                 if (size := sizes[a]) > 1:
                     npot = npots[deeps[a] + deg]
                     for j in range(i + 1, i + size):
-                        adm_a[order[j]] += npot * diffs[j]
+                        adm_0[_adm_idx(a, off_a, order[j], n2)] += npot * diffs[j]
 
-                for j in range(lvl):
-                    adm_0[ancx[j] + a] += npots_2[j] * diff
-                    # adm_0[ancx[j] + a] += ldexp(diff, -2 - j)
+            # horizontal fill (identical for left and right in node-ID condensed `adm`)
+            for j in range(lvl):
+                anc = ancs[j]
+                adm_0[off_a + anc if a < anc else ancx[j] + a] += npots_2[j] * diff
 
 
 def _insert_taxon(
