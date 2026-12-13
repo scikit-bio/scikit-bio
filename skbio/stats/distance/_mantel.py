@@ -202,6 +202,7 @@ def mantel(
     lookup: dict[str, str] | None = None,
     seed: SeedLike | None = None,
     engine: str | None = None,
+    validate: bool = True,
 ) -> tuple[float, float, int]:
     r"""Compute correlation between distance matrices using the Mantel test.
 
@@ -297,6 +298,15 @@ def mantel(
         otherwise Cython. See :ref:`compute_engines` for details and requirements.
 
         .. versionadded:: 0.7.4
+    validate : bool, optional
+        If ``True`` (default), validate `x` and `y` when constructing
+        ``DistanceMatrix`` instances from ``array_like`` inputs (e.g.,
+        checking symmetry and hollowness). Set to ``False`` to skip
+        validation when inputs are known to be valid or contain minor
+        floating-point asymmetry. Ignored if `x` and `y` are already
+        ``DistanceMatrix`` instances.
+
+        .. versionadded:: 0.7.5
 
     Returns
     -------
@@ -549,11 +559,11 @@ def mantel(
     # (the fallback above). A non-NumPy DistanceMatrix is materialized on the host
     # here (SciPy's kendalltau is host-only, and _order_dms runs on host).
     if x_is_xp:
-        x = DistanceMatrix(_get_array(x.data, to_numpy=True), x.ids)
+        x = DistanceMatrix(_get_array(x.data, to_numpy=True), x.ids, validate=validate)
     if y_is_xp:
-        y = DistanceMatrix(_get_array(y.data, to_numpy=True), y.ids)
+        y = DistanceMatrix(_get_array(y.data, to_numpy=True), y.ids, validate=validate)
 
-    x, y = _order_dms(x, y, strict=strict, lookup=lookup)
+    x, y = _order_dms(x, y, strict=strict, lookup=lookup, validate=validate)
 
     n = x.shape[0]
     if n < 3:
@@ -928,6 +938,7 @@ def pwmantel(
     strict: bool = True,
     lookup: dict[str, str] | None = None,
     seed: SeedLike | None = None,
+    validate: bool = True,
 ) -> pd.DataFrame:
     """Run Mantel tests for every pair of given distance matrices.
 
@@ -964,6 +975,11 @@ def pwmantel(
         :func:`details <skbio.util.get_rng>`.
 
         .. versionadded:: 0.6.3
+    validate : bool, optional
+        Validation of ``array_like`` distance matrices. See ``mantel``
+        function for more details.
+
+        .. versionadded:: 0.7.5
 
     Returns
     -------
@@ -1069,6 +1085,7 @@ def pwmantel(
             strict=strict,
             lookup=lookup,
             seed=rng,
+            validate=validate,
         )
 
         results[i] = (xlabel, ylabel, stat, p_val, n, method, permutations, alternative)
@@ -1076,7 +1093,7 @@ def pwmantel(
     return pd.DataFrame.from_records(results, index=("dm1", "dm2"))
 
 
-def _order_dms(x, y, strict=True, lookup=None):
+def _order_dms(x, y, strict=True, lookup=None, validate=True):
     """Intersect distance matrices and put them in the same order."""
     x_is_dm = isinstance(x, DistanceMatrix)
     y_is_dm = isinstance(y, DistanceMatrix)
@@ -1112,8 +1129,8 @@ def _order_dms(x, y, strict=True, lookup=None):
                 "ID lookup can only be provided if inputs are DistanceMatrix instances."
             )
 
-        x = DistanceMatrix(x)
-        y = DistanceMatrix(y)
+        x = DistanceMatrix(x, validate=validate)
+        y = DistanceMatrix(y, validate=validate)
 
         if x.shape != y.shape:
             raise ValueError("Distance matrices must have the same shape.")
