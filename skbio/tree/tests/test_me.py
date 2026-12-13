@@ -11,6 +11,7 @@ from heapq import heapify
 
 import numpy as np
 import numpy.testing as npt
+from scipy.spatial.distance import squareform
 
 from skbio import DistanceMatrix, TreeNode
 from skbio.util import get_data_path
@@ -18,6 +19,7 @@ from skbio.tree._me import (
     gme,
     bme,
     nni,
+    _cond_n,
     _to_treenode,
     _from_treenode,
     _root_from_treenode,
@@ -46,6 +48,7 @@ from skbio.tree._c_me import (
     _ols_lengths,
     _ols_lengths_d2,
     _bal_lengths,
+    _bal_lengths_c,
     _ols_min_branch_d2,
     _bal_min_branch,
     _bal_min_branch_p,
@@ -1032,52 +1035,53 @@ class MeTests(TestCase):
 
     def test_avgdist_matrix(self):
         """Calculate an average distance matrix."""
-        # Test if the algorithm produces the same result as the native method does.
+        # Test if the algorithm produces the same result as the naive method does
+        # (condensed upper triangle).
         dm, tree, order, tacts = self.dm1, self.tree1, self.preodr1, self.tacts1
         n = tree.shape[0]
-        obs = np.zeros((n, n), dtype=float)
+        obs = np.zeros(_cond_n(n), dtype=float)
         _avgdist_matrix(obs, dm, tree, order, tacts)
         exp = np.zeros((n, n), dtype=float)
         _avgdist_matrix_naive(exp, dm, tree, order, tacts)
-        npt.assert_allclose(obs, exp)
+        npt.assert_allclose(obs, squareform(exp, checks=False))
 
-        # make sure all cells are populated
-        _avgdist_matrix(obs := np.full((n, n), np.nan), dm, tree, order, tacts)
-        np.fill_diagonal(obs, 0)
-        _avgdist_matrix_naive(exp := np.zeros((n, n)), dm, tree, order, tacts)
-        npt.assert_allclose(obs, exp)
+        # make sure all condensed cells are populated
+        _avgdist_matrix(obs := np.full(_cond_n(n), np.nan), dm, tree, order, tacts)
+        npt.assert_allclose(obs, squareform(exp, checks=False))
 
         # incomplete tree
         tree, order, tacts = self.tree1m1, self.preodr1m1, self.tacts1m1
-        _avgdist_matrix(obs := np.zeros((n, n)), dm, tree, order, tacts)
+        n_act = tacts[0] * 2 - 1
+        _avgdist_matrix(obs := np.zeros(_cond_n(n_act)), dm, tree, order, tacts)
         _avgdist_matrix_naive(exp := np.zeros((n, n)), dm, tree, order, tacts)
-        npt.assert_allclose(obs, exp)
+        npt.assert_allclose(obs, squareform(exp[:n_act, :n_act], checks=False))
 
         # example 1 v2
         tree, order, tacts = self.tree1v2, self.preodr1v2, self.tacts1v2
-        _avgdist_matrix(obs := np.zeros((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(obs := np.zeros(_cond_n(n)), dm, tree, order, tacts)
         _avgdist_matrix_naive(exp := np.zeros((n, n)), dm, tree, order, tacts)
-        npt.assert_allclose(obs, exp)
+        npt.assert_allclose(obs, squareform(exp, checks=False))
 
         # example 2 (complete)
         dm, tree, order, tacts = self.dm2, self.tree2, self.preodr2, self.tacts2
         n = tree.shape[0]
-        _avgdist_matrix(obs := np.zeros((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(obs := np.zeros(_cond_n(n)), dm, tree, order, tacts)
         _avgdist_matrix_naive(exp := np.zeros((n, n)), dm, tree, order, tacts)
-        npt.assert_allclose(obs, exp)
+        npt.assert_allclose(obs, squareform(exp, checks=False))
 
         # example 3 (incomplete)
         dm, tree, order, tacts = self.dm3, self.tree3, self.preodr3, self.tacts3
         n = tree.shape[0]
-        _avgdist_matrix(obs := np.zeros((n, n)), dm, tree, order, tacts)
+        n_act = tacts[0] * 2 - 1
+        _avgdist_matrix(obs := np.zeros(_cond_n(n_act)), dm, tree, order, tacts)
         _avgdist_matrix_naive(exp := np.zeros((n, n)), dm, tree, order, tacts)
-        npt.assert_allclose(obs, exp)
+        npt.assert_allclose(obs, squareform(exp[:n_act, :n_act], checks=False))
 
     def test_bal_avgdist_matrix(self):
         """Calculate a balanced average distance matrix."""
         dm, tree, order, sizes = self.dm1, self.tree1, self.preodr1, self.sizes1
         n = sizes[0]
-        _bal_avgdist_matrix(obs := np.zeros((n, n)), dm, tree, order, sizes)
+        _bal_avgdist_matrix(obs := np.zeros(_cond_n(n)), dm, tree, order, sizes)
         exp = np.array([
             [ 0.  ,  5.  ,  8.75,  9.  ,  8.5 ,  8.  ,  9.  ],
             [ 5.  ,  0.  ,  9.75, 10.  ,  9.5 ,  9.  , 10.  ],
@@ -1087,15 +1091,14 @@ class MeTests(TestCase):
             [ 8.  ,  9.  ,  8.5 ,  7.  ,  7.75,  0.  ,  3.  ],
             [ 9.  , 10.  ,  9.5 ,  8.  ,  8.75,  3.  ,  0.  ],
         ])
-        npt.assert_allclose(obs, exp)
+        npt.assert_allclose(obs, squareform(exp, checks=False))
 
-        _bal_avgdist_matrix(obs := np.full((n, n), np.nan), dm, tree, order, sizes)
-        np.fill_diagonal(obs, 0)
-        npt.assert_allclose(obs, exp)
+        _bal_avgdist_matrix(obs := np.full(_cond_n(n), np.nan), dm, tree, order, sizes)
+        npt.assert_allclose(obs, squareform(exp, checks=False))
 
         dm, tree, order, sizes = self.dm3, self.tree3, self.preodr3, self.sizes3
         n = sizes[0]
-        _bal_avgdist_matrix(obs := np.zeros((n, n)), dm, tree, order, sizes)
+        _bal_avgdist_matrix(obs := np.zeros(_cond_n(n)), dm, tree, order, sizes)
         exp = np.array([
             [0.   , 1.607, 1.645, 1.69 , 1.524, 1.687, 1.604, 1.661, 1.72 ],
             [1.607, 0.   , 0.965, 1.362, 1.211, 1.475, 0.455, 1.328, 1.395],
@@ -1107,7 +1110,7 @@ class MeTests(TestCase):
             [1.661, 1.328, 0.995, 0.895, 0.463, 1.484, 0.506, 0.   , 0.712],
             [1.72 , 1.395, 1.071, 0.995, 0.596, 1.523, 0.618, 0.712, 0.   ],
         ])
-        npt.assert_array_equal(obs.round(3), exp)
+        npt.assert_array_equal(obs.round(3), squareform(exp, checks=False))
 
     def test_avgdist_taxon_naive(self):
         """Calculate taxon-to-subtree average distances using a naive method."""
@@ -1216,7 +1219,10 @@ class MeTests(TestCase):
         ran_ = np.arange(n)
 
         # get distant-2 values from the full matrix
-        _avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, tacts)
+        n_act = n - 2
+        _avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, tacts)
+        adm = np.zeros((n, n))
+        adm[:n_act, :n_act] = squareform(adm_c)
         ad2 = np.ascontiguousarray(
             np.vstack([adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]])
         )
@@ -1230,7 +1236,8 @@ class MeTests(TestCase):
 
             # insert taxon and calculate full matrix
             _insert_taxon(k, i, tacts_[order_[i]] * 2 - 1, tree_, order_)
-            _avgdist_matrix(adm := np.zeros((n, n)), dm, tree_, order_, tacts_)
+            _avgdist_matrix(adm_c := np.zeros(_cond_n(n)), dm, tree_, order_, tacts_)
+            adm = squareform(adm_c)
             exp = np.ascontiguousarray(
                 np.vstack([adm[ran_, tree_[ran_, 3]], adm[ran_, tree_[ran_, 2]]])
             )
@@ -1289,7 +1296,10 @@ class MeTests(TestCase):
         )
         n = tree.shape[0]
         m = dm.shape[0] - 1
-        _bal_avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, sizes)
+        n_act = n - 2
+        _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, sizes)
+        adm = np.zeros((n, n))
+        adm[:n_act, :n_act] = squareform(adm_c)
         _half_adm(adm, order, n - 2)
         _bal_avgdist_taxon(n - 2, m, dm, adk := np.zeros((2, n)), tree, order)
         npots = 2.0 ** -np.arange(m)
@@ -1306,7 +1316,9 @@ class MeTests(TestCase):
             )
             # insert taxon and calculate full matrix
             _insert_taxon(m, i, sizes_[order_[i]], tree_, order_)
-            _bal_avgdist_matrix(exp := np.zeros((n, n)), dm, tree_, order_, sizes_)
+            exp_c = np.zeros(_cond_n(n))
+            _bal_avgdist_matrix(exp_c, dm, tree_, order_, sizes_)
+            exp = squareform(exp_c)
             _half_adm(exp, order_, n)
 
             npt.assert_allclose(obs, exp)
@@ -1591,7 +1603,7 @@ class MeTests(TestCase):
         # tree.
         dm, tree, order, tacts = self.dm1, self.tree1, self.preodr1, self.tacts1
         n = tree.shape[0]
-        _avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(adm := np.zeros(_cond_n(n)), dm, tree, order, tacts)
         _ols_lengths(obs := np.zeros(n), adm, tree, tacts)
         npt.assert_allclose(obs, self.lens1)
 
@@ -1599,7 +1611,7 @@ class MeTests(TestCase):
         # original tree.
         dm, tree, order, tacts = self.dm2, self.tree2, self.preodr2, self.tacts2
         n = tree.shape[0]
-        _avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(adm := np.zeros(_cond_n(n)), dm, tree, order, tacts)
         _ols_lengths(obs := np.zeros(n), adm, tree, tacts)
         exp = np.array([
             0.91769, 0.76891, 0.42026875, 0.35793125, 0.04316597, 0.28054444,
@@ -1613,22 +1625,24 @@ class MeTests(TestCase):
         dm, tree, order, tacts = self.dm1, self.tree1, self.preodr1, self.tacts1
         n = tree.shape[0]
         ran_ = np.arange(n)
-        _avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(adm_c := np.zeros(_cond_n(n)), dm, tree, order, tacts)
+        adm = squareform(adm_c)
         ad2 = np.ascontiguousarray(
             np.vstack([adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]]))
         _ols_lengths_d2(obs := np.zeros(n), ad2, tree, tacts)
-        _ols_lengths(exp := np.zeros(n), adm, tree, tacts)
+        _ols_lengths(exp := np.zeros(n), adm_c, tree, tacts)
         npt.assert_allclose(obs, exp)
 
         # example 2
         dm, tree, order, tacts = self.dm2, self.tree2, self.preodr2, self.tacts2
         n = tree.shape[0]
         ran_ = np.arange(n)
-        _avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(adm_c := np.zeros(_cond_n(n)), dm, tree, order, tacts)
+        adm = squareform(adm_c)
         ad2 = np.ascontiguousarray(
             np.vstack([adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]]))
         _ols_lengths_d2(obs := np.zeros(n), ad2, tree, tacts)
-        _ols_lengths(exp := np.zeros(n), adm, tree, tacts)
+        _ols_lengths(exp := np.zeros(n), adm_c, tree, tacts)
         npt.assert_allclose(obs, exp)
 
     def test_bal_lengths(self):
@@ -1637,18 +1651,22 @@ class MeTests(TestCase):
         # same branch lengths.
         dm, tree, order, sizes = self.dm1, self.tree1, self.preodr1, self.sizes1
         n = sizes[0]
-        _bal_avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, sizes)
-        _bal_lengths(obs := np.zeros(n), adm, tree)
+        _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n)), dm, tree, order, sizes)
+        _bal_lengths(obs := np.zeros(n), squareform(adm_c), tree)
+        npt.assert_allclose(obs, self.lens1)
+        _bal_lengths_c(obs := np.zeros(n), adm_c, tree)
         npt.assert_allclose(obs, self.lens1)
 
         # Example 2: Also slightly different from the original branch lengths.
         dm, tree, order, sizes = self.dm2, self.tree2, self.preodr2, self.sizes2
         n = sizes[0]
-        _bal_avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, sizes)
-        _bal_lengths(obs := np.zeros(n), adm, tree)
+        _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n)), dm, tree, order, sizes)
+        _bal_lengths(obs := np.zeros(n), squareform(adm_c), tree)
         exp = np.array([
             0.92853125, 0.75806875, 0.41086875, 0.36733125, 0.04648125, 0.28469375,
             0.02695625, 0.15393125, 0.03981875, 0.11678125, 0.15241875])
+        npt.assert_allclose(obs, exp)
+        _bal_lengths_c(obs := np.zeros(n), adm_c, tree)
         npt.assert_allclose(obs, exp)
 
     def test_ols_min_branch_d2(self):
@@ -1656,9 +1674,12 @@ class MeTests(TestCase):
         # Test if result matches ground truth.
         dm, tree, order, tacts = self.dm1, self.tree1m1, self.preodr1m1, self.tacts1m1
         n = tree.shape[0]
+        n_act = n - 2
         k = dm.shape[0] - 1
         ran_ = np.arange(n)
-        _avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, tacts)
+        adm = np.zeros((n, n))
+        adm[:n_act, :n_act] = squareform(adm_c)
         ad2 = np.ascontiguousarray(np.vstack([
             adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]]))
         _avgdist_taxon(adk := np.zeros((2, n)), k, dm, tree, order, tacts)
@@ -1671,9 +1692,12 @@ class MeTests(TestCase):
         # Test if result matches that calculated from the entire tree.
         dm, tree, order, tacts = self.dm3, self.tree3, self.preodr3, self.tacts3
         n = tree.shape[0]
+        n_act = n - 2
         k = dm.shape[0] - 1
         ran_ = np.arange(n)
-        _avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, tacts)
+        adm = np.zeros((n, n))
+        adm[:n_act, :n_act] = squareform(adm_c)
         ad2 = np.ascontiguousarray(
             np.vstack([adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]])
         )
@@ -1682,13 +1706,13 @@ class MeTests(TestCase):
 
         # For each branch, insert taxon, calculate full matrix, then calculate and sum
         # all branch lengths. The difference between each sum and the sum by the root
-        # branch is the length change value calculated by the algorithm. 
+        # branch is the length change value calculated by the algorithm.
         exp = np.zeros(n)
         for i in range(n - 2):
             size = tacts[order[i]] * 2 - 1
             _insert_taxon(k, i, size, tree_ := tree.copy(), order_ := order.copy())
             _calc_tacts(n, tree_, order_, tacts_ := np.empty(n, dtype=int))
-            _avgdist_matrix(adm := np.zeros((n, n)), dm, tree_, order_, tacts_)
+            _avgdist_matrix(adm := np.zeros(_cond_n(n)), dm, tree_, order_, tacts_)
             _ols_lengths(lens := np.zeros(n), adm, tree_, tacts_)
             exp[order[i]] = lens.sum()
         exp[:n - 2] -= exp[0]
@@ -1702,8 +1726,11 @@ class MeTests(TestCase):
         dm = self.dm1
         tree, order, sizes = self.tree1m1, self.preodr1m1, self.sizes1m1
         n = tree.shape[0]
+        n_act = n - 2
         k = dm.shape[0] - 1
-        _bal_avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, sizes)
+        _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, sizes)
+        adm = np.zeros((n, n))
+        adm[:n_act, :n_act] = squareform(adm_c)
         _bal_avgdist_taxon(n - 2, k, dm, adk := np.zeros((2, n)), tree, order)
         res = _bal_min_branch(n - 2, obs := np.zeros(n), adm, adk, tree, order)
         self.assertEqual(res, 4)
@@ -1714,8 +1741,11 @@ class MeTests(TestCase):
         # Test if result matches that calculated from the entire tree.
         dm, tree, order, sizes = self.dm3, self.tree3, self.preodr3, self.sizes3
         n = tree.shape[0]
+        n_act = n - 2
         k = dm.shape[0] - 1
-        _bal_avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, sizes)
+        _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, sizes)
+        adm = np.zeros((n, n))
+        adm[:n_act, :n_act] = squareform(adm_c)
         _bal_avgdist_taxon(n - 2, k, dm, adk := np.zeros((2, n)), tree, order)
         res = _bal_min_branch(n - 2, obs := np.zeros(n), adm, adk, tree, order)
         exp = np.zeros(n)
@@ -1723,8 +1753,9 @@ class MeTests(TestCase):
             size = sizes[order[i]]
             _insert_taxon(k, i, size, tree_ := tree.copy(), order_ := order.copy())
             _calc_sizes(n, tree_, order_, sizes_ := np.empty(n, dtype=int))
-            _bal_avgdist_matrix(adm := np.zeros((n, n)), dm, tree_, order_, sizes_)
-            _bal_lengths(lens := np.zeros(n), adm, tree_)
+            adm_c = np.zeros(_cond_n(n))
+            _bal_avgdist_matrix(adm_c, dm, tree_, order_, sizes_)
+            _bal_lengths_c(lens := np.zeros(n), adm_c, tree_)
             exp[order[i]] = lens.sum()
         exp[:n - 2] -= exp[0]
 
@@ -1737,8 +1768,11 @@ class MeTests(TestCase):
         dm = self.dm1
         tree, order, sizes = self.tree1m1, self.preodr1m1, self.sizes1m1
         n = tree.shape[0]
+        n_act = n - 2
         k = dm.shape[0] - 1
-        _bal_avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, sizes)
+        _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, sizes)
+        adm = np.zeros((n, n))
+        adm[:n_act, :n_act] = squareform(adm_c)
         _bal_avgdist_taxon(n - 2, k, dm, adk := np.zeros((2, n)), tree, order)
 
         # additional preparations
@@ -1917,19 +1951,21 @@ class MeTests(TestCase):
         dm, tree, order, index, tacts = (
             self.dm1, self.tree1, self.preodr1, self.preidx1, self.tacts1)
         n = tree.shape[0]
+        nc = _cond_n(n)
         stack = np.full(n, 0)
-        _avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(adm := np.zeros(nc), dm, tree, order, tacts)
         _swap_branches(2, 1, tree, order, index, stack, tacts=tacts)
         _avgdist_swap(index[2], 1, obs := adm.copy(), tree, order, tacts)
-        _avgdist_matrix(exp := np.zeros((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(exp := np.zeros(nc), dm, tree, order, tacts)
         npt.assert_allclose(obs, exp)
 
         # example 4: all possible swaps
         dm, tree, order, index, tacts = (
             self.dm4, self.tree4, self.preodr4, self.preidx4, self.tacts4)
         n = tree.shape[0]
+        nc = _cond_n(n)
         stack = np.full(n, 0)
-        _avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(adm := np.zeros(nc), dm, tree, order, tacts)
         for node in range(1, n):
             if tree[node, 0] == 0:  # omit tips
                 continue
@@ -1941,7 +1977,7 @@ class MeTests(TestCase):
                 _avgdist_swap(
                     index_[node], side, obs := adm.copy(), tree_, order_, tacts_)
                 _avgdist_matrix(
-                    exp := np.zeros((n, n)), dm, tree_, order_, tacts_)
+                    exp := np.zeros(nc), dm, tree_, order_, tacts_)
                 npt.assert_allclose(obs, exp)
 
     def test_bal_avgdist_swap(self):
@@ -1954,13 +1990,16 @@ class MeTests(TestCase):
             self.dm1, self.tree1, self.preodr1, self.preidx1, self.sizes1, self.deeps1
         )
         n = tree.shape[0]
+        nc = _cond_n(n)
+        diffs = np.zeros(n)
         stack = np.full(n, 0)
         npots = np.ldexp(1.0, -np.arange((n + 1) // 2))
-        _bal_avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, sizes)
+        _bal_avgdist_matrix(adm := np.zeros(nc), dm, tree, order, sizes)
         _swap_branches(2, 1, tree, order, index, stack, sizes=sizes, deeps=deeps)
         _bal_avgdist_swap(
-            obs := adm.copy(), 2, 1, tree, order, index, sizes, deeps, npots, stack)
-        _bal_avgdist_matrix(exp := np.zeros((n, n)), dm, tree, order, sizes)
+            obs := adm.copy(), 2, 1, tree, order, index, sizes, deeps, diffs, npots,
+            stack)
+        _bal_avgdist_matrix(exp := np.zeros(nc), dm, tree, order, sizes)
         npt.assert_allclose(obs, exp)
 
         # example 4: all possible swaps
@@ -1968,9 +2007,11 @@ class MeTests(TestCase):
             self.dm4, self.tree4, self.preodr4, self.preidx4, self.sizes4, self.deeps4
         )
         n = tree.shape[0]
+        nc = _cond_n(n)
+        diffs = np.zeros(n)
         stack = np.full(n, 0)
         npots = np.ldexp(1.0, -np.arange((n + 1) // 2))
-        _bal_avgdist_matrix(adm := np.zeros((n, n)), dm, tree, order, sizes)
+        _bal_avgdist_matrix(adm := np.zeros(nc), dm, tree, order, sizes)
         for node in range(1, n):
             if tree[node, 0] == 0:
                 continue
@@ -1983,8 +2024,8 @@ class MeTests(TestCase):
                     deeps=deeps_)
                 _bal_avgdist_swap(
                     obs := adm.copy(), node, side, tree_, order_, index_, sizes_,
-                    deeps_, npots, stack)
-                _bal_avgdist_matrix(exp := np.zeros((n, n)), dm, tree_, order_, sizes_)
+                    deeps_, diffs, npots, stack)
+                _bal_avgdist_matrix(exp := np.zeros(nc), dm, tree_, order_, sizes_)
                 npt.assert_allclose(obs, exp)
 
     def test_ols_all_swaps(self):
@@ -1992,7 +2033,7 @@ class MeTests(TestCase):
         dm, tree, order, index, tacts = (
             self.dm4, self.tree4, self.preodr4, self.preidx4, self.tacts4)
         n = tree.shape[0]
-        _avgdist_matrix(adm := np.empty((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(adm := np.empty(_cond_n(n)), dm, tree, order, tacts)
         _ols_lengths(lens := np.empty(n), adm, tree, tacts)
         lensum = lens.sum()
 
@@ -2023,7 +2064,7 @@ class MeTests(TestCase):
         dm, tree, order, index, tacts = (
             self.dm4, self.tree4, self.preodr4, self.preidx4, self.tacts4)
         n = tree.shape[0]
-        _avgdist_matrix(adm := np.empty((n, n)), dm, tree, order, tacts)
+        _avgdist_matrix(adm := np.empty(_cond_n(n)), dm, tree, order, tacts)
         sides = np.empty(n, dtype=int)
         _ols_all_swaps(lens := np.empty(n), adm, tree, tacts, sides)
         heap = [(lens[i], i, sides[i]) for i in np.flatnonzero(lens)]
@@ -2054,8 +2095,8 @@ class MeTests(TestCase):
         )
         n = tree.shape[0]
         npots = np.ldexp(1.0, -np.arange((n + 1) // 2))
-        _bal_avgdist_matrix(adm := np.empty((n, n)), dm, tree, order, sizes)
-        _bal_lengths(lens := np.empty(n), adm, tree)
+        _bal_avgdist_matrix(adm := np.empty(_cond_n(n)), dm, tree, order, sizes)
+        _bal_lengths_c(lens := np.empty(n), adm, tree)
         lensum = lens.sum()
 
         nodes = np.flatnonzero(tree[1:, 0]) + 1
@@ -2067,6 +2108,7 @@ class MeTests(TestCase):
         exp = np.array([0, 0.9407, 0.06885, 0])
         npt.assert_allclose(gains, exp)
 
+        diffs = np.empty(n, dtype=float)
         stack = np.full(n, 0)
         for branch in range(nb):
             if gains[branch] == 0:
@@ -2078,8 +2120,8 @@ class MeTests(TestCase):
                 node, side, tree_, order_, index_, stack, sizes=sizes_, deeps=deeps_)
             _bal_avgdist_swap(
                 adm_ := adm.copy(), node, side, tree_, order_, index_, sizes_, deeps_,
-                npots, stack)
-            _bal_lengths(lens_ := np.empty(n), adm_, tree_)
+                diffs, npots, stack)
+            _bal_lengths_c(lens_ := np.empty(n), adm_, tree_)
 
             # The algorithm omits factor 0.25, therefore we need to x4 here.
             self.assertAlmostEqual(gains[branch], 4 * (lensum - lens_.sum()))

@@ -124,6 +124,7 @@ from ._c_me import (
     _ols_lengths,
     _ols_lengths_d2,
     _bal_lengths,
+    _bal_lengths_c,
     _ols_min_branch_d2,
     _bal_min_branch,
     _bal_min_branch_p,
@@ -1073,8 +1074,8 @@ def _fastnni(dm, tree, order, lens):
     # intermediate array
     stack = np.empty(n, dtype=int)
 
-    # Calculate average distances between all pairs of subtrees.
-    adm = np.empty((n, n), dtype=dtype)
+    # Calculate average distances between all pairs of subtrees (condensed upper).
+    adm = np.empty(_cond_n(n), dtype=dtype)
     _avgdist_matrix(adm, dm, tree, order, tacts)
 
     # Calculate length changes of all possible swaps.
@@ -1158,13 +1159,15 @@ def _bnni(dm, tree, order, lens):
     # child side (left: 0, right: 1) of each node to swap
     sides = np.empty(nb, dtype=int)
 
-    # Calculate balanced average distances between all pairs of subtrees.
-    adm = np.empty((n, n), dtype=dtype)
+    # Calculate balanced average distances between all pairs of subtrees
+    # (condensed upper).
+    adm = np.empty(_cond_n(n), dtype=dtype)
     _bal_avgdist_matrix(adm, dm, tree, order, sizes)
 
     # Pre-calculate negative powers of 2.
     npots = np.ldexp(dtype.type(1.0), -np.arange(m))
 
+    diffs = np.empty(n, dtype=dtype)
     stack = np.empty(n, dtype=int)
 
     # Iteratively swap branches until there is no more beneficial swap.
@@ -1185,11 +1188,16 @@ def _bnni(dm, tree, order, lens):
 
         # Update balanced average distances after swapping.
         _bal_avgdist_swap(
-            adm, target, side, tree, order, index, sizes, deeps, npots, stack
+            adm, target, side, tree, order, index, sizes, deeps, diffs, npots, stack
         )
 
     # Calculate branch lengths using a balanced framework.
-    _bal_lengths(lens, adm, tree)
+    _bal_lengths_c(lens, adm, tree)
+
+
+def _cond_n(n):
+    """Calculate the number of elements in a condensed symmetric matrix."""
+    return n * (n - 1) // 2
 
 
 def _to_treenode(tree, taxa, lens=None, unroot=False):

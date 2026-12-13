@@ -45,6 +45,36 @@ def _get_num_threads():
     return _get_max_threads()
 
 
+cdef inline Py_ssize_t _adm_off(
+    Py_ssize_t u,
+    Py_ssize_t n2,
+) noexcept nogil:
+    """Calculate row offset for condensed upper-triangular `adm`."""
+    return ((u * (n2 - u)) >> 1) - 1
+
+
+cdef inline Py_ssize_t _adm_idx(
+    Py_ssize_t a,
+    Py_ssize_t off_a,
+    Py_ssize_t b,
+    Py_ssize_t n2,
+) noexcept nogil:
+    """Locate index of pair (a, b) given precomputed row offset of `a`."""
+    return off_a + b if a < b else _adm_off(b, n2) + a
+
+
+cdef inline floating _get_adm(
+    floating* adm,
+    Py_ssize_t n2,
+    Py_ssize_t a,
+    Py_ssize_t b,
+) noexcept nogil:
+    """Read an entry from condensed upper-triangular `adm` (u < v)."""
+    if a < b:
+        return adm[_adm_off(a, n2) + b]
+    return adm[_adm_off(b, n2) + a]
+
+
 # cdef inline floating xldexp(floating x, int exp) noexcept nogil:
 #     """Calculate power of 2.
 
@@ -132,7 +162,7 @@ def _postorder(
 
 
 def _avgdist_matrix(
-    floating[:, ::1] adm,
+    floating[::1] adm,
     floating[:, ::1] dm,
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] order,
@@ -140,8 +170,10 @@ def _avgdist_matrix(
 ):
     r"""Calculate a matrix of average distances between all pairs of subtrees.
 
-    This function will update adm, a float array of (n, n) representing pairwise
-    distances between all nodes (tips, internal nodes and the root) in the tree.
+    This function will update `adm`, a condensed 1-D float array of length
+    ``n * (n - 1) // 2`` storing the strict upper triangle (``u < v`` in node ID,
+    row-major, matching SciPy's ``squareform``) of pairwise distances between all nodes
+    (tips, internal nodes and the root) in the tree.
 
     Implemented according to Appendix 4 of Desper and Gascuel (2002). Basically, this
     algorithm traverses the tree and calculates the average distance between each pair
@@ -163,25 +195,23 @@ def _avgdist_matrix(
     as in (`_bal`)`_avgdist_insert`, index is provided here to save compute since this
     operation needs to be done for every node in the tree.
 
-    TODO: It might be possible to only fill half of the matrix (upper or lower
-    triangle). Same for other functions, especially those in BME.
-
     """
     cdef Py_ssize_t i, j, icur, isib
     cdef Py_ssize_t cur, par, sib, lft, p_size, s_size
     cdef Py_ssize_t a, a_size, a_taxon
     cdef Py_ssize_t a1 = 0, a2 = 0, a1_size = 0, a2_size = 0
     cdef Py_ssize_t b, b_size, b1, b2
+    cdef Py_ssize_t off_a, off_a1 = 0, off_a2 = 0, off_p, off_s
 
     # pointers to matrix rows to facilitate lookup of cells
     cdef floating* dm_0 = &dm[0, 0]
     cdef floating* dm_a
-    cdef floating* adm_0 = &adm[0, 0]
-    cdef floating* adm_a
+    cdef floating* adm_0 = &adm[0]
 
     # total numbers of taxa and nodes in the tree
     cdef Py_ssize_t m = tacts[0] + 1
     cdef Py_ssize_t n = 2 * m - 3
+    cdef Py_ssize_t n2 = 2 * n - 3
 
     # Calculate the average distance between each pair of subtrees defined by nodes
     # a and b (A4.1 of the paper).
@@ -206,9 +236,10 @@ def _avgdist_matrix(
             a_taxon = 0  # a can never be root (taxon 0), therefore 0 means none
             a1, a2 = tree[a, 0], tree[a, 1]
             a1_size, a2_size = tacts[a1], tacts[a2]
+            off_a1, off_a2 = _adm_off(a1, n2), _adm_off(a2, n2)
 
         dm_a = &dm[a_taxon, 0]
-        adm_a = &adm[a, 0]
+        off_a = _adm_off(a, n2)
 
         # Iterate over the ancestors of a, and find the other subtree on the right.
         # We can skip the left subtree because it must have been calculated already.
@@ -232,22 +263,24 @@ def _avgdist_matrix(
                     # If both a and b are tips, take the original taxon-to-taxon distance
                     # (A4.1 (a) i).
                     if b_size == 1 and a_taxon != 0:
-                        adm_a[b] = adm[b, a] = dm_a[tree[b, 1]]
+                        adm_0[_adm_idx(a, off_a, b, n2)] = dm_a[tree[b, 1]]
 
                     # If a is an internal node, and b is either (a tip or an internal node),
                     # calculate the average distance based on the two child subtrees of a
                     # (A4.1 (a) ii).
                     elif a_taxon == 0:
-                        adm_a[b] = adm[b, a] = (
-                            a1_size * adm[a1, b] + a2_size * adm[a2, b]
+                        adm_0[_adm_idx(a, off_a, b, n2)] = (
+                            a1_size * adm_0[_adm_idx(a1, off_a1, b, n2)]
+                            + a2_size * adm_0[_adm_idx(a2, off_a2, b, n2)]
                         ) / a_size
 
                     # If a is a tip, and b is an internal node, calculate the average
                     # distance based on the two child subtrees of b (A4.1 (a) iii).
                     else:
                         b1, b2 = tree[b, 0], tree[b, 1]
-                        adm_a[b] = adm[b, a] = (
-                            tacts[b1] * adm_a[b1] + tacts[b2] * adm_a[b2]
+                        adm_0[_adm_idx(a, off_a, b, n2)] = (
+                            tacts[b1] * adm_0[_adm_idx(a, off_a, b1, n2)]
+                            + tacts[b2] * adm_0[_adm_idx(a, off_a, b2, n2)]
                         ) / b_size
 
                 icur -= 1
@@ -257,15 +290,16 @@ def _avgdist_matrix(
     # Step 2: Calculate subtree to root (taxon 0) distances (A4.1 (b)).
 
     # This is done through a reversed preorder traversal.
+    # Root is always node 0, so pair (0, a) sits at index a - 1.
     for i in range(n - 1, 0, -1):
         a = order[i]
         a_size = tacts[a]
         if a_size == 1:
-            adm[a, 0] = adm_0[a] = dm_0[tree[a, 1]]
+            adm_0[a - 1] = dm_0[tree[a, 1]]
         else:
             a1, a2 = tree[a, 0], tree[a, 1]
-            adm[a, 0] = adm_0[a] = (
-                tacts[a1] * adm_0[a1] + tacts[a2] * adm_0[a2]
+            adm_0[a - 1] = (
+                tacts[a1] * adm_0[a1 - 1] + tacts[a2] * adm_0[a2 - 1]
             ) / a_size
 
     # Step 3: Calculate nested subtree to subtree distances, in which the first node
@@ -287,16 +321,19 @@ def _avgdist_matrix(
         # Iterate over all subtrees below b.
         # The paper says this traversal can be done in any manner. Here, we use the
         # preorder. See * above.
-        adm_a = &adm[a, 0]
+        off_a = _adm_off(a, n2)
+        off_p = _adm_off(par, n2)
+        off_s = _adm_off(sib, n2)
         for j in range(i + 1, i + tacts[a] * 2 - 1):
             b = order[j]
-            adm_a[b] = adm[b, a] = (
-                s_size * adm[b, sib] + p_size * adm[b, par]
+            adm_0[_adm_idx(a, off_a, b, n2)] = (
+                s_size * adm_0[_adm_idx(sib, off_s, b, n2)]
+                + p_size * adm_0[_adm_idx(par, off_p, b, n2)]
             ) / a_size
 
 
 def _bal_avgdist_matrix(
-    floating[:, ::1] adm,
+    floating[::1] adm,
     floating[:, ::1] dm,
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] order,
@@ -312,18 +349,21 @@ def _bal_avgdist_matrix(
 
     Same for all functions starting with `bal_`.
 
+    `adm` is stored in condensed upper-triangular form (`u < v` in node ID).
+
     """
     cdef Py_ssize_t cur, par, sib, lft
     cdef Py_ssize_t i, j, icur, isib
     cdef Py_ssize_t a, b, a_taxon
     cdef Py_ssize_t a1 = 0, a2 = 0
+    cdef Py_ssize_t off_a, off_a1 = 0, off_a2 = 0, off_p, off_s
 
     cdef floating* dm_0 = &dm[0, 0]
     cdef floating* dm_a
-    cdef floating* adm_0 = &adm[0, 0]
-    cdef floating* adm_a
+    cdef floating* adm_0 = &adm[0]
 
     cdef Py_ssize_t n = sizes[0]
+    cdef Py_ssize_t n2 = 2 * n - 3
 
     # Step 1: Calculate non-nested subtree to subtree distances.
     for i in range(n - 1, 0, -1):
@@ -333,8 +373,9 @@ def _bal_avgdist_matrix(
         else:
             a_taxon = 0
             a1, a2 = tree[a, 0], tree[a, 1]
+            off_a1, off_a2 = _adm_off(a1, n2), _adm_off(a2, n2)
         dm_a = &dm[a_taxon, 0]
-        adm_a = &adm[a, 0]
+        off_a = _adm_off(a, n2)
         icur = i
         while icur:
             cur = order[icur]
@@ -344,33 +385,42 @@ def _bal_avgdist_matrix(
                 for j in range(isib + sizes[tree[cur, 3]] - 1, isib - 1, -1):
                     b = order[j]
                     if tree[b, 0] == 0 and a_taxon != 0:
-                        adm_a[b] = adm[b, a] = dm_a[tree[b, 1]]
+                        adm_0[_adm_idx(a, off_a, b, n2)] = dm_a[tree[b, 1]]
                     elif a_taxon == 0:
-                        adm_a[b] = adm[b, a] = 0.5 * (adm[a1, b] + adm[a2, b])
+                        adm_0[_adm_idx(a, off_a, b, n2)] = 0.5 * (
+                            adm_0[_adm_idx(a1, off_a1, b, n2)]
+                            + adm_0[_adm_idx(a2, off_a2, b, n2)]
+                        )
                     else:
-                        adm_a[b] = adm[b, a] = 0.5 * (
-                            adm_a[tree[b, 0]] + adm_a[tree[b, 1]]
+                        adm_0[_adm_idx(a, off_a, b, n2)] = 0.5 * (
+                            adm_0[_adm_idx(a, off_a, tree[b, 0], n2)]
+                            + adm_0[_adm_idx(a, off_a, tree[b, 1], n2)]
                         )
                 icur -= 1
             else:
                 icur -= sizes[lft] + 1
 
-    # Step 2: Calculate subtree to root distances.
+    # Step 2: Calculate subtree to root distances (pair (0, a) at index a - 1).
     for i in range(n - 1, 0, -1):
         a = order[i]
         if tree[a, 0] == 0:
-            adm[a, 0] = adm_0[a] = dm_0[tree[a, 1]]
+            adm_0[a - 1] = dm_0[tree[a, 1]]
         else:
-            adm[a, 0] = adm_0[a] = 0.5 * (adm_0[tree[a, 0]] + adm_0[tree[a, 1]])
+            adm_0[a - 1] = 0.5 * (adm_0[tree[a, 0] - 1] + adm_0[tree[a, 1] - 1])
 
     # Step 3: Calculate nested subtree to subtree distances.
     for i in range(1, n):
         a = order[i]
-        adm_a = &adm[a, 0]
+        off_a = _adm_off(a, n2)
         par, sib = tree[a, 2], tree[a, 3]
+        off_p = _adm_off(par, n2)
+        off_s = _adm_off(sib, n2)
         for j in range(i + 1, i + sizes[a]):
             b = order[j]
-            adm_a[b] = adm[b, a] = 0.5 * (adm[b, sib] + adm[b, par])
+            adm_0[_adm_idx(a, off_a, b, n2)] = 0.5 * (
+                adm_0[_adm_idx(sib, off_s, b, n2)]
+                + adm_0[_adm_idx(par, off_p, b, n2)]
+            )
 
 
 def _avgdist_taxon(
@@ -558,13 +608,13 @@ def _bal_avgdist_taxon_c(
 
 def _ols_lengths(
     floating[::1] lens,
-    floating[:, ::1] adm,
+    floating[::1] adm,
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] tacts,
 ):
     r"""Calculate branch lengths of a tree based on the OLS framework.
 
-    Using an average distance matrix between all pairs of subtrees.
+    Using a condensed average distance matrix between all pairs of subtrees.
 
     Implemented according to Eqs. 3 & 4 of Desper and Gascuel (2002).
 
@@ -575,8 +625,11 @@ def _ols_lengths(
     cdef Py_ssize_t l_size, r_size, p_size, s_size
     cdef floating lambda_
     cdef Py_ssize_t m = tacts[0] + 1
+    cdef Py_ssize_t n = 2 * m - 3
+    cdef Py_ssize_t n2 = 2 * n - 3
+    cdef floating* adm_0 = &adm[0]
 
-    for node in range(1, 2 * m - 3):
+    for node in range(1, n):
         left = tree[node, 0]
         parent = tree[node, 2]
         sibling = tree[node, 3]
@@ -585,7 +638,9 @@ def _ols_lengths(
         # (A), and sibling (B) (Eq. 4).
         if left == 0:
             lens[node] = 0.5 * (
-                adm[parent, node] + adm[sibling, node] - adm[parent, sibling]
+                _get_adm(adm_0, n2, parent, node)
+                + _get_adm(adm_0, n2, sibling, node)
+                - _get_adm(adm_0, n2, parent, sibling)
             )
 
         # Internal branch: based on the quartet (AB|CD) of parent (A, upper), sibling
@@ -600,14 +655,25 @@ def _ols_lengths(
                 (p_size + s_size) * (l_size + r_size)
             )
             lens[node] = 0.5 * (
-                lambda_ * (adm[parent, left] + adm[sibling, right])
-                + (1 - lambda_) * (adm[parent, right] + adm[sibling, left])
-                - (adm[parent, sibling] + adm[left, right])
+                lambda_ * (
+                    _get_adm(adm_0, n2, parent, left)
+                    + _get_adm(adm_0, n2, sibling, right)
+                )
+                + (1 - lambda_) * (
+                    _get_adm(adm_0, n2, parent, right)
+                    + _get_adm(adm_0, n2, sibling, left)
+                )
+                - (
+                    _get_adm(adm_0, n2, parent, sibling)
+                    + _get_adm(adm_0, n2, left, right)
+                )
             )
 
-    # root branch
+    # root branch (pair (0, x) sits at index x - 1)
     left, right = tree[0, 0], tree[0, 1]
-    lens[0] = 0.5 * (adm[left, 0] + adm[right, 0] - adm[left, right])
+    lens[0] = 0.5 * (
+        adm_0[left - 1] + adm_0[right - 1] - _get_adm(adm_0, n2, left, right)
+    )
 
 
 def _ols_lengths_d2(
@@ -733,7 +799,6 @@ def _bal_lengths(
 
             # node is left, sibling is right
             if tree[parent, 0] != node:
-                right = tree[node, 1]
                 lens[node] = 0.25 * (
                     adm[parent, left]
                     + adm[sibling, right]
@@ -752,6 +817,49 @@ def _bal_lengths(
 
     left, right = tree[0, 0], tree[0, 1]
     lens[0] = 0.5 * (adm[0, left] + adm[0, right] - adm[left, right])
+
+
+def _bal_lengths_c(
+    floating[::1] lens,
+    floating[::1] adm,
+    Py_ssize_t[:, ::1] tree,
+):
+    r"""Calculate branch lengths of a tree based on the balanced framework.
+
+    Identical to :func:`_bal_lengths`, but reads from a condensed 1-D upper-triangular
+    ``adm`` (``u < v`` in node ID), as maintained by BNNI.
+
+    """
+    cdef Py_ssize_t n = tree.shape[0]
+    cdef Py_ssize_t n2 = 2 * n - 3
+    cdef Py_ssize_t node, left, right, parent, sibling
+    cdef floating* adm_0 = &adm[0]
+
+    for node in range(1, n):
+        left, parent, sibling = tree[node, 0], tree[node, 2], tree[node, 3]
+
+        if left == 0:
+            lens[node] = 0.5 * (
+                _get_adm(adm_0, n2, parent, node)
+                + _get_adm(adm_0, n2, sibling, node)
+                - _get_adm(adm_0, n2, parent, sibling)
+            )
+        else:
+            right = tree[node, 1]
+            lens[node] = 0.25 * (
+                _get_adm(adm_0, n2, parent, left)
+                + _get_adm(adm_0, n2, sibling, right)
+                + _get_adm(adm_0, n2, parent, right)
+                + _get_adm(adm_0, n2, sibling, left)
+            ) - 0.5 * (
+                _get_adm(adm_0, n2, parent, sibling)
+                + _get_adm(adm_0, n2, left, right)
+            )
+
+    left, right = tree[0, 0], tree[0, 1]
+    lens[0] = 0.5 * (
+        adm_0[left - 1] + adm_0[right - 1] - _get_adm(adm_0, n2, left, right)
+    )
 
 
 def _ols_min_branch_d2(
@@ -2512,15 +2620,16 @@ def _insert_taxon(
 def _avgdist_swap(
     Py_ssize_t itag,
     Py_ssize_t side,
-    floating[:, ::1] adm,
+    floating[::1] adm,
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] order,
     Py_ssize_t[::1] tacts,
 ):
     r"""Update average distance matrix after branch swapping.
 
-    This function will update adm, a float array of (n, n) representing pairwise
-    distances between all subtrees in the tree.
+    This function will update `adm`, a condensed 1-D float array of length
+    ``n * (n - 1) // 2`` representing pairwise distances between all subtrees in the
+    tree.
 
     It assumes that one child of the target node on a certain side (left: 0, right: 1)
     exchanges position with the sibling of the target:
@@ -2549,6 +2658,7 @@ def _avgdist_swap(
     # total numbers of taxa and nodes in the tree
     cdef Py_ssize_t m = tacts[0] + 1
     cdef Py_ssize_t n = 2 * m - 3
+    cdef Py_ssize_t n2 = 2 * n - 3
 
     # target node
     cdef Py_ssize_t target = order[itag]
@@ -2569,6 +2679,14 @@ def _avgdist_swap(
     cdef Py_ssize_t so_size = s_size + o_size
     cdef Py_ssize_t cp_size = c_size + p_size
 
+    cdef floating* adm_0 = &adm[0]
+    cdef Py_ssize_t off_t = _adm_off(target, n2)
+    cdef Py_ssize_t off_s = _adm_off(sibling, n2)
+    cdef Py_ssize_t off_o = _adm_off(other, n2)
+    cdef Py_ssize_t off_p = _adm_off(parent, n2)
+    cdef Py_ssize_t off_c = _adm_off(child, n2)
+    cdef Py_ssize_t off_n
+
     # Loop over all nodes except for target. These nodes can be divided into ones
     # within the clade below target (former sibling and other), and ones that are
     # outside the clade (former child and parent). Their distances to the target will
@@ -2578,46 +2696,33 @@ def _avgdist_swap(
     # 1) subtrees within (parent, child) vs sibling (lower) + other (lower)
     for i in range(itag):
         node = order[i]
-        adm[node, target] = adm[target, node] = (
-            s_size * adm[node, sibling] + o_size * adm[node, other]
+        off_n = _adm_off(node, n2)
+        adm_0[off_t + node if target < node else off_n + target] = (
+            s_size * adm_0[off_s + node if sibling < node else off_n + sibling]
+            + o_size * adm_0[off_o + node if other < node else off_n + other]
         ) / so_size
 
-    # 2) # subtrees within (sibling, other) vs parent (upper) + child (lower)
+    # 2) subtrees within (sibling, other) vs parent (upper) + child (lower)
     for i in range(itag + 1, iaft):
         node = order[i]
-        adm[node, target] = adm[target, node] = (
-            p_size * adm[node, parent] + c_size * adm[node, child]
+        off_n = _adm_off(node, n2)
+        adm_0[off_t + node if target < node else off_n + target] = (
+            p_size * adm_0[off_p + node if parent < node else off_n + parent]
+            + c_size * adm_0[off_c + node if child < node else off_n + child]
         ) / cp_size
 
     # 3) same as 1)
     for i in range(iaft, n):
         node = order[i]
-        adm[node, target] = adm[target, node] = (
-            s_size * adm[node, sibling] + o_size * adm[node, other]
+        off_n = _adm_off(node, n2)
+        adm_0[off_t + node if target < node else off_n + target] = (
+            s_size * adm_0[off_s + node if sibling < node else off_n + sibling]
+            + o_size * adm_0[off_o + node if other < node else off_n + other]
         ) / so_size
-
-    # cdef floating temp_val = adm[target, target]
-
-    # for i in range(n):
-    #     node = order[i]
-    #     # subtrees within (sibling, other) vs parent (upper) + child (lower)
-    #     if itag < i < iaft:
-    #         adm[node, target] = adm[target, node] = (
-    #             p_size * adm[node, parent] + c_size * adm[node, child]
-    #         ) / (c_size + p_size)
-
-    #     # subtrees within (parent, child) vs sibling (lower) + other (lower)
-    #     else:
-    #         adm[node, target] = adm[target, node] = (
-    #             s_size * adm[node, sibling] + o_size * adm[node, other]
-    #         ) / (s_size + o_size)
-
-    # # this cell doesn't need to be filled and let's reset it
-    # adm[target, target] = temp_val
 
 
 def _bal_avgdist_swap(
-    floating[:, ::1] adm,
+    floating[::1] adm,
     Py_ssize_t target,
     Py_ssize_t side,
     Py_ssize_t[:, ::1] tree,
@@ -2625,6 +2730,7 @@ def _bal_avgdist_swap(
     Py_ssize_t[::1] index,
     Py_ssize_t[::1] sizes,
     Py_ssize_t[::1] deeps,
+    floating[::1] diffs,
     floating[::1] npots,
     Py_ssize_t[::1] stack,
 ):
@@ -2633,21 +2739,30 @@ def _bal_avgdist_swap(
     This function resembles :func:`_avgdist_swap`, but it uses a balanced framework.
     Specifically, it follows Eq. 18 and Appendix 5.3 of Desper and Gascuel (2002).
 
+    `adm` is stored in condensed upper-triangular form (`u < v` in node ID).
+
     This function is the dominant term of the entire BNNI algorithm.
 
     """
-    cdef Py_ssize_t node, curr, before, after, cousin, a, b
-    cdef Py_ssize_t i, j, ii, anc_i, start, end
+    cdef Py_ssize_t node, curr, before, after, cousin, a, size
+    cdef Py_ssize_t k, i, j, ii, anc_i, start, end
     cdef Py_ssize_t deep, dep2, depd
     cdef floating npot, diff
 
     cdef Py_ssize_t n = sizes[0]
+    cdef Py_ssize_t n2 = 2 * n - 3
     cdef Py_ssize_t child = tree[target, 3]
     cdef Py_ssize_t sibling = tree[target, side]
     cdef Py_ssize_t other = tree[target, 1 - side]
     cdef Py_ssize_t parent = tree[target, 2]
 
-    cdef floating* adm_a
+    cdef floating* adm_0 = &adm[0]
+    cdef Py_ssize_t off_a, off_c, off_bf, off_af, off_n
+    cdef Py_ssize_t off_t = _adm_off(target, n2)
+    cdef Py_ssize_t off_s = _adm_off(sibling, n2)
+    cdef Py_ssize_t off_o = _adm_off(other, n2)
+    cdef Py_ssize_t off_p = _adm_off(parent, n2)
+    cdef Py_ssize_t off_ch = _adm_off(child, n2)
 
     # Step 1: Update distances between subtrees within each of the four clades (Eq. 18
     # and A5.3(a)).
@@ -2659,20 +2774,26 @@ def _bal_avgdist_swap(
     arr[0], arr[1], arr[2] = sibling, parent, other
     arr[3], arr[4], arr[5] = child, other, parent
     arr[6], arr[7], arr[8] = other, child, sibling
-    for i in range(0, 9, 3):
-        curr, before, after = arr[i], arr[i + 1], arr[i + 2]
+    for k in range(0, 9, 3):
+        curr, before, after = arr[k], arr[k + 1], arr[k + 2]
+        if sizes[curr] <= 1:
+            continue
         deep = deeps[curr]
         dep2 = deep - 2
         ii = index[curr]
-        for i in range(ii, ii + sizes[curr]):
+        off_bf = _adm_off(before, n2)
+        off_af = _adm_off(after, n2)
+        for i in range(ii + sizes[curr] - 1, ii - 1, -1):
             a = order[i]
-            npot = npots[deeps[a] - dep2]
-            adm_a = &adm[a, 0]
-            for j in range(i + 1, i + sizes[a]):
-                b = order[j]
-                adm_a[b] = adm[b, a] = adm_a[b] - npot * (
-                    adm[b, before] - adm[b, after]
-                )
+            off_a = _adm_off(a, n2)
+            diffs[i] = (
+                adm_0[off_bf + a if before < a else off_a + before]
+                - adm_0[off_af + a if after < a else off_a + after]
+            )
+            if (size := sizes[a]) > 1:
+                npot = npots[deeps[a] - dep2]
+                for j in range(i + 1, i + size):
+                    adm_0[_adm_idx(a, off_a, order[j], n2)] -= npot * diffs[j]
 
     # 1.2: Work on the upward clade rooted at the parent node. The process is similar
     # to that in `_bal_avgdist_insert`. Basically, we will consider three categories of
@@ -2681,6 +2802,8 @@ def _bal_avgdist_swap(
     # - previous & current ancestor vs. cousin or its descendant
     # - cousin or its descendant vs. descendant of the former
     before, after = sibling, child
+    off_bf = off_s
+    off_af = off_ch
     deep = deeps[parent]
     dep2 = deep + 2
 
@@ -2690,37 +2813,41 @@ def _bal_avgdist_swap(
     while True:
         stack[anc_i] = curr
         depd = dep2 - 2 * deeps[curr] + 1
+        off_c = _adm_off(curr, n2)
 
         # each previous ancestor vs. current ancestor
-        diff = adm[curr, before] - adm[curr, after]
+        diff = (
+            adm_0[off_bf + curr if before < curr else off_c + before]
+            - adm_0[off_af + curr if after < curr else off_c + after]
+        )
         for i in range(anc_i):
-            a = stack[i]
-            adm[curr, a] = adm[a, curr] = adm[curr, a] - npots[i + 2] * diff
+            adm_0[_adm_idx(curr, off_c, stack[i], n2)] -= npots[i + 2] * diff
 
         if not curr:
             break
         anc_i += 1
 
-        # iterate over nodes within each cousin clade (cousin and its descendants)
+        # iterate over nodes within each cousin clade in reverse preorder so `diffs`
+        # of all descendants are populated before their ancestors
         cousin = tree[curr, 3]
         ii = index[cousin]
-        for i in range(ii, ii + sizes[cousin]):
+        for i in range(ii + sizes[cousin] - 1, ii - 1, -1):
             a = order[i]
-            adm_a = &adm[a, 0]
+            off_a = _adm_off(a, n2)
 
             # each previous & current ancestor vs. current node
-            diff = adm[a, before] - adm[a, after]
+            diffs[i] = diff = (
+                adm_0[off_bf + a if before < a else off_a + before]
+                - adm_0[off_af + a if after < a else off_a + after]
+            )
             for j in range(anc_i):
-                b = stack[j]
-                adm_a[b] = adm[b, a] = adm_a[b] - npots[j + 2] * diff
+                adm_0[_adm_idx(a, off_a, stack[j], n2)] -= npots[j + 2] * diff
 
             # current node vs. each descendant
-            npot = npots[depd + deeps[a]]  #### trick
-            for j in range(i + 1, i + sizes[a]):
-                b = order[j]
-                adm_a[b] = adm[b, a] = adm_a[b] - npot * (
-                    adm[b, before] - adm[b, after]
-                )
+            if (size := sizes[a]) > 1:
+                npot = npots[depd + deeps[a]]  #### trick
+                for j in range(i + 1, i + size):
+                    adm_0[_adm_idx(a, off_a, order[j], n2)] -= npot * diffs[j]
 
         curr = tree[curr, 2]
 
@@ -2730,18 +2857,24 @@ def _bal_avgdist_swap(
     end = start + sizes[target]
     for i in range(start):
         node = order[i]
-        adm[node, target] = adm[target, node] = 0.5 * (
-            adm[node, sibling] + adm[node, other]
+        off_n = _adm_off(node, n2)
+        adm_0[off_t + node if target < node else off_n + target] = 0.5 * (
+            adm_0[off_s + node if sibling < node else off_n + sibling]
+            + adm_0[off_o + node if other < node else off_n + other]
         )
     for i in range(start + 1, end):
         node = order[i]
-        adm[node, target] = adm[target, node] = 0.5 * (
-            adm[node, parent] + adm[node, child]
+        off_n = _adm_off(node, n2)
+        adm_0[off_t + node if target < node else off_n + target] = 0.5 * (
+            adm_0[off_p + node if parent < node else off_n + parent]
+            + adm_0[off_ch + node if child < node else off_n + child]
         )
     for i in range(end, n):
         node = order[i]
-        adm[node, target] = adm[target, node] = 0.5 * (
-            adm[node, sibling] + adm[node, other]
+        off_n = _adm_off(node, n2)
+        adm_0[off_t + node if target < node else off_n + target] = 0.5 * (
+            adm_0[off_s + node if sibling < node else off_n + sibling]
+            + adm_0[off_o + node if other < node else off_n + other]
         )
 
     # Step 3: Update the distance between the lower and upper subtrees of the target
@@ -2819,7 +2952,7 @@ cdef void _ols_swap(
 
 def _ols_all_swaps(
     floating[::1] lens,
-    floating[:, ::1] adm,
+    floating[::1] adm,
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] tacts,
     Py_ssize_t[::1] sides,
@@ -2829,19 +2962,22 @@ def _ols_all_swaps(
     Using an OLS framework.
 
     The results (length change, smaller is better) are saved to `lens`. The child side
-    of each node that achieves this length change is saved to column 7 of the tree.
+    of each node that achieves this length change is saved to `sides`.
 
     Implemented according to A4.2(a) of Desper and Gascuel (2002).
 
     """
     cdef Py_ssize_t m = tacts[0] + 1
+    cdef Py_ssize_t n = tree.shape[0]
+    cdef Py_ssize_t n2 = 2 * n - 3
     cdef Py_ssize_t node, left, right, parent, sibling
-    
+    cdef floating* adm_0 = &adm[0]
+
     # root is zero
     lens[0] = 0
 
     # calculate on internal branches (nodes with children)
-    for node in range(1, tree.shape[0]):
+    for node in range(1, n):
         if tree[node, 0]:
             left = tree[node, 0]
             right = tree[node, 1]
@@ -2856,11 +2992,11 @@ def _ols_all_swaps(
                 tacts[sibling],
                 tacts[left],
                 tacts[right],
-                adm[parent, sibling] + adm[left, right],
-                adm[parent, left] + adm[sibling, right],
-                adm[parent, right] + adm[sibling, left],
+                _get_adm(adm_0, n2, parent, sibling) + _get_adm(adm_0, n2, left, right),
+                _get_adm(adm_0, n2, parent, left) + _get_adm(adm_0, n2, sibling, right),
+                _get_adm(adm_0, n2, parent, right) + _get_adm(adm_0, n2, sibling, left),
             )
-        
+
         # tips are zero
         else:
             lens[node] = 0
@@ -2870,7 +3006,7 @@ def _ols_corner_swaps(
     Py_ssize_t target,
     list heap,
     floating[::1] lens,
-    floating[:, ::1] adm,
+    floating[::1] adm,
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] tacts,
     Py_ssize_t[::1] sides,
@@ -2896,8 +3032,10 @@ def _ols_corner_swaps(
 
     """
     cdef Py_ssize_t m = tacts[0] + 1
+    cdef Py_ssize_t n2 = 2 * tree.shape[0] - 3
     cdef Py_ssize_t node
     cdef Py_ssize_t i, left, right, parent, sibling
+    cdef floating* adm_0 = &adm[0]
 
     # update four corner branches if they are internal
     # 0: left, 1: right, 2: parent, 3: sibling
@@ -2918,9 +3056,9 @@ def _ols_corner_swaps(
                 tacts[sibling],
                 tacts[left],
                 tacts[right],
-                adm[parent, sibling] + adm[left, right],
-                adm[parent, left] + adm[sibling, right],
-                adm[parent, right] + adm[sibling, left],
+                _get_adm(adm_0, n2, parent, sibling) + _get_adm(adm_0, n2, left, right),
+                _get_adm(adm_0, n2, parent, left) + _get_adm(adm_0, n2, sibling, right),
+                _get_adm(adm_0, n2, parent, right) + _get_adm(adm_0, n2, sibling, left),
             )
 
             # if length is reduced, push the swap into heap
@@ -2933,7 +3071,7 @@ def _bal_all_swaps(
     floating[::1] gains,
     Py_ssize_t[::1] sides,
     Py_ssize_t[::1] nodes,
-    floating[:, ::1] adm,
+    floating[::1] adm,
     Py_ssize_t[:, ::1] tree,
 ):
     r"""Evaluate possible swaps at all internal branches of a tree.
@@ -2953,16 +3091,18 @@ def _bal_all_swaps(
 
     """
     cdef Py_ssize_t branch, node, left, right, parent, sibling
+    cdef Py_ssize_t n2 = 2 * tree.shape[0] - 3
     cdef floating L1, L2, Lcomm
+    cdef floating* adm_0 = &adm[0]
     for branch in range(nodes.shape[0]):
         node = nodes[branch]
         left = tree[node, 0]
         if not left:
             continue
         right, parent, sibling = tree[node, 1], tree[node, 2], tree[node, 3]
-        Lcomm = adm[parent, sibling] + adm[left, right]
-        L1 = adm[parent, left] + adm[sibling, right]
-        L2 = adm[parent, right] + adm[sibling, left]
+        Lcomm = _get_adm(adm_0, n2, parent, sibling) + _get_adm(adm_0, n2, left, right)
+        L1 = _get_adm(adm_0, n2, parent, left) + _get_adm(adm_0, n2, sibling, right)
+        L2 = _get_adm(adm_0, n2, parent, right) + _get_adm(adm_0, n2, sibling, left)
         if L1 >= Lcomm and L2 >= Lcomm:
             gains[branch] = 0
         elif L1 <= L2:
