@@ -56,22 +56,43 @@ def _encode_phred_to_qual(phred, variant=None, phred_offset=None):
         ],
     )
 
-    qual_chars = []
-    for score in phred:
-        if score < phred_range[0]:
-            raise ValueError(
-                "Phred score %d is out of range [%d, %d]."
-                % (score, phred_range[0], phred_range[1])
-            )
-        if score > phred_range[1]:
+    lo, hi = phred_range
+    if type(phred) is np.ndarray:
+        arr = phred
+    else:
+        if np.ma.is_masked(phred):
+            raise TypeError("Phred scores cannot contain masked values.")
+        arr = np.asarray(phred)
+        if arr.ndim == 0 and hasattr(phred, "__iter__"):
+            arr = np.asarray(list(phred))
+    if arr.ndim != 1:
+        raise ValueError("Phred scores must be 1-D.")
+    if arr.size == 0:
+        return ""
+    if arr.dtype.kind == "O":
+        if not all(
+            isinstance(x, (int, np.integer)) and not isinstance(x, bool) for x in arr
+        ):
+            raise TypeError("Phred scores must be integers, not object.")
+    elif arr.dtype.kind not in ("i", "u"):
+        raise TypeError("Phred scores must be integers, not %s." % arr.dtype)
+    if (arr.dtype.kind != "u" or lo > 0) and arr.min() < lo:
+        bad = int(arr[arr < lo][0])
+        raise ValueError("Phred score %d is out of range [%d, %d]." % (bad, lo, hi))
+    if arr.max() > hi:
+        over = arr > hi
+        for score in arr[over]:
             warnings.warn(
                 "Phred score %d is out of targeted range [%d, %d]. Converting "
-                "to %d." % (score, phred_range[0], phred_range[1], phred_range[1]),
+                "to %d." % (score, lo, hi, hi),
                 UserWarning,
             )
-            score = phred_range[1]
-        qual_chars.append(chr(score + phred_offset))
-    return "".join(qual_chars)
+        arr = np.where(over, hi, arr)
+    return (
+        (arr.astype(np.uint8, copy=False) + np.uint8(phred_offset))
+        .tobytes()
+        .decode("ascii")
+    )
 
 
 def _get_phred_offset_and_range(variant, phred_offset, errors):
@@ -175,39 +196,36 @@ def _format_fasta_like_records(
                 "supported." % cardinal_to_ordinal(idx + 1)
             )
 
-        if "id" in seq.metadata:
-            id_ = "%s" % seq.metadata["id"]
+        if seq.has_metadata():
+            md = seq.metadata
+            id_ = "%s" % md["id"] if "id" in md else ""
+            desc = "%s" % md["description"] if "description" in md else ""
         else:
             id_ = ""
-
-        if id_whitespace_replacement is not None:
-            id_ = _whitespace_regex.sub(id_whitespace_replacement, id_)
-
-        if "description" in seq.metadata:
-            desc = "%s" % seq.metadata["description"]
-        else:
             desc = ""
 
-        if description_newline_replacement is not None:
+        if id_ and id_whitespace_replacement is not None:
+            id_ = _whitespace_regex.sub(id_whitespace_replacement, id_)
+
+        if desc and description_newline_replacement is not None:
             desc = _newline_regex.sub(description_newline_replacement, desc)
 
-        if desc:
-            header = "%s %s" % (id_, desc)
-        else:
-            header = id_
+        header = "%s %s" % (id_, desc) if desc else id_
 
-        has_quality = (
-            seq.has_positional_metadata() and "quality" in seq.positional_metadata
-        )
-        if require_qual and not has_quality:
+        qual = None
+        if seq.has_positional_metadata():
+            pm = seq.positional_metadata
+            cols = pm.columns
+            if len(cols) == 1 and cols[0] == "quality":
+                qual = pm.to_numpy(copy=False)[:, 0]
+            elif "quality" in cols:
+                qual = pm["quality"].to_numpy(copy=False)
+
+        if require_qual and qual is None:
             raise ValueError(
                 "Cannot write %s sequence because it does not have quality "
                 "scores associated with it." % cardinal_to_ordinal(idx + 1)
             )
-
-        qual = None
-        if has_quality:
-            qual = seq.positional_metadata["quality"].values
 
         if lowercase is not None:
             seq_str = seq.lowercase(lowercase)
