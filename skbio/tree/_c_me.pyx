@@ -11,7 +11,7 @@
 from cython cimport floating
 from cython.parallel cimport prange
 # from openmp cimport omp_get_max_threads
-from libc.string cimport memmove
+from libc.string cimport memcpy, memmove
 # from libc.math cimport ldexp, ldexpf
 from heapq import heappush
 
@@ -2615,6 +2615,153 @@ def _insert_taxon(
         #     posodr[i + 2] = k
         # posodr[post_i + 2] = lnk
         # posodr[post_i + 1] = kay
+
+
+def _swap_branches(
+    Py_ssize_t target,
+    Py_ssize_t side,
+    Py_ssize_t[:, ::1] tree,
+    Py_ssize_t[::1] order,
+    Py_ssize_t[::1] index,
+    Py_ssize_t[::1] stack,
+    Py_ssize_t[::1] tacts=None,
+    Py_ssize_t[::1] sizes=None,
+    Py_ssize_t[::1] deeps=None,
+):
+    r"""Swap one child of the target node with its sibling.
+
+                 |                         |
+               parent                    parent
+               /   \                     /   \
+           target  sibling    =>     target  child
+            /  \                      /  \
+        other  child              other  sibling
+
+    Target must be an internal node with a parent. The root and tips are not
+    allowed.
+
+    This function is specifically designed for nearest neighbor interchange (NNI). It
+    may be generalized to swapping non-neighbor branches, but that is not currently
+    implemented.
+
+    For FastNNI (OLS framework), provide `tacts`. For BNNI (balanced framework),
+    provide `sizes` and `deeps`.
+
+    """
+    cdef Py_ssize_t* t_row = &tree[target, 0]
+    cdef Py_ssize_t child = t_row[side]
+    cdef Py_ssize_t other = t_row[1 - side]
+    cdef Py_ssize_t parent = t_row[2]
+    cdef Py_ssize_t sibling = t_row[3]
+
+    cdef Py_ssize_t c_size, o_size, s_size, p_side
+    cdef Py_ssize_t c_start, s_start, o_start
+    cdef Py_ssize_t c_shift, s_shift, o_shift
+    cdef Py_ssize_t start, a, m, b, i, node
+
+    # update connections
+    t_row[side] = sibling
+    t_row[3] = child
+
+    # update taxon count or node count
+    if tacts is not None:
+        c_size = tacts[child]
+        o_size = tacts[other]
+        s_size = tacts[sibling]
+        tacts[target] += s_size - c_size
+        c_size = c_size * 2 - 1
+        o_size = o_size * 2 - 1
+        s_size = s_size * 2 - 1
+    else:
+        c_size = sizes[child]
+        o_size = sizes[other]
+        s_size = sizes[sibling]
+        sizes[target] += s_size - c_size
+
+    p_side = tree[parent, 0] == target  # sibling side of parent
+    tree[parent, p_side] = child
+    tree[sibling, 2] = target
+    tree[sibling, 3] = other
+    tree[child, 2] = parent
+    tree[child, 3] = target
+    tree[other, 3] = sibling
+
+    # locate clades and compute preorder shifts for [A | M | B] -> [B | M | A]
+    c_start = index[child]
+    s_start = index[sibling]
+    o_start = index[other]
+
+    if p_side == 0:
+        # sibling is the left child of parent
+        start = s_start
+        a = s_size
+        b = c_size
+        index[target] += c_size - s_size
+        m = 1 + o_size if side else 1
+        s_shift = c_size + m
+        c_shift = -(s_size + m)
+        o_shift = c_size - s_size if side else 0
+    else:
+        # sibling is the right child of parent
+        start = c_start
+        a = c_size
+        b = s_size
+        m = 0 if side else o_size
+        c_shift = s_size + m
+        s_shift = -(c_size + m)
+        o_shift = 0 if side else s_size - c_size
+
+    cdef Py_ssize_t* odr = &order[0]
+    cdef Py_ssize_t* idx = &index[0]
+    cdef Py_ssize_t* dps
+
+    # update depths and preorder indices before reordering `order`
+    if deeps is not None:
+        dps = &deeps[0]
+        for i in range(c_start, c_start + c_size):
+            node = odr[i]
+            dps[node] -= 1
+            idx[node] += c_shift
+        for i in range(s_start, s_start + s_size):
+            node = odr[i]
+            dps[node] += 1
+            idx[node] += s_shift
+    else:
+        for i in range(c_start, c_start + c_size):
+            idx[odr[i]] += c_shift
+        for i in range(s_start, s_start + s_size):
+            idx[odr[i]] += s_shift
+
+    if o_shift:
+        for i in range(o_start, o_start + o_size):
+            idx[odr[i]] += o_shift
+
+    # reorder `order`: [A (len a) | M (len m) | B (len b)] -> [B | M | A]
+    cdef Py_ssize_t* p = odr + start
+    cdef Py_ssize_t* stk = &stack[0]
+    cdef size_t intsize = sizeof(Py_ssize_t)
+
+    if a == b:
+        if a == 1:
+            node = p[0]
+            p[0] = p[1 + m]
+            p[1 + m] = node
+        else:
+            memcpy(stk, p, <size_t>(a * intsize))
+            memcpy(p, p + a + m, <size_t>(a * intsize))
+            memcpy(p + a + m, stk, <size_t>(a * intsize))
+    elif a < b:
+        memcpy(stk, p + a + m, <size_t>(b * intsize))
+        memcpy(p + b + m, p, <size_t>(a * intsize))
+        if m:
+            memmove(p + b, p + a, <size_t>(m * intsize))
+        memcpy(p, stk, <size_t>(b * intsize))
+    else:
+        memcpy(stk, p, <size_t>(a * intsize))
+        memcpy(p, p + a + m, <size_t>(b * intsize))
+        if m:
+            memmove(p + b, p + a, <size_t>(m * intsize))
+        memcpy(p + b + m, stk, <size_t>(a * intsize))
 
 
 def _avgdist_swap(

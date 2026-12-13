@@ -27,7 +27,6 @@ from skbio.tree._me import (
     _avgdist_matrix_naive,
     _avgdist_taxon_naive,
     _swap_branches_treenode,
-    _swap_branches,
 )
 from skbio.tree._c_me import (
     _preorder,
@@ -37,6 +36,7 @@ from skbio.tree._c_me import (
     _calc_deeps,
     _calc_pairs,
     _insert_taxon,
+    _swap_branches,
     _avgdist_matrix,
     _bal_avgdist_matrix,
     _avgdist_taxon,
@@ -1898,19 +1898,6 @@ class MeTests(TestCase):
 
         self.assertEqual(tree[4, 2], 0)
         self.assertEqual(tree[1, 2], 2)
-
-        # neither tacts nor sizes provided
-        with self.assertRaises(ValueError) as cm:
-            _swap_branches(2, 1, tree, order, index, stack)
-        msg = "Must provide either tacts or sizes."
-        self.assertEqual(str(cm.exception), msg)
-
-        # both tacts and sizes provided
-        with self.assertRaises(ValueError) as cm:
-            _swap_branches(2, 1, tree, order, index, stack,
-                           tacts=tacts, sizes=sizes)
-        msg = "Cannot provide tacts and sizes simultaneously."
-        self.assertEqual(str(cm.exception), msg)
 
         # example 4: all possible swaps
         taxa, tree, order, index, tacts = (
