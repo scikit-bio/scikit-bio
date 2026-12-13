@@ -76,8 +76,13 @@ the tree array, therefore existing nodes except for the connection do not need t
 updated. In the rearrangement methods, all nodes stay still and only connections are
 updated.
 
-The average distances between nodes are stored in a matrix with the same order of node
-indices as in the tree array. Locating distances is via indexing and is efficient.
+The average distances between subtrees (`adm`) are stored in a condensed 1-D float
+array of length `N * (N - 1) // 2` representing the strict upper triangle (`u < v` in
+node ID, row-major, matching SciPy's `squareform`), where `N` is the full node capacity
+(`order.shape[0]` during tree building, or the tree size during rearrangement). Pair
+`(u, v)` with `u < v` sits at `((u * (2 * N - 3 - u)) >> 1) - 1 + v`, with `u != v`
+assumed throughout. This halves memory usage compared with a 2-D matrix and unifies
+BME, FastNNI, and BNNI on a single layout.
 
 ***
 
@@ -825,7 +830,7 @@ def _bme(dm, parallel=500, factor=10):
     deeps = np.empty(N, dtype=int)
     deeps[:3] = [0, 1, 1]
 
-    # average distances between all subtrees (condensed upper-triangular)
+    # average distances between all subtrees
     # (This is the dominant factor in BME, and what makes it more expensive than GME.)
     adm = np.empty(_cond_n(N), dtype=dtype)
     adm[0] = dm[0, 1]
@@ -1074,7 +1079,7 @@ def _fastnni(dm, tree, order, lens):
     # intermediate array
     stack = np.empty(n, dtype=int)
 
-    # Calculate average distances between all pairs of subtrees (condensed upper).
+    # Calculate average distances between all pairs of subtrees.
     adm = np.empty(_cond_n(n), dtype=dtype)
     _avgdist_matrix(adm, dm, tree, order, tacts)
 
@@ -1159,8 +1164,7 @@ def _bnni(dm, tree, order, lens):
     # child side (left: 0, right: 1) of each node to swap
     sides = np.empty(nb, dtype=int)
 
-    # Calculate balanced average distances between all pairs of subtrees
-    # (condensed upper).
+    # Calculate balanced average distances between all pairs of subtrees.
     adm = np.empty(_cond_n(n), dtype=dtype)
     _bal_avgdist_matrix(adm, dm, tree, order, sizes)
 

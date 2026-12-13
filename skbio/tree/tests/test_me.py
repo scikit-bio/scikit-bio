@@ -87,24 +87,6 @@ def _check_tree(tree, n=None):
             assert tree[right, 3] == left
 
 
-def _halve_adm(adm, tree, n=None):
-    """Replace the invalid half of an average distance matrix with zero.
-
-    This helper function is useful in the tests of `_bal_avgdist_insert_p`, which
-    inserts a new taxon into an existing tree under the balanced framework. This
-    algorithm has been improved to fill only half of the matrix.
-
-    Specifically, only ancestor-descendant pairs and right-left pairs are filled. In
-    other words, only late-early pairs in postorder are filled. This function replaces
-    early-late pairs with zero, just to mimic the output of `_bal_avgdist_insert_p`.
-
-    """
-    shape = adm.shape if n is None else (n, n)
-    for i, j in np.ndindex(*shape):
-        if tree[i, 7] < tree[j, 7]:
-            adm[i, j] = 0
-
-
 class MeTests(TestCase):
 
     def setUp(self):
@@ -1370,6 +1352,7 @@ class MeTests(TestCase):
             n - 2, itag, order, sizes, pairs, segs, lvls, oops, enc, chunks, chusegs)
         self.assertEqual(nc, 2)
         _bal_update_spine(tag, deep, sizes, pairs, ancs)
+        lvls[deep] = -1
         _bal_avgdist_nest(
             itag, deep, obs := adm, order, sizes, deeps, diffs, npots, ancs, ancx,
             segs, lvls, nc, chunks, chusegs)
@@ -1383,6 +1366,57 @@ class MeTests(TestCase):
             [ 0.  ,  0.  ,  0.  ,  0.  ,  0.  ,  0.  ,  0.  ],
         ])
         npt.assert_allclose(obs, squareform(exp + exp.T))
+
+        # another example: all possible insertions (incl. root & internal nodes)
+        dm, tree, order, sizes, deeps = (
+            self.dm3, self.tree3, self.preodr3, self.sizes3, self.deeps3
+        )
+        n = tree.shape[0]
+        m = dm.shape[0] - 1
+        n_act = n - 2
+        _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, sizes)
+        adm = np.zeros((n, n))
+        adm[:n_act, :n_act] = squareform(adm_c)
+        adm = squareform(adm)
+        _bal_avgdist_taxon(n_act, m, dm, adk := np.zeros((2, n)), tree, order)
+        pairs = np.empty(n, dtype=int)
+        _calc_pairs(n_act, tree, order, sizes, pairs)
+        npots = 2.0 ** -np.arange(m)
+        diffs = np.zeros(n)
+        ancs = np.zeros(n, dtype=int)
+        ancx = np.zeros(n, dtype=int)
+        segs = np.empty(n + 1, dtype=int)
+        lvls = np.empty(n, dtype=int)
+        oops = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        chunks[0] = 0
+        chusegs = np.empty(n, dtype=int)
+        chusegs[0] = 0
+
+        for i in range(n_act):
+            tree_, order_, sizes_, deeps_, pairs_ = (
+                tree.copy(), order.copy(), sizes.copy(), deeps.copy(), pairs.copy()
+            )
+            tag = order_[i]
+            size, deep = sizes_[tag], deeps_[tag]
+            obs = adm.copy()
+            _bal_insert_plan(
+                n_act, i, obs, adk.copy(), tree_, order_, sizes_, deeps_, pairs_,
+                diffs, ancs, ancx, segs, lvls, oops, True
+            )
+            nc = _bal_avgdist_chunk(
+                n_act, i, order_, sizes_, pairs_, segs, lvls, oops, 3, chunks, chusegs
+            )
+            _bal_update_spine(tag, deep, sizes_, pairs_, ancs)
+            lvls[deep] = -1
+            _bal_avgdist_nest(
+                i, deep, obs, order_, sizes_, deeps_, diffs, npots, ancs, ancx,
+                segs, lvls, nc, chunks, chusegs
+            )
+            _insert_taxon(m, i, size, tree_, order_)
+            exp = np.zeros(_cond_n(n))
+            _bal_avgdist_matrix(exp, dm, tree_, order_, sizes_)
+            npt.assert_allclose(obs, exp)
 
     def test_bal_avgdist_insert_3(self):
         """Update balanced average distance matrix after taxon insertion.
@@ -1434,6 +1468,7 @@ class MeTests(TestCase):
         nc = _bal_avgdist_chunk(
             n - 2, itag, order, sizes, pairs, segs, lvls, oops, enc, chunks, chusegs)
         _bal_update_spine(tag, deep, sizes, pairs, ancs)
+        lvls[deep] = -1
         _bal_avgdist_flat(n - 2, itag, size, order, adm, adk, diffs, deeps)
         _bal_avgdist_nest(
             itag, deep, obs := adm, order, sizes, deeps, diffs, npots, ancs, ancx,
@@ -1448,6 +1483,58 @@ class MeTests(TestCase):
             [ 0.  ,  0.  ,  0.  ,  0.  ,  0.  ,  0.  ,  0.  ],
         ])
         npt.assert_allclose(obs, squareform(exp + exp.T))
+
+        # another example: all possible insertions (incl. root & internal nodes)
+        dm, tree, order, sizes, deeps = (
+            self.dm3, self.tree3, self.preodr3, self.sizes3, self.deeps3
+        )
+        n = tree.shape[0]
+        m = dm.shape[0] - 1
+        n_act = n - 2
+        _bal_avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, sizes)
+        adm = np.zeros((n, n))
+        adm[:n_act, :n_act] = squareform(adm_c)
+        adm = squareform(adm)
+        _bal_avgdist_taxon(n_act, m, dm, adk := np.zeros((2, n)), tree, order)
+        pairs = np.empty(n, dtype=int)
+        _calc_pairs(n_act, tree, order, sizes, pairs)
+        npots = 2.0 ** -np.arange(m)
+        diffs = np.zeros(n)
+        ancs = np.zeros(n, dtype=int)
+        ancx = np.zeros(n, dtype=int)
+        segs = np.empty(n + 1, dtype=int)
+        lvls = np.empty(n, dtype=int)
+        oops = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        chunks[0] = 0
+        chusegs = np.empty(n, dtype=int)
+        chusegs[0] = 0
+
+        for i in range(n_act):
+            tree_, order_, sizes_, deeps_, pairs_ = (
+                tree.copy(), order.copy(), sizes.copy(), deeps.copy(), pairs.copy()
+            )
+            tag = order_[i]
+            size, deep = sizes_[tag], deeps_[tag]
+            obs, adk_ = adm.copy(), adk.copy()
+            _bal_insert_plan(
+                n_act, i, obs, adk_, tree_, order_, sizes_, deeps_, pairs_,
+                diffs, ancs, ancx, segs, lvls, oops, False
+            )
+            nc = _bal_avgdist_chunk(
+                n_act, i, order_, sizes_, pairs_, segs, lvls, oops, 3, chunks, chusegs
+            )
+            _bal_update_spine(tag, deep, sizes_, pairs_, ancs)
+            lvls[deep] = -1
+            _bal_avgdist_flat(n_act, i, size, order_, obs, adk_, diffs, deeps_)
+            _bal_avgdist_nest(
+                i, deep, obs, order_, sizes_, deeps_, diffs, npots, ancs, ancx,
+                segs, lvls, nc, chunks, chusegs
+            )
+            _insert_taxon(m, i, size, tree_, order_)
+            exp = np.zeros(_cond_n(n))
+            _bal_avgdist_matrix(exp, dm, tree_, order_, sizes_)
+            npt.assert_allclose(obs, exp)
 
     def test_bal_insert_plan(self):
         """Navigate a tree and plan on subsequent parallelization."""
@@ -1887,8 +1974,10 @@ class MeTests(TestCase):
         self.assertEqual(tree[1, 2], 2)
 
         # example 4: all possible swaps
-        taxa, tree, order, index, tacts = (
-            self.taxa4, self.tree4, self.preodr4, self.preidx4, self.tacts4)
+        taxa, tree, order, index, tacts, sizes, deeps = (
+            self.taxa4, self.tree4, self.preodr4, self.preidx4,
+            self.tacts4, self.sizes4, self.deeps4,
+        )
         n = tree.shape[0]
         stack = np.full(n, 0)
 
@@ -1913,8 +2002,28 @@ class MeTests(TestCase):
                 _swap_branches(node, side, tree_, order_, index_, stack, tacts=tacts_)
                 _check_tree(tree_)
                 obs = _to_treenode(tree_, taxa)
-
                 self.assertEqual(obs.compare_rfd(exp), 0)
+
+                _preorder(exp_o := np.empty(n, dtype=int), tree_, stack)
+                npt.assert_array_equal(order_, exp_o)
+                exp_i = np.empty(n, dtype=int)
+                exp_i[order_] = np.arange(n)
+                npt.assert_array_equal(index_, exp_i)
+                _calc_tacts(n, tree_, order_, exp_t := np.empty(n, dtype=int))
+                npt.assert_array_equal(tacts_, exp_t)
+
+                tree_b, order_b, index_b, sizes_, deeps_ = (
+                    tree.copy(), order.copy(), index.copy(), sizes.copy(), deeps.copy())
+                _swap_branches(
+                    node, side, tree_b, order_b, index_b, stack,
+                    sizes=sizes_, deeps=deeps_)
+                npt.assert_array_equal(tree_b, tree_)
+                npt.assert_array_equal(order_b, order_)
+                npt.assert_array_equal(index_b, index_)
+                _calc_sizes(n, tree_b, order_b, exp_s := np.empty(n, dtype=int))
+                npt.assert_array_equal(sizes_, exp_s)
+                _calc_deeps(n, tree_b, order_b, exp_d := np.empty(n, dtype=int))
+                npt.assert_array_equal(deeps_, exp_d)
 
     def test_avgdist_swap(self):
         """Update average distance matrix after branch swapping."""

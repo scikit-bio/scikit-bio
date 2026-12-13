@@ -49,7 +49,7 @@ cdef inline Py_ssize_t _adm_off(
     Py_ssize_t u,
     Py_ssize_t n2,
 ) noexcept nogil:
-    """Calculate row offset for condensed upper-triangular `adm`."""
+    """Calculate row offset of node `u` in `adm`."""
     return ((u * (n2 - u)) >> 1) - 1
 
 
@@ -59,7 +59,7 @@ cdef inline Py_ssize_t _adm_idx(
     Py_ssize_t b,
     Py_ssize_t n2,
 ) noexcept nogil:
-    """Locate index of pair (a, b) given precomputed row offset of `a`."""
+    """Locate index of pair (a, b) (`a != b`) given precomputed row offset of `a`."""
     return off_a + b if a < b else _adm_off(b, n2) + a
 
 
@@ -69,7 +69,7 @@ cdef inline floating _get_adm(
     Py_ssize_t a,
     Py_ssize_t b,
 ) noexcept nogil:
-    """Read an entry from condensed upper-triangular `adm` (u < v)."""
+    """Read entry (a, b) (`a != b`) from `adm`."""
     if a < b:
         return adm[_adm_off(a, n2) + b]
     return adm[_adm_off(b, n2) + a]
@@ -170,10 +170,9 @@ def _avgdist_matrix(
 ):
     r"""Calculate a matrix of average distances between all pairs of subtrees.
 
-    This function will update `adm`, a condensed 1-D float array of length
-    ``n * (n - 1) // 2`` storing the strict upper triangle (``u < v`` in node ID,
-    row-major, matching SciPy's ``squareform``) of pairwise distances between all nodes
-    (tips, internal nodes and the root) in the tree.
+    This function will update `adm`, a 1-D condensed float array of length
+    ``n * (n - 1) // 2`` storing pairwise distances between all nodes (tips, internal
+    nodes and the root) in the tree.
 
     Implemented according to Appendix 4 of Desper and Gascuel (2002). Basically, this
     algorithm traverses the tree and calculates the average distance between each pair
@@ -348,8 +347,6 @@ def _bal_avgdist_matrix(
         d(A, B) = (d(A, B_1) + d(A, B_2)) / 2
 
     Same for all functions starting with `bal_`.
-
-    `adm` is stored in condensed upper-triangular form (`u < v` in node ID).
 
     """
     cdef Py_ssize_t cur, par, sib, lft
@@ -614,7 +611,7 @@ def _ols_lengths(
 ):
     r"""Calculate branch lengths of a tree based on the OLS framework.
 
-    Using a condensed average distance matrix between all pairs of subtrees.
+    Using an average distance matrix between all pairs of subtrees.
 
     Implemented according to Eqs. 3 & 4 of Desper and Gascuel (2002).
 
@@ -768,8 +765,7 @@ def _bal_lengths(
 ):
     r"""Calculate branch lengths of a tree based on the balanced framework.
 
-    Using a condensed 1-D upper-triangular balanced average distance matrix (``u < v``
-    in node ID) between all pairs of subtrees.
+    Using a balanced average distance matrix between all pairs of subtrees.
 
     This function resembles :func:`_ols_lengths` but it uses the balanced framework.
 
@@ -1334,9 +1330,8 @@ def _bal_avgdist_insert(
         target  sibling           /  \
                              target  taxon (k)
 
-    `adm` is stored in condensed 1-D upper-triangular form (`u < v` in node ID,
-    matching SciPy's `squareform`), halving memory usage compared with a 2-D matrix
-    and matching the layout used by FastNNI/BNNI.
+    `adm` is sized for the full node capacity ``N = order.shape[0]`` (see module notes
+    in ``_me.py``).
 
                  anc3 (root)
                  /   \
@@ -2306,7 +2301,7 @@ def _bal_avgdist_nest(
                     for j in range(i + 1, i + size):
                         adm_0[_adm_idx(a, off_a, order[j], n2)] += npot * diffs[j]
 
-            # horizontal fill (identical for left and right in node-ID condensed `adm`)
+            # horizontal fill (identical for left and right in node-ID `adm`)
             for j in range(lvl):
                 anc = ancs[j]
                 adm_0[off_a + anc if a < anc else ancx[j] + a] += npots_2[j] * diff
@@ -2530,7 +2525,8 @@ def _swap_branches(
     implemented.
 
     For FastNNI (OLS framework), provide `tacts`. For BNNI (balanced framework),
-    provide `sizes` and `deeps`.
+    provide `sizes` and `deeps`. Callers must supply either `tacts` or `sizes`
+    (exclusively); inputs are not validated at runtime.
 
     """
     cdef Py_ssize_t* t_row = &tree[target, 0]
@@ -2659,9 +2655,8 @@ def _avgdist_swap(
 ):
     r"""Update average distance matrix after branch swapping.
 
-    This function will update `adm`, a condensed 1-D float array of length
-    ``n * (n - 1) // 2`` representing pairwise distances between all subtrees in the
-    tree.
+    This function will update `adm`, a 1-D float array of length ``n * (n - 1) // 2``
+    representing pairwise distances between all subtrees in the tree.
 
     It assumes that one child of the target node on a certain side (left: 0, right: 1)
     exchanges position with the sibling of the target:
@@ -2770,8 +2765,6 @@ def _bal_avgdist_swap(
 
     This function resembles :func:`_avgdist_swap`, but it uses a balanced framework.
     Specifically, it follows Eq. 18 and Appendix 5.3 of Desper and Gascuel (2002).
-
-    `adm` is stored in condensed upper-triangular form (`u < v` in node ID).
 
     This function is the dominant term of the entire BNNI algorithm.
 
