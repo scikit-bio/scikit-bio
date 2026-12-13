@@ -1323,6 +1323,8 @@ def _parse_cigar(cigar: bytes) -> tuple[NDArray, NDArray]:
             L = L * 10 + char - 48
         else:
             raise ValueError("CIGAR string contains invalid character(s).")
+    if no_ones == 0:
+        raise ValueError("CIGAR string contains invalid character(s).")
     return (
         np.array(lens, dtype=np.intp),
         np.array(gaps, dtype=np.uint8),
