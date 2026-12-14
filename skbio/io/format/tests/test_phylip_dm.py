@@ -315,6 +315,23 @@ class TestWriters(unittest.TestCase):
         fh.close()
         self.assertEqual(result, self.exp_square)
 
+    def test_duplicate_ids_after_space_replacement(self):
+        dm = DistanceMatrix([[0, 1], [1, 0]], ids=["A B", "A_B"])
+        for layout in ("lower", "square"):
+            with self.subTest(layout=layout), io.StringIO() as fh:
+                with self.assertRaisesRegex(PhylipDMFormatError, "A_B"):
+                    dm.write(fh, format="phylip_dm", layout=layout)
+                self.assertEqual(fh.getvalue(), "")
+
+    def test_unique_ids_after_space_replacement(self):
+        dm = DistanceMatrix([[0, 1], [1, 0]], ids=["A B", "C"])
+        expected = DistanceMatrix(dm.data, ids=["A_B", "C"])
+        for layout in ("lower", "square"):
+            with self.subTest(layout=layout), io.StringIO() as fh:
+                dm.write(fh, format="phylip_dm", layout=layout)
+                fh.seek(0)
+                self.assertEqual(DistanceMatrix.read(fh, format="phylip_dm"), expected)
+
     def test_not_enough_objects(self):
         fh = io.StringIO()
         msg = (
