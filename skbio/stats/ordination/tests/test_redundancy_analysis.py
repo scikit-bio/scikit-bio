@@ -148,10 +148,10 @@ class TestRDAResults(TestCase):
                                      index=self.env_ids,
                                      columns=cropped_pc_ids)
 
-        proportion_explained = pd.Series([0.44275783, 0.25614586,
-                                          0.15280354, 0.10497021,
-                                          0.02873375, 0.00987052,
-                                          0.00471828],
+        proportion_explained = pd.Series([0.66014176, 0.22094256,
+                                          0.07862697, 0.03710538,
+                                          0.00278029, 0.00032808,
+                                          0.00007497],
                                          index=self.pc_ids)
 
         eigvals = pd.Series([25.897954, 14.982578, 8.937841, 6.139956,
@@ -209,10 +209,10 @@ class TestRDAResults(TestCase):
                                      index=self.env_ids,
                                      columns=cropped_pc_ids)
 
-        proportion_explained = pd.Series([0.44275783, 0.25614586,
-                                          0.15280354, 0.10497021,
-                                          0.02873375, 0.00987052,
-                                          0.00471828],
+        proportion_explained = pd.Series([0.66014176, 0.22094256,
+                                          0.07862697, 0.03710538,
+                                          0.00278029, 0.00032808,
+                                          0.00007497],
                                          index=self.pc_ids)
 
         eigvals = pd.Series([25.897954, 14.982578, 8.937841, 6.139956,
@@ -287,7 +287,7 @@ class TestRDAResults_biplot_score(TestCase):
 
         # scikit-bio returns singular values, whereas vegan returns eigenvalues
         vegan_eigvals = np.sqrt(vegan_eigvals*vegan_eigvals.shape[0])
-        vegan_propexpl = vegan_eigvals/vegan_eigvals.sum()
+        vegan_propexpl = vegan_eigvals**2/(vegan_eigvals**2).sum()
 
         # transform the output of rda_ to match column selection of vegan
         res_samples = rda_.samples.iloc[:, 0:6]

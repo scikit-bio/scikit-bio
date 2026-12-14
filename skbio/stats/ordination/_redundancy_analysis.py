@@ -252,7 +252,7 @@ def rda(
     # scores, but they're computed like this:
     # corr(X, F))
     p_explained = _create_table_1d(
-        eigenvalues / eigenvalues.sum(),
+        eigenvalues**2 / (eigenvalues**2).sum(),
         index=["RDA%d" % (i + 1) for i in range(len(eigenvalues))],
         backend=output_format,
     )
