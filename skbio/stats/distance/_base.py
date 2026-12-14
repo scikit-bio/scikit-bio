@@ -2595,6 +2595,9 @@ def _build_results(
     permutations: int,
 ) -> pd.Series:
     """Return ``pandas.Series`` containing results of statistical test."""
+    # No permuted value is >= NaN, which would give the smallest possible p-value.
+    if np.isnan(stat):
+        p_value = np.nan
     return pd.Series(
         data=[
             method_name,
