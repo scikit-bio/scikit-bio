@@ -799,6 +799,16 @@ class TreeTests(TestCase):
         self.assertEqual(str(t), exp_before)
         self.assertEqual(str(obs), exp_after)
 
+    def test_shear_no_tips(self):
+        """Shear with no tip to keep leaves just the root."""
+        t = TreeNode.read(["((a:1,b:2)x:1,c:3)r;"])
+        self.assertEqual(str(t.shear([])), "r;\n")
+        self.assertEqual(str(t.shear(["z"], strict=False)), "r;\n")
+        x = t.find("x")
+        x.shear([], inplace=True)
+        self.assertIs(x.parent, t)
+        self.assertEqual(len(x.children), 0)
+
     def test_shear(self):
         """Shear tree to keep given tips."""
         # LCA is root, and root is retained
