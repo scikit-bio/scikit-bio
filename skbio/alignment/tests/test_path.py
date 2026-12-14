@@ -595,6 +595,82 @@ class TestAlignPath(unittest.TestCase):
         npt.assert_array_equal(np.squeeze(path.states), states)
         npt.assert_array_equal(path.starts, starts)
 
+    def test_from_indices_masked_fill_value_independence(self):
+        # Same data and mask with different fill values should parse identically.
+        base = np.array([[5, 6, 7, 8],
+                         [0, 1, 2, 3]])
+        mask = np.array([[False, False, True, True],
+                         [False, False, False, False]])
+
+        default = np.ma.array(base, mask=mask)
+        custom = np.ma.array(base, mask=mask, fill_value=5)
+
+        path_default = AlignPath.from_indices(default, gap="mask")
+        path_custom = AlignPath.from_indices(custom, gap="mask")
+
+        npt.assert_array_equal(path_default.starts, path_custom.starts)
+        npt.assert_array_equal(
+            path_default.to_indices(gap="mask"),
+            path_custom.to_indices(gap="mask"),
+        )
+
+    def test_from_indices_masked_leading_gaps_start(self):
+        indices = np.ma.array(
+            [[9, 10, 11, 12],
+             [0, 1, 2, 3]],
+            mask=[[True, True, False, False],
+                  [False, False, False, False]],
+            fill_value=11,
+        )
+        path = AlignPath.from_indices(indices, gap="mask")
+
+        npt.assert_array_equal(path.starts, [11, 0])
+        exp = np.ma.array(
+            [[0, 0, 11, 12],
+             [0, 1, 2, 3]],
+            mask=[[True, True, False, False],
+                  [False, False, False, False]],
+        )
+        npt.assert_array_equal(path.to_indices(gap="mask"), exp)
+
+    def test_from_indices_masked_multiple_regions_fill_value_collision(self):
+        base = np.array([[5, 6, 7, 8, 9, 10],
+                         [0, 1, 2, 3, 4, 5]])
+        mask = np.array([[False, True, False, True, False, True],
+                         [False, False, False, False, False, False]])
+
+        default = np.ma.array(base, mask=mask)
+        custom = np.ma.array(base, mask=mask, fill_value=5)
+
+        path_default = AlignPath.from_indices(default, gap="mask")
+        path_custom = AlignPath.from_indices(custom, gap="mask")
+
+        npt.assert_array_equal(path_default.starts, path_custom.starts)
+        npt.assert_array_equal(
+            path_default.to_indices(gap="mask"),
+            path_custom.to_indices(gap="mask"),
+        )
+
+    def test_from_indices_masked_all_gaps_preserves_behavior(self):
+        # For a fully masked row, preserve the current behavior of selecting
+        # the first underlying datum as the start.
+        indices = np.ma.array(
+            [[50, 60, 70, 80],
+             [0, 1, 2, 3]],
+            mask=[[True, True, True, True],
+                  [False, False, False, False]],
+        )
+        path = AlignPath.from_indices(indices, gap="mask")
+
+        npt.assert_array_equal(path.starts, [50, 0])
+        exp = np.ma.array(
+            [[0, 0, 0, 0],
+             [0, 1, 2, 3]],
+            mask=[[True, True, True, True],
+                  [False, False, False, False]],
+        )
+        npt.assert_array_equal(path.to_indices(gap="mask"), exp)
+
     def test_to_coordinates(self):
         # test base case
         exp = np.array([[0, 3, 5, 10, 11, 15, 15, 17],
