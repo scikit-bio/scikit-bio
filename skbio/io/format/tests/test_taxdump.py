@@ -150,6 +150,22 @@ class TestTaxdumpReader(unittest.TestCase):
             columns=['self', 'parent']).set_index('self')
         assert_data_frame_almost_equal(obs, exp)
 
+    def test_nodes_new_genetic_code_ids(self):
+        # plastid and hydrogenosome genetic code IDs are integers, so that
+        # codes such as 1 and 11 remain distinguishable
+        fields = [
+            [1, 1, 'no rank', '', 8, 0, 1, 0, 0, 0, 0, 0, '', 0, 0, 0, 0, 0],
+            [2, 1, 'phylum', '', 0, 0, 1, 0, 0, 0, 0, 0, '', 11, 1, 0, 4, 1],
+        ]
+        fs = StringIO('\n'.join(
+            '\t|\t'.join(map(str, row)) + '\t|' for row in fields))
+        obs = _taxdump_to_data_frame(fs, scheme='nodes_new')
+        self.assertEqual(obs['plastid_genetic_code_id'].tolist(), [0, 11])
+        self.assertEqual(obs['hydrogenosome_genetic_code_id'].tolist(), [0, 4])
+        self.assertTrue(
+            all(obs[col].dtype.kind == 'i' for col in (
+                'plastid_genetic_code_id', 'hydrogenosome_genetic_code_id')))
+
     def test_invalid_scheme(self):
         fp = get_data_path('taxdump_names.dmp')
         with self.assertRaises(ValueError) as ctx:
