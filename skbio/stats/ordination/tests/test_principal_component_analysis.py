@@ -229,5 +229,17 @@ class TestPCA(TestCase):
         with self.assertRaises(ValueError):
             pca(self.X, dimensions=5)
 
+    def test_nonsquare_eigh_matches_svd(self):
+        rng = np.random.default_rng(0)
+        for shape in ((12, 6), (6, 12)):
+            X = rng.normal(size=shape)
+            max_dim = min(shape)
+            for dims in (1, 3, max_dim):
+                res_eigh = pca(X, method="eigh", dimensions=dims)
+                res_svd = pca(X, method="svd", dimensions=dims)
+                assert_ordination_results_equal(
+                    res_eigh, res_svd, ignore_directionality=True
+                )
+
 if __name__ == "__main__":
     main()

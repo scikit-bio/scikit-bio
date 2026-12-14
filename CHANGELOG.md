@@ -45,6 +45,7 @@
 ### Bug Fixes
 
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
+* Fixed `pca` with `method="eigh"` and an explicit `dimensions` argument failing when `n_samples > n_features` or returning wrong eigenvalues when `n_samples < n_features` ([#2767](https://github.com/scikit-bio/scikit-bio/issues/2767)).
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
 
 ### Performance enhancements
