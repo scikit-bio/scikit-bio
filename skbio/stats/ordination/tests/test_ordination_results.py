@@ -21,6 +21,10 @@ else:
     has_matplotlib = True
 
 from skbio import OrdinationResults
+from skbio.util import get_package
+
+pl = get_package("polars", raise_error=False)
+
 
 
 class TestOrdinationResults(unittest.TestCase):
@@ -45,6 +49,37 @@ class TestOrdinationResults(unittest.TestCase):
             'CA', 'Correspondence Analysis', eigvals=eigvals,
             samples=samples_df, features=features_df,
             feature_ids=features_ids, sample_ids=sample_ids)
+
+    def test_init_invalid_sample_ids_length(self):
+        samples = np.array([[1, 2], [3, 4], [5, 6]])
+
+        with self.assertRaisesRegex(
+            ValueError, "sample_ids must contain 3 IDs"
+        ):
+            OrdinationResults(
+                "PCoA",
+                "Principal Coordinate Analysis",
+                eigvals=pd.Series([1.0, 0.5]),
+                samples=samples,
+                sample_ids=["A", "B"],
+            )
+
+    def test_init_invalid_feature_ids_length(self):
+        samples = np.array([[1, 2], [3, 4]])
+        features = np.array([[1, 2], [3, 4], [5, 6]])
+
+        with self.assertRaisesRegex(
+            ValueError, "feature_ids must contain 3 IDs"
+        ):
+            OrdinationResults(
+                "PCoA",
+                "Principal Coordinate Analysis",
+                eigvals=pd.Series([1.0, 0.5]),
+                samples=samples,
+                sample_ids=["A", "B"],
+                features=features,
+                feature_ids=["X", "Y"],
+            )
 
     def test_str(self):
         exp = ("Ordination results:\n"
@@ -127,6 +162,40 @@ class TestOrdinationResults(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, errmsg):
             ordi.rename(rename_dict_feat, matrix='features')
 
+    def test_init_invalid_sample_constraints_length(self):
+        samples = np.array([[1, 2], [3, 4], [5, 6]])
+        sample_constraints = np.array([[1, 2], [3, 4]])
+
+        with self.assertRaisesRegex(
+            ValueError, "sample_constraints must contain 3 rows"
+        ):
+            OrdinationResults(
+                "PCoA",
+                "Principal Coordinate Analysis",
+                eigvals=pd.Series([1.0, 0.5]),
+                samples=samples,
+                sample_ids=["A", "B", "C"],
+                sample_constraints=sample_constraints,
+            )
+
+    @unittest.skipIf(pl is None, "Polars is not installed")
+    def test_init_polars_samples_with_sample_ids(self):
+        samples = pl.DataFrame(
+            {
+                "PC1": [1, 2, 3],
+                "PC2": [4, 5, 6],
+            }
+        )
+
+        result = OrdinationResults(
+            "PCoA",
+            "Principal Coordinate Analysis",
+            eigvals=pd.Series([1.0, 0.5]),
+            samples=samples,
+            sample_ids=["A", "B", "C"],
+        )
+
+        self.assertEqual(result.sample_ids, ["A", "B", "C"])
 
 @unittest.skipUnless(has_matplotlib, "Matplotlib not available.")
 class TestOrdinationResultsPlotting(unittest.TestCase):
