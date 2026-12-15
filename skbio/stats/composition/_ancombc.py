@@ -88,8 +88,12 @@ def ancombc(
         Method to correct *p*-values for multiple comparisons. Options are: Bonferroni
         ("bonf"/"bonferroni"), Holm-Bonferroni ("holm"/"holm-bonferroni", default),
         Benjamini-Hochberg ("bh"/"benjamini-hochberg"), and Benjamini-Yekutieli
-        ("by"/"benjamini-yekutieli"), or any method supported by statsmodels'
-        :func:`~statsmodels.stats.multitest.multipletests` function. Case-insensitive.
+        ("by"/"benjamini-yekutieli"), Sidak ("sidak"), Holm-Sidak ("holm-sidak"),
+        Hochberg ("simes-hochberg"/"hochberg"), Hommel ("hommel"), two-stage
+        Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
+        ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
+        statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
+        accepted. Case-insensitive.
         If None, no correction will be performed.
 
     Returns
@@ -470,8 +474,12 @@ def ancombc2(
         Method to correct *p*-values for multiple comparisons. Options are: Bonferroni
         ("bonf"/"bonferroni"), Holm-Bonferroni ("holm"/"holm-bonferroni", default),
         Benjamini-Hochberg ("bh"/"benjamini-hochberg"), and Benjamini-Yekutieli
-        ("by"/"benjamini-yekutieli"), or any method supported by statsmodels'
-        :func:`~statsmodels.stats.multitest.multipletests` function. Case-insensitive.
+        ("by"/"benjamini-yekutieli"), Sidak ("sidak"), Holm-Sidak ("holm-sidak"),
+        Hochberg ("simes-hochberg"/"hochberg"), Hommel ("hommel"), two-stage
+        Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
+        ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
+        statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
+        accepted. Case-insensitive.
         If None, no correction will be performed.
 
     Returns

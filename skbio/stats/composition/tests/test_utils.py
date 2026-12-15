@@ -20,7 +20,6 @@ from skbio.stats.composition._utils import (
     _build_dmatrix,
     _check_sig_test,
     _adjust_pvalues,
-    _sm_p_adjust,
 )
 
 
@@ -551,9 +550,15 @@ class AdjustPvaluesTests(TestCase):
             "holm": [0.075, 0.13, 0.165],
             "bh": [0.075] * 3,
             "by": [0.1944642857142857] * 3,
+            # R's "hochberg": (n + 1 - i) * p, step-up.
+            "simes-hochberg": [0.075, 0.13, 0.165],
+            # 1 - (1 - p) ^ m, with m = 7.5, 6.5, 5.5 for Holm-Sidak (step-down).
+            "sidak": [1 - 0.99 ** 7.5, 1 - 0.98 ** 7.5, 1 - 0.97 ** 7.5],
+            "holm-sidak": [1 - 0.99 ** 7.5, 1 - 0.98 ** 6.5, 1 - 0.97 ** 5.5],
         }
-        aliases = {"bonf": "bonferroni", "holm": "holm-bonferroni",
-                   "bh": "benjamini-hochberg", "by": "benjamini-yekutieli"}
+        aliases = {"bonf": "b", "holm": "h", "bh": "fdr_bh", "by": "fdr_by",
+                   "simes-hochberg": "hochberg", "sidak": "s",
+                   "holm-sidak": "hs"}
         for method, exp in expected.items():
             for name in (method, aliases[method]):
                 pval = np.array([[0.03, np.nan, 0.01, 0.02]])
@@ -564,7 +569,7 @@ class AdjustPvaluesTests(TestCase):
                                          out=work)
                     self.assertIs(obs, work)
                     npt.assert_allclose(obs, target, rtol=1e-14)
-        for method in ("sidak", "hommel", "b", "h", "fdr_bh", "fdr_by"):
+        for method in ("hommel", "ho"):
             with self.assertRaisesRegex(ValueError, "Fractional `n_tests`"):
                 _adjust_pvalues(np.array([0.01]), method, n_tests=7.5)
 
@@ -598,7 +603,7 @@ class AdjustPvaluesTests(TestCase):
             npt.assert_allclose(_adjust_pvalues(pval, method, n_tests=n_tests),
                                 exp, rtol=1e-14, atol=0)
 
-    def test_fallback(self):
+    def test_sidak_nan(self):
         from statsmodels.stats.multitest import multipletests
 
         pval = np.array([[0.01, np.nan, 0.03],
@@ -629,24 +634,53 @@ class AdjustPvaluesTests(TestCase):
         npt.assert_array_equal(out, pval)
         self.assertIs(_adjust_pvalues(pval, None, out=pval), pval)
 
-    def test_sm_p_adjust(self):
-        self.assertIsNone(_sm_p_adjust(None))
+    def test_other_methods(self):
+        # Reference values from statsmodels' `multipletests` (alpha=0.05); for
+        # Hommel also R's `p.adjust`. Stage 1 of the two-stage methods rejects 2.
+        pval = np.array([0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205,
+                         0.212, 0.216])
+        expected = {
+            "hommel": [0.01, 0.072, 0.185, 0.185, 0.185] + [0.216] * 5,
+            "fdr_tsbh": [0.008, 0.032, 0.0672, 0.0672, 0.0672, 0.08,
+                         0.08457142857142858, 0.1728, 0.1728, 0.1728],
+            "fdr_tsbky": [0.0084, 0.0336, 0.07056, 0.07056, 0.07056, 0.084,
+                          0.0888, 0.18144, 0.18144, 0.18144],
+            "fdr_gbs": [0.01001001001001001, 0.036290322580645164]
+                       + [0.10822060353798127] * 8,
+        }
+        aliases = {"hommel": "ho", "fdr_tsbh": "fdr_2sbh",
+                   "fdr_tsbky": "fdr_twostage", "fdr_gbs": "FDR_GBS"}
+        perm = np.random.default_rng(0).permutation(pval.size)
+        for method, exp in expected.items():
+            exp = np.array(exp)
+            for name in (method, aliases[method]):
+                npt.assert_allclose(_adjust_pvalues(pval, name), exp, rtol=1e-12)
+                # order-invariant, NaN-preserving, 2-D
+                col = np.r_[pval[perm], np.nan]
+                obs = _adjust_pvalues(np.column_stack([col, col]), name)
+                npt.assert_allclose(obs[:-1, 0], exp[perm], rtol=1e-12)
+                npt.assert_array_equal(obs[:, 0], obs[:, 1])
+                self.assertTrue(np.isnan(obs[-1]).all())
 
-        pval = [0.005, 0.011, 0.02, 0.04, 0.13]
-        obs = _sm_p_adjust("holm")(pval)
-        exp = pval * np.arange(1, 6)[::-1]
-        for a, b in zip(obs, exp):
-            self.assertAlmostEqual(a, b)
+    def test_two_stage_rejection_at_threshold(self):
+        # A p-value exactly at the stage-one BH threshold, alpha / fact / total, is
+        # a rejection. Counting rejections from the adjusted p-values misses it,
+        # since p * total rounds to just above alpha / fact; the estimated null
+        # count would then be 11 instead of 10.
+        for method, fact in (("fdr_tsbh", 1.0), ("fdr_tsbky", 1.05)):
+            pval = np.array([0.05 / fact / 11] + [0.5] * 10)
+            obs = _adjust_pvalues(pval, method)
+            exp = np.r_[pval[0] * 11, [0.5] * 10] * (10 / 11) * fact
+            npt.assert_allclose(obs, exp)
+        # the reported case
+        obs = _adjust_pvalues([0.004545454545454546] + [0.5] * 10, "fdr_tsbh")
+        npt.assert_allclose(obs, [0.05 / 1.1] + [0.5 / 1.1] * 10)
+        self.assertLess(obs[0], 0.05)
 
-        pval = [0.005, 0.011, 0.02, 0.04, 0.13]
-        obs = _sm_p_adjust("fdr_bh")(pval)
-        exp = [0.025, 0.0275, 0.03333333, 0.05, 0.13]
-        for a, b in zip(obs, exp):
-            self.assertAlmostEqual(a, b)
-
+    def test_unknown_method(self):
         msg = "'hello' is not an available multiple testing correction method."
         with self.assertRaisesRegex(ValueError, msg):
-            _sm_p_adjust("hello")(pval)
+            _adjust_pvalues(np.array([0.1, 0.2]), "hello")
 
 
 if __name__ == "__main__":
