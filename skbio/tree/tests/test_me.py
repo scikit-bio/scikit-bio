@@ -42,6 +42,7 @@ from skbio.tree._c_me import (
     _avgdist_taxon,
     _avgdist_taxon_p,
     _bal_avgdist_taxon,
+    _bal_avgdist_taxon_p,
     _avgdist_d2_insert,
     _bal_avgdist_insert,
     _ols_lengths,
@@ -1135,28 +1136,55 @@ class MeTests(TestCase):
         self.assertAlmostEqual(obs[1, 0], exp[1, 0])
 
     def test_bal_avgdist_taxon(self):
-        """Calculate taxon-to-subtree balanced average distances."""
+        """Calculate taxon-to-subtree balanced average distances (lower + root)."""
         dm = self.dm1
-        tree, order = self.tree1m1, self.preodr1m1
+        tree, order, sizes = self.tree1m1, self.preodr1m1, self.sizes1m1
         k = dm.shape[0] - 1
         n = tree.shape[0]
         obs = np.zeros((2, n))
         _bal_avgdist_taxon(n - 2, k, dm, obs, tree, order)
-        exp = np.array([[7.  , 9.  , 5.  , 7.  , 3.  , 0.  , 0.  ],
-                        [8.  , 6.5 , 8.5 , 5.75, 7.75, 0.  , 0.  ]])
-        npt.assert_allclose(obs, exp)
+        exp0 = np.array([7.0, 9.0, 5.0, 7.0, 3.0, 0.0, 0.0])
+        npt.assert_allclose(obs[0], exp0)
+        self.assertAlmostEqual(obs[1, 0], 8.0)
+
+        # parallel version
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        roots = np.empty(n, dtype=int)
+        skel = np.empty(n, dtype=int)
+        obs_p = np.zeros((2, n))
+        _, nchu, iskel = _clade_chunk(
+            n - 2, order, sizes, 2, clades, chunks, roots, skel
+        )
+        _bal_avgdist_taxon_p(
+            k, dm, obs_p, tree, order, sizes, clades, chunks, roots, skel, nchu, iskel
+        )
+        npt.assert_allclose(obs_p, obs)
 
         dm = self.dm3
-        tree, order = self.tree3, self.preodr3
+        tree, order, sizes = self.tree3, self.preodr3, self.sizes3
         k = dm.shape[0] - 1
         n = tree.shape[0]
         obs = np.zeros((2, n))
         _bal_avgdist_taxon(n - 2, k, dm, obs, tree, order)
-        exp = np.array([[0.639, 0.411, 0.866, 0.515, 0.308, 1.463, 0.269, 0.471, 0.558,
-                         0.   , 0.   ],
-                        [1.59 , 1.228, 1.001, 0.768, 0.871, 0.635, 1.232, 0.663, 0.62 ,
-                         0.   , 0.   ]])
-        npt.assert_array_equal(obs.round(3), exp)
+        exp0 = np.array(
+            [0.639, 0.411, 0.866, 0.515, 0.308, 1.463, 0.269, 0.471, 0.558, 0.0, 0.0]
+        )
+        npt.assert_array_equal(obs[0].round(3), exp0)
+        self.assertEqual(obs[1, 0].round(3), 1.59)
+
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        roots = np.empty(n, dtype=int)
+        skel = np.empty(n, dtype=int)
+        obs_p = np.zeros((2, n))
+        _, nchu, iskel = _clade_chunk(
+            n - 2, order, sizes, 3, clades, chunks, roots, skel
+        )
+        _bal_avgdist_taxon_p(
+            k, dm, obs_p, tree, order, sizes, clades, chunks, roots, skel, nchu, iskel
+        )
+        npt.assert_allclose(obs_p, obs)
 
     def test_avgdist_d2_insert(self):
         """Update distant-2 subtree average distances after taxon insertion."""
@@ -1299,6 +1327,7 @@ class MeTests(TestCase):
         adm[:n_act, :n_act] = squareform(adm_c)
         adm = squareform(adm)
         _bal_avgdist_taxon(n - 2, m, dm, adk := np.zeros((2, n)), tree, order)
+        _bal_min_branch(n - 2, np.zeros(n), adm, adk, tree, order)
         npots = 2.0 ** -np.arange(m)
         diffs = np.zeros(n)
         ancs = np.zeros(n, dtype=int)
@@ -1407,6 +1436,7 @@ class MeTests(TestCase):
         adm[:n_act, :n_act] = squareform(adm_c)
         adm = squareform(adm)
         _bal_avgdist_taxon(n_act, m, dm, adk := np.zeros((2, n)), tree, order)
+        _bal_min_branch(n_act, np.zeros(n), adm, adk, tree, order)
         pairs = np.empty(n, dtype=int)
         _calc_pairs(n_act, tree, order, sizes, pairs)
         npots = 2.0 ** -np.arange(m)
@@ -1524,6 +1554,7 @@ class MeTests(TestCase):
         adm[:n_act, :n_act] = squareform(adm_c)
         adm = squareform(adm)
         _bal_avgdist_taxon(n_act, m, dm, adk := np.zeros((2, n)), tree, order)
+        _bal_min_branch(n_act, np.zeros(n), adm, adk, tree, order)
         pairs = np.empty(n, dtype=int)
         _calc_pairs(n_act, tree, order, sizes, pairs)
         npots = 2.0 ** -np.arange(m)
@@ -1864,6 +1895,8 @@ class MeTests(TestCase):
         exp = np.array([0, 0, -2, -2, -3, 0, 0], dtype=float)
         # The algorithm omits factor 0.25, therefore we need to x4 here.
         npt.assert_allclose(obs, 4 * exp)
+        # Fused pass must populate upper subtree distances in `adk[1]`.
+        npt.assert_allclose(adk[1], [8.0, 6.5, 8.5, 5.75, 7.75, 0.0, 0.0])
 
         # Test if result matches that calculated from the entire tree.
         dm, tree, order, sizes = self.dm3, self.tree3, self.preodr3, self.sizes3
@@ -1987,17 +2020,22 @@ class MeTests(TestCase):
         adm = squareform(adm)
         dm = rng.random(m).reshape(1, -1)  # we just need one row
         adk = np.zeros((2, n + 2), dtype=float)
-        _bal_avgdist_taxon(n, 0, dm, adk, tree, order)
         lens = np.zeros(n + 2, dtype=float)
 
         roots = np.zeros(n, dtype=int)
         rlens = np.zeros(n, dtype=float)
         clades = np.zeros(n, dtype=int)
         chunks = np.zeros(n + 1, dtype=int)
+        skel = np.zeros(n, dtype=int)
 
         # Trying to divide the tree into two chunks.
         enc = 2
-        iroo, nchu, _ = _clade_chunk(n, order, sizes, enc, clades, chunks, roots)
+        iroo, nchu, iskel = _clade_chunk(
+            n, order, sizes, enc, clades, chunks, roots, skel
+        )
+        _bal_avgdist_taxon_p(
+            0, dm, adk, tree, order, sizes, clades, chunks, roots, skel, nchu, iskel
+        )
         obs = _bal_min_branch_p(
             lens, adm, adk, tree, order, sizes, clades, chunks, roots, rlens, iroo, nchu
         )
@@ -2009,9 +2047,14 @@ class MeTests(TestCase):
                          1.442,  0.84 ,  0.68 ])
         npt.assert_array_equal(lens[:n].round(3), exp)
 
-        # Check if serial and parallel results are the same.
-        exp = _bal_min_branch(n, lens, adm, adk, tree, order)
+        # Check if serial and parallel results (both `lens` and `adk`) are the same.
+        adk_s = np.zeros((2, n + 2), dtype=float)
+        lens_s = np.zeros(n + 2, dtype=float)
+        _bal_avgdist_taxon(n, 0, dm, adk_s, tree, order)
+        exp = _bal_min_branch(n, lens_s, adm, adk_s, tree, order)
         self.assertEqual(obs, exp)
+        npt.assert_allclose(lens, lens_s)
+        npt.assert_allclose(adk, adk_s)
 
         # Initial roots [0, 1, 2, 7, 18] had clade roots 2 and 7 updated to 5 and 10.
         self.assertEqual(iroo, 5)

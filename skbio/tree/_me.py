@@ -124,6 +124,7 @@ from ._c_me import (
     _avgdist_taxon,
     _avgdist_taxon_p,
     _bal_avgdist_taxon,
+    _bal_avgdist_taxon_p,
     _avgdist_d2_insert,
     _bal_avgdist_insert,
     _ols_lengths,
@@ -830,11 +831,12 @@ def _bme(dm, parallel=500, factor=10):
     #   are not dominant but still cost non-negligible time.
 
     # The parameter `parallel` defines the threshold of current number of taxa (i.e.,
-    # tips) in the tree that triggers parallelization (entering phase 2). The threshold
-    # of entering phase 3 is 2n * ln(n) (derived from above).
+    # tips) in the tree that triggers parallelization (entering phase 2). Phase 3
+    # (parallelizing O(n) taxon-distance, branch-search, and flat-update steps) starts
+    # at 4x that threshold.
 
     # The default setting parallel=500 translates into: Enter phase 2 when the tree
-    # has grown to 500 taxa (999 nodes). Enter phase 3 when tree has 6,215 taxa.
+    # has grown to 500 taxa (997 nodes). Enter phase 3 when tree has 2,000 taxa.
 
     # Number of threads available to OpenMP.
     threads = _get_num_threads()
@@ -849,7 +851,7 @@ def _bme(dm, parallel=500, factor=10):
     # parallelize beyond this taxon count
     else:
         nest_th = max(3, parallel)  # algorithm starts with 3 taxa
-        flat_th = 2 * nest_th * int(np.log(nest_th))  # calculate 2nd threshold
+        flat_th = 4 * nest_th  # threshold for phase 3 (flat O(n) parallelization)
         nest_th = min(nest_th, m)  # cap by target tree size
         flat_th = min(flat_th, m)
 
@@ -1015,11 +1017,21 @@ def _bme(dm, parallel=500, factor=10):
     # index of root that marks each clade
     clades = np.empty(N, dtype=int)
 
-    for k in range(flat_th, m):
-        _bal_avgdist_taxon(n, k, dm, adk, tree, order)
+    # skeleton (upper tree) node IDs above parallel clades
+    skel = np.empty(N, dtype=int)
 
-        # Find the branch with minimum length change (parallel).
-        iroo, nchu, _ = _clade_chunk(n, order, sizes, enc, clades, chunks, roots)
+    for k in range(flat_th, m):
+        # Partition tree into balanced clade chunks shared by taxon distance and
+        # branch search.
+        iroo, nchu, iskel = _clade_chunk(
+            n, order, sizes, enc, clades, chunks, roots, skel
+        )
+        _bal_avgdist_taxon_p(
+            k, dm, adk, tree, order, sizes,
+            clades, chunks, roots, skel, nchu, iskel,
+        )
+
+        # Find the branch with minimum length change (parallel, fusing `adku`).
         itag = _bal_min_branch_p(
             lens, *args1, order, sizes, clades, chunks, roots, rlens, iroo, nchu
         )

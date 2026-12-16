@@ -661,26 +661,19 @@ def _bal_avgdist_taxon(
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] order,
 ):
-    r"""Calculate balanced average distances between a new taxon and existing subtrees.
+    r"""Calculate balanced average distances between a new taxon and lower subtrees.
 
-    This function resembles :func:`_avgdist_taxon` but uses the balanced framework.
-    Assumes `dm` is C-contiguous.
-
-    TODO: The 2nd half of this function (preorder traversal) can be merged into
-    `_bal_min_branch`, a move that will potentially save time.
-
-    TODO: This function can be parallelized too -- using a similar but more complex
-    strategy as `_bal_min_branch_p` does. This strategy will involve incrementally
-    maintaining a chunking scheme across outer iterations, instead of re-calculating
-    it each time (current code does it because it is natural for preorder traversal,
-    but this function starts with a reversed preorder traversal).
+    This function resembles :func:`_avgdist_taxon` but uses the balanced framework:
+    it populates lower subtree distances (`adk[0, :n]`) in reversed preorder and
+    initializes the root upper distance (`adk[1, 0]`). Upper subtree distances
+    (`adk[1, 1:]`) are computed in a fused forward preorder pass inside
+    :func:`_bal_min_branch`. Assumes `dm` is C-contiguous.
 
     """
     cdef Py_ssize_t i
     cdef Py_ssize_t node, left, right
     cdef floating* dm_k = &dm[k, 0]
     cdef floating* adkl = &adk[0, 0]
-    cdef floating* adku = &adk[1, 0]
 
     # Calculate distances to lower subtrees in reversed preorder (bottom-up).
     # This modifies the original algorithm, which is postorder. Both postorder and
@@ -696,12 +689,56 @@ def _bal_avgdist_taxon(
             adkl[node] = <floating>0.5 * (adkl[left] + adkl[right])
 
     # distance to root (upper subtree of taxon 0)
-    adku[0] = dm_k[0]
+    adk[1, 0] = dm_k[0]
 
-    # Calculate distances to upper subtrees in preorder (top-down).
-    for i in range(1, n):
-        node = order[i]
-        adku[node] = <floating>0.5 * (adku[tree[node, 2]] + adkl[tree[node, 3]])
+
+def _bal_avgdist_taxon_p(
+    Py_ssize_t k,
+    floating[:, ::1] dm,
+    floating[:, ::1] adk,
+    Py_ssize_t[:, ::1] tree,
+    Py_ssize_t[::1] order,
+    Py_ssize_t[::1] sizes,
+    Py_ssize_t[::1] clades,
+    Py_ssize_t[::1] chunks,
+    Py_ssize_t[::1] roots,
+    Py_ssize_t[::1] skel,
+    Py_ssize_t nchu,
+    Py_ssize_t iskel,
+):
+    """Parallel version of :func:`_bal_avgdist_taxon` using :func:`_clade_chunk`.
+
+    Computes balanced lower subtree distances in parallel inside each clade in
+    reversed preorder, then rolls up the upper skeleton (`skel`) nodes serially.
+    Assumes `dm` is C-contiguous.
+
+    """
+    cdef Py_ssize_t ichu, icla, r, j, node, left, right, csize
+    cdef floating* dm_k = &dm[k, 0]
+    cdef floating* adkl = &adk[0, 0]
+
+    for ichu in prange(nchu, nogil=True, schedule="dynamic"):
+        for icla in range(chunks[ichu], chunks[ichu + 1]):
+            r = roots[clades[icla]]
+            node = order[r]
+            csize = sizes[node]
+            for j in range(r + csize - 1, r - 1, -1):
+                node = order[j]
+                left, right = tree[node, 0], tree[node, 1]
+                if left == 0:
+                    adkl[node] = dm_k[right]
+                else:
+                    adkl[node] = <floating>0.5 * (adkl[left] + adkl[right])
+
+    for j in range(iskel - 1, -1, -1):
+        node = skel[j]
+        left, right = tree[node, 0], tree[node, 1]
+        if left == 0:
+            adkl[node] = dm_k[right]
+        else:
+            adkl[node] = <floating>0.5 * (adkl[left] + adkl[right])
+
+    adk[1, 0] = dm_k[0]
 
 
 def _ols_lengths(
@@ -1080,13 +1117,15 @@ cdef inline floating _bal_branch_step(
     floating* adku,
     Py_ssize_t* tree,
 ) noexcept nogil:
-    """Calculate balanced length change `lens[node]` for a single node."""
+    """Update `adku[node]` and balanced length change `lens[node]` for a node."""
     cdef Py_ssize_t base = node * 4
     cdef Py_ssize_t parent = tree[base + 2]
+    cdef Py_ssize_t sibling = tree[base + 3]
     cdef Py_ssize_t pbase = parent * 4
+    adku[node] = <floating>0.5 * (adku[parent] + adkl[sibling])
     # NOTE: `node` and `sibling` are looked up via `parent` to stay branchless.
     cdef floating length = lens[parent] + (
-        _get_adm(adm, n2, parent, tree[base + 3])  # parent-sibling
+        _get_adm(adm, n2, parent, sibling)  # parent-sibling
         + adkl[node]
         - _get_adm(adm, n2, tree[pbase], tree[pbase + 1])  # node-sibling
         - adku[parent]
@@ -1105,9 +1144,10 @@ def _bal_min_branch(
 ):
     """Find the branch with the minimum length change after inserting a new taxon.
 
-    This function resembles :func:`_ols_min_branch_d2` but it 1) uses the balanced
-    framework and 2) calculates based on the entire matrix. See also the note of the
-    latter.
+    This function resembles :func:`_ols_min_branch_d2` (including filling upper
+    subtree distances `adk[1, 1:]` during the forward preorder traversal), but it
+    1) uses the balanced framework and 2) calculates based on the entire matrix.
+    See also the note of the latter.
 
     Implemented according to Eq. 10 of Desper and Gascuel (2002).
 
