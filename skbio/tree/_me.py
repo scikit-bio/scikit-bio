@@ -1184,7 +1184,7 @@ def _fastnni(dm, tree, order, lens, parallel=500, factor=4):
         _swap_branches(target, side, tree, order, index, stack, tacts=tacts)
 
         # Update average distances after swapping.
-        _avgdist_swap(index[target], side, adm, tree, order, tacts)
+        _avgdist_swap(index[target], side, adm, tree, order, tacts, use_par)
 
         # Update length reductions of swaps of the four corner branches.
         _ols_corner_swaps(target, heap, lens, adm, tree, tacts, sides)
@@ -1267,11 +1267,13 @@ def _bnni(dm, tree, order, lens, parallel=500, factor=4):
 
     diffs = np.empty(n, dtype=dtype)
     stack = np.empty(n, dtype=int)
+    ancx = np.empty(n, dtype=int)
+    lvls = np.empty(n, dtype=int)
 
     # Iteratively swap branches until there is no more beneficial swap.
     while True:
         # Calculate length reductions of all possible swaps.
-        _bal_all_swaps(gains, sides, nodes, adm, tree)
+        _bal_all_swaps(gains, sides, nodes, adm, tree, use_par)
 
         # Find the swap with the maximum length reduction, and stop if non-positive.
         branch = gains.argmax()
@@ -1286,7 +1288,20 @@ def _bnni(dm, tree, order, lens, parallel=500, factor=4):
 
         # Update balanced average distances after swapping.
         _bal_avgdist_swap(
-            adm, target, side, tree, order, index, sizes, deeps, diffs, npots, stack
+            adm,
+            target,
+            side,
+            tree,
+            order,
+            index,
+            sizes,
+            deeps,
+            diffs,
+            npots,
+            stack,
+            ancx,
+            lvls,
+            use_par,
         )
 
     # Calculate branch lengths using a balanced framework.

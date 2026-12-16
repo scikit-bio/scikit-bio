@@ -2235,6 +2235,10 @@ class MeTests(TestCase):
                 _avgdist_matrix(
                     exp := np.zeros(nc), dm, tree_, order_, tacts_)
                 npt.assert_allclose(obs, exp)
+                _avgdist_swap(
+                    index_[node], side, obs_p := adm.copy(), tree_, order_, tacts_,
+                    True)
+                npt.assert_array_equal(obs_p, obs)
 
     def test_bal_avgdist_swap(self):
         """Update balanced average distance matrix after branch swapping."""
@@ -2249,16 +2253,18 @@ class MeTests(TestCase):
         nc = _cond_n(n)
         diffs = np.zeros(n)
         stack = np.full(n, 0)
+        ancx = np.empty(n, dtype=int)
+        lvls = np.empty(n, dtype=int)
         npots = np.ldexp(1.0, -np.arange((n + 1) // 2))
         _bal_avgdist_matrix(adm := np.zeros(nc), dm, tree, order, sizes)
         _swap_branches(2, 1, tree, order, index, stack, sizes=sizes, deeps=deeps)
         _bal_avgdist_swap(
             obs := adm.copy(), 2, 1, tree, order, index, sizes, deeps, diffs, npots,
-            stack)
+            stack, ancx, lvls)
         _bal_avgdist_matrix(exp := np.zeros(nc), dm, tree, order, sizes)
         npt.assert_allclose(obs, exp)
 
-        # example 4: all possible swaps
+        # example 4: all possible swaps (serial and parallel)
         dm, tree, order, index, sizes, deeps = (
             self.dm4, self.tree4, self.preodr4, self.preidx4, self.sizes4, self.deeps4
         )
@@ -2266,6 +2272,8 @@ class MeTests(TestCase):
         nc = _cond_n(n)
         diffs = np.zeros(n)
         stack = np.full(n, 0)
+        ancx = np.empty(n, dtype=int)
+        lvls = np.empty(n, dtype=int)
         npots = np.ldexp(1.0, -np.arange((n + 1) // 2))
         _bal_avgdist_matrix(adm := np.zeros(nc), dm, tree, order, sizes)
         for node in range(1, n):
@@ -2280,9 +2288,13 @@ class MeTests(TestCase):
                     deeps=deeps_)
                 _bal_avgdist_swap(
                     obs := adm.copy(), node, side, tree_, order_, index_, sizes_,
-                    deeps_, diffs, npots, stack)
+                    deeps_, diffs, npots, stack, ancx, lvls)
                 _bal_avgdist_matrix(exp := np.zeros(nc), dm, tree_, order_, sizes_)
                 npt.assert_allclose(obs, exp)
+                _bal_avgdist_swap(
+                    obs_p := adm.copy(), node, side, tree_, order_, index_, sizes_,
+                    deeps_, diffs, npots, stack, ancx, lvls, True)
+                npt.assert_array_equal(obs_p, obs)
 
     def test_ols_all_swaps(self):
         """Evaluate possible swaps at all branches of a tree."""
@@ -2364,8 +2376,16 @@ class MeTests(TestCase):
         exp = np.array([0, 0.9407, 0.06885, 0])
         npt.assert_allclose(gains, exp)
 
+        gains_p = np.zeros(nb, dtype=float)
+        sides_p = np.empty(nb, dtype=int)
+        _bal_all_swaps(gains_p, sides_p, nodes, adm, tree, True)
+        npt.assert_array_equal(gains_p, gains)
+        npt.assert_array_equal(sides_p[gains > 0], sides[gains > 0])
+
         diffs = np.empty(n, dtype=float)
         stack = np.full(n, 0)
+        ancx = np.empty(n, dtype=int)
+        lvls = np.empty(n, dtype=int)
         for branch in range(nb):
             if gains[branch] == 0:
                 continue
@@ -2376,7 +2396,7 @@ class MeTests(TestCase):
                 node, side, tree_, order_, index_, stack, sizes=sizes_, deeps=deeps_)
             _bal_avgdist_swap(
                 adm_ := adm.copy(), node, side, tree_, order_, index_, sizes_, deeps_,
-                diffs, npots, stack)
+                diffs, npots, stack, ancx, lvls)
             _bal_lengths(lens_ := np.empty(n), adm_, tree_)
 
             # The algorithm omits factor 0.25, therefore we need to x4 here.

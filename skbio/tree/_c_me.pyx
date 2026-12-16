@@ -48,6 +48,9 @@ def _get_num_threads():
 # Minimum inner-loop span to spawn an OpenMP parallel region.
 cdef Py_ssize_t _PAR_MIN_SPAN = 512
 
+# Chunk size for dynamic OpenMP scheduling over variable-work node loops.
+cdef Py_ssize_t _PAR_CHUNK = 64
+
 
 cdef inline Py_ssize_t _adm_off(
     Py_ssize_t u,
@@ -3069,6 +3072,7 @@ def _avgdist_swap(
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] order,
     Py_ssize_t[::1] tacts,
+    bint parallel=False,
 ):
     r"""Update average distance matrix after branch swapping.
 
@@ -3131,38 +3135,27 @@ def _avgdist_swap(
     cdef Py_ssize_t off_c = _adm_off(child, n2)
     cdef Py_ssize_t off_n
 
-    # Loop over all nodes except for target. These nodes can be divided into ones
-    # within the clade below target (former sibling and other), and ones that are
-    # outside the clade (former child and parent). Their distances to the target will
-    # be updated separately.
+    # Loop over all nodes except for target in one unified pass. Nodes inside target's
+    # clade `(itag, iaft)` update against `(parent, child)`; all other nodes update
+    # against `(sibling, other)`. Every write hits `{target, node}` and no read touches
+    # `target`, so all iterations are independent.
     cdef Py_ssize_t iaft = itag + tacts[target] * 2 - 1
 
-    # 1) subtrees within (parent, child) vs sibling (lower) + other (lower)
-    for i in range(itag):
+    for i in prange(n, nogil=True, use_threads_if=parallel):
+        if i == itag:
+            continue
         node = order[i]
         off_n = _adm_off(node, n2)
-        adm_0[off_t + node if target < node else off_n + target] = (
-            s_size * adm_0[off_s + node if sibling < node else off_n + sibling]
-            + o_size * adm_0[off_o + node if other < node else off_n + other]
-        ) / so_size
-
-    # 2) subtrees within (sibling, other) vs parent (upper) + child (lower)
-    for i in range(itag + 1, iaft):
-        node = order[i]
-        off_n = _adm_off(node, n2)
-        adm_0[off_t + node if target < node else off_n + target] = (
-            p_size * adm_0[off_p + node if parent < node else off_n + parent]
-            + c_size * adm_0[off_c + node if child < node else off_n + child]
-        ) / cp_size
-
-    # 3) same as 1)
-    for i in range(iaft, n):
-        node = order[i]
-        off_n = _adm_off(node, n2)
-        adm_0[off_t + node if target < node else off_n + target] = (
-            s_size * adm_0[off_s + node if sibling < node else off_n + sibling]
-            + o_size * adm_0[off_o + node if other < node else off_n + other]
-        ) / so_size
+        if itag < i < iaft:
+            adm_0[off_t + node if target < node else off_n + target] = (
+                p_size * adm_0[off_p + node if parent < node else off_n + parent]
+                + c_size * adm_0[off_c + node if child < node else off_n + child]
+            ) / cp_size
+        else:
+            adm_0[off_t + node if target < node else off_n + target] = (
+                s_size * adm_0[off_s + node if sibling < node else off_n + sibling]
+                + o_size * adm_0[off_o + node if other < node else off_n + other]
+            ) / so_size
 
 
 def _bal_avgdist_swap(
@@ -3177,6 +3170,9 @@ def _bal_avgdist_swap(
     floating[::1] diffs,
     floating[::1] npots,
     Py_ssize_t[::1] stack,
+    Py_ssize_t[::1] ancx,
+    Py_ssize_t[::1] lvls,
+    bint parallel=False,
 ):
     r"""Update balanced average distance matrix after branch swapping.
 
@@ -3186,9 +3182,8 @@ def _bal_avgdist_swap(
     This function is the dominant term of the entire BNNI algorithm.
 
     """
-    cdef Py_ssize_t node, curr, before, after, cousin, a, size
-    cdef Py_ssize_t k, i, j, ii, anc_i, start, end
-    cdef Py_ssize_t deep, dep2, depd
+    cdef Py_ssize_t node, curr, anc, cousin, a, size, lvl
+    cdef Py_ssize_t i, j, ii, anc_i
     cdef floating npot, diff
 
     cdef Py_ssize_t n = sizes[0]
@@ -3198,8 +3193,19 @@ def _bal_avgdist_swap(
     cdef Py_ssize_t other = tree[target, 1 - side]
     cdef Py_ssize_t parent = tree[target, 2]
 
+    cdef Py_ssize_t itag = index[target]
+    cdef Py_ssize_t etag = itag + sizes[target]
+    cdef Py_ssize_t ipar = index[parent]
+    cdef Py_ssize_t isib = index[sibling]
+    cdef Py_ssize_t esib = isib + sizes[sibling]
+    cdef Py_ssize_t ich = index[child]
+    cdef Py_ssize_t ech = ich + sizes[child]
+    cdef Py_ssize_t ioth = index[other]
+    cdef Py_ssize_t eoth = ioth + sizes[other]
+    cdef Py_ssize_t dep_p = deeps[parent]
+
     cdef floating* adm_0 = &adm[0]
-    cdef Py_ssize_t off_a, off_c, off_bf, off_af, off_n
+    cdef Py_ssize_t off_a, off_c, off_n
     cdef Py_ssize_t off_t = _adm_off(target, n2)
     cdef Py_ssize_t off_s = _adm_off(sibling, n2)
     cdef Py_ssize_t off_o = _adm_off(other, n2)
@@ -3209,115 +3215,133 @@ def _bal_avgdist_swap(
     # Step 1: Update distances between subtrees within each of the four clades (Eq. 18
     # and A5.3(a)).
 
-    # 1.1: Work on the three downward clades rooted at sibling, child, and other. For
-    # each of them, identify their neighbor (i.e., the other clade on the same side of
-    # the target branch) before and after swapping.
-    cdef Py_ssize_t[9] arr
-    arr[0], arr[1], arr[2] = sibling, parent, other
-    arr[3], arr[4], arr[5] = child, other, parent
-    arr[6], arr[7], arr[8] = other, child, sibling
-    for k in range(0, 9, 3):
-        curr, before, after = arr[k], arr[k + 1], arr[k + 2]
-        if sizes[curr] <= 1:
+    # 1a: Precompute `diffs[i]` for all nodes in one flat pass. Every read is an
+    # inter-clade pair, strictly disjoint from all intra-clade writes in 1b/1c.
+    for i in prange(n, nogil=True, use_threads_if=parallel):
+        if i == itag or i == ipar:
             continue
-        deep = deeps[curr]
-        dep2 = deep - 2
-        ii = index[curr]
-        off_bf = _adm_off(before, n2)
-        off_af = _adm_off(after, n2)
-        for i in range(ii + sizes[curr] - 1, ii - 1, -1):
-            a = order[i]
-            off_a = _adm_off(a, n2)
+        a = order[i]
+        off_a = _adm_off(a, n2)
+        if isib <= i < esib:
             diffs[i] = (
-                adm_0[off_bf + a if before < a else off_a + before]
-                - adm_0[off_af + a if after < a else off_a + after]
+                adm_0[off_p + a if parent < a else off_a + parent]
+                - adm_0[off_o + a if other < a else off_a + other]
             )
-            if (size := sizes[a]) > 1:
-                npot = npots[deeps[a] - dep2]
-                for j in range(i + 1, i + size):
-                    adm_0[_adm_idx(a, off_a, order[j], n2)] -= npot * diffs[j]
+        elif ich <= i < ech:
+            diffs[i] = (
+                adm_0[off_o + a if other < a else off_a + other]
+                - adm_0[off_p + a if parent < a else off_a + parent]
+            )
+        elif ioth <= i < eoth:
+            diffs[i] = (
+                adm_0[off_ch + a if child < a else off_a + child]
+                - adm_0[off_s + a if sibling < a else off_a + sibling]
+            )
+        else:
+            diffs[i] = (
+                adm_0[off_s + a if sibling < a else off_a + sibling]
+                - adm_0[off_ch + a if child < a else off_a + child]
+            )
 
-    # 1.2: Work on the upward clade rooted at the parent node. The process is similar
-    # to that in `_bal_avgdist_insert`. Basically, we will consider three categories of
-    # distances:
-    # - previous ancestor vs. current ancestor
-    # - previous & current ancestor vs. cousin or its descendant
-    # - cousin or its descendant vs. descendant of the former
-    before, after = sibling, child
-    off_bf = off_s
-    off_af = off_ch
-    deep = deeps[parent]
-    dep2 = deep + 2
+    # 1b: Walk the spine from `parent` to root, updating ancestor-to-ancestor pairs and
+    # tagging every preorder position in `lvls`:
+    #   > 0 : upward cousin clade (number of spine ancestors to update)
+    #     0 : downward clade below target (`sibling`, `other`)
+    #    -1 : downward clade beside target (`child`)
+    #    -2 : skipped in 1c (`target` and spine ancestors)
+    lvls[itag] = -2
+    for i in range(isib, esib):
+        lvls[i] = 0
+    for i in range(ioth, eoth):
+        lvls[i] = 0
+    for i in range(ich, ech):
+        lvls[i] = -1
 
-    # iterate over ancestors of the target node, starting from its parent
     anc_i = 0
     curr = parent
     while True:
         stack[anc_i] = curr
-        depd = dep2 - 2 * deeps[curr] + 1
         off_c = _adm_off(curr, n2)
+        ancx[anc_i] = off_c
+        ii = index[curr]
+        lvls[ii] = -2
 
         # each previous ancestor vs. current ancestor
-        diff = (
-            adm_0[off_bf + curr if before < curr else off_c + before]
-            - adm_0[off_af + curr if after < curr else off_c + after]
-        )
-        for i in range(anc_i):
-            adm_0[_adm_idx(curr, off_c, stack[i], n2)] -= npots[i + 2] * diff
+        if anc_i:
+            diff = diffs[ii]
+            for i in prange(
+                anc_i,
+                nogil=True,
+                use_threads_if=parallel and anc_i >= _PAR_MIN_SPAN,
+            ):
+                anc = stack[i]
+                adm_0[ancx[i] + curr if anc < curr else off_c + anc] -= (
+                    npots[i + 2] * diff
+                )
 
         if not curr:
             break
         anc_i += 1
 
-        # iterate over nodes within each cousin clade in reverse preorder so `diffs`
-        # of all descendants are populated before their ancestors
         cousin = tree[curr, 3]
         ii = index[cousin]
-        for i in range(ii + sizes[cousin] - 1, ii - 1, -1):
-            a = order[i]
-            off_a = _adm_off(a, n2)
-
-            # each previous & current ancestor vs. current node
-            diffs[i] = diff = (
-                adm_0[off_bf + a if before < a else off_a + before]
-                - adm_0[off_af + a if after < a else off_a + after]
-            )
-            for j in range(anc_i):
-                adm_0[_adm_idx(a, off_a, stack[j], n2)] -= npots[j + 2] * diff
-
-            # current node vs. each descendant
-            if (size := sizes[a]) > 1:
-                npot = npots[depd + deeps[a]]  #### trick
-                for j in range(i + 1, i + size):
-                    adm_0[_adm_idx(a, off_a, order[j], n2)] -= npot * diffs[j]
+        for i in range(ii, ii + sizes[cousin]):
+            lvls[i] = anc_i
 
         curr = tree[curr, 2]
 
+    # 1c: Update all ancestor-cousin and ancestor-descendant pairs across all four
+    # clades in one parallel pass. Every `(a, b)` pair written is unique across `i`.
+    for i in prange(
+        n,
+        nogil=True,
+        schedule="dynamic",
+        chunksize=_PAR_CHUNK,
+        use_threads_if=parallel,
+    ):
+        lvl = lvls[i]
+        if lvl == -2:
+            continue
+        a = order[i]
+        off_a = _adm_off(a, n2)
+
+        # each previous & current ancestor vs. current cousin node
+        if lvl > 0:
+            diff = diffs[i]
+            for j in range(lvl):
+                anc = stack[j]
+                adm_0[ancx[j] + a if anc < a else off_a + anc] -= (
+                    npots[j + 2] * diff
+                )
+
+        # current node vs. each strict descendant
+        if (size := sizes[a]) > 1:
+            if lvl > 0:
+                npot = npots[deeps[a] - dep_p + 2 * lvl + 1]
+            elif lvl == 0:
+                npot = npots[deeps[a] - dep_p]
+            else:
+                npot = npots[deeps[a] - dep_p + 1]
+            for j in range(i + 1, i + size):
+                adm_0[_adm_idx(a, off_a, order[j], n2)] -= npot * diffs[j]
+
     # Step 2: Update distances between subtrees within each side of the target branch
     # and the other end of the branch (A5.3(b)).
-    start = index[target]
-    end = start + sizes[target]
-    for i in range(start):
+    for i in prange(n, nogil=True, use_threads_if=parallel):
+        if i == itag:
+            continue
         node = order[i]
         off_n = _adm_off(node, n2)
-        adm_0[off_t + node if target < node else off_n + target] = <floating>0.5 * (
-            adm_0[off_s + node if sibling < node else off_n + sibling]
-            + adm_0[off_o + node if other < node else off_n + other]
-        )
-    for i in range(start + 1, end):
-        node = order[i]
-        off_n = _adm_off(node, n2)
-        adm_0[off_t + node if target < node else off_n + target] = <floating>0.5 * (
-            adm_0[off_p + node if parent < node else off_n + parent]
-            + adm_0[off_ch + node if child < node else off_n + child]
-        )
-    for i in range(end, n):
-        node = order[i]
-        off_n = _adm_off(node, n2)
-        adm_0[off_t + node if target < node else off_n + target] = <floating>0.5 * (
-            adm_0[off_s + node if sibling < node else off_n + sibling]
-            + adm_0[off_o + node if other < node else off_n + other]
-        )
+        if itag < i < etag:
+            adm_0[off_t + node if target < node else off_n + target] = <floating>0.5 * (
+                adm_0[off_p + node if parent < node else off_n + parent]
+                + adm_0[off_ch + node if child < node else off_n + child]
+            )
+        else:
+            adm_0[off_t + node if target < node else off_n + target] = <floating>0.5 * (
+                adm_0[off_s + node if sibling < node else off_n + sibling]
+                + adm_0[off_o + node if other < node else off_n + other]
+            )
 
     # Step 3: Update the distance between the lower and upper subtrees of the target
     # node itself (A5.3(c)).
@@ -3515,6 +3539,7 @@ def _bal_all_swaps(
     Py_ssize_t[::1] nodes,
     floating[::1] adm,
     Py_ssize_t[:, ::1] tree,
+    bint parallel=False,
 ):
     r"""Evaluate possible swaps at all internal branches of a tree.
 
@@ -3536,7 +3561,7 @@ def _bal_all_swaps(
     cdef Py_ssize_t n2 = 2 * tree.shape[0] - 3
     cdef floating L1, L2, Lcomm
     cdef floating* adm_0 = &adm[0]
-    for branch in range(nodes.shape[0]):
+    for branch in prange(nodes.shape[0], nogil=True, use_threads_if=parallel):
         node = nodes[branch]
         left = tree[node, 0]
         if not left:
