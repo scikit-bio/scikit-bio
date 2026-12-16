@@ -6,14 +6,18 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import array_api_compat as _aac
 import numpy as np
 from scipy.linalg import eigh, svd
 from scipy.sparse.linalg import eigsh, svds
 
 from ._ordination_results import OrdinationResults
 from skbio.table._tabular import _create_table, _create_table_1d, _ingest_table
+from skbio.util._array import _to_numpy, ingest_array
+from skbio.util._decorator import array_api_doc
 
 
+@array_api_doc(backends=["numpy", "jax", "torch", "cupy"])
 def pca(
     X,
     method="eigh",
@@ -147,6 +151,16 @@ def pca(
        417-441, 498-520.
 
     """
+    if _aac.is_array_api_obj(X) and not _aac.is_numpy_array(X):
+        return _pca_array_api(
+            X,
+            method=method,
+            iterative=iterative,
+            dimensions=dimensions,
+            sample_ids=sample_ids,
+            feature_ids=feature_ids,
+            output_format=output_format,
+        )
 
     # Ingestion of input data matrix
     X, row_ids, column_ids = _ingest_table(X, sample_ids, feature_ids)
@@ -254,4 +268,114 @@ def pca(
         features=features,
         feature_ids=pc_ids,
         proportion_explained=eigvals / total_variance,
+    )
+
+
+def _pca_array_api(
+    X,
+    method="eigh",
+    iterative=False,
+    dimensions=None,
+    sample_ids=None,
+    feature_ids=None,
+    output_format=None,
+):
+    """Perform PCA on an array-API compatible 2-D array."""
+    xp, X = ingest_array(X)
+    device = getattr(X, "device", None)
+
+    if X.ndim == 0:
+        raise TypeError(f"'{X.__class__.__name__}' is not a supported table format.")
+    if X.ndim == 1:
+        X = xp.reshape(X, (1, -1))
+    if X.ndim != 2:
+        raise ValueError("Input table must be 2-dimensional.")
+
+    lenerr = "Input table has {0} {1}s whereas {2} {1} IDs were provided."
+    if sample_ids is not None and len(sample_ids) != X.shape[0]:
+        raise ValueError(lenerr.format(X.shape[0], "sample", len(sample_ids)))
+    if feature_ids is not None and len(feature_ids) != X.shape[1]:
+        raise ValueError(lenerr.format(X.shape[1], "feature", len(feature_ids)))
+
+    if dimensions is not None:
+        if dimensions <= 0 or dimensions > min(X.shape):
+            raise ValueError(
+                "Dimensions must be a positive integer less than or equal to "
+                "min(n_samples, n_features)"
+            )
+        if type(dimensions) is not int:
+            raise ValueError("Dimensions must be a positive integer")
+
+    if not xp.isdtype(X.dtype, "real floating"):
+        X = xp.astype(X, xp.float64)
+
+    n = X.shape[0]
+    X_centered = X - xp.mean(X, axis=0)
+
+    if method == "eigh":
+        covariance_matrix = (X_centered.T @ X_centered) / (n - 1)
+        total_variance = xp.linalg.trace(covariance_matrix)
+
+        if not iterative or dimensions is None:
+            variances, components = xp.linalg.eigh(covariance_matrix)
+            components = xp.flip(components.T, axis=0)
+            variances = xp.flip(variances, axis=0)
+            if dimensions is not None:
+                variances = variances[:dimensions]
+                components = components[:dimensions]
+        else:
+            cov_np = _to_numpy(covariance_matrix)
+            variances_np, components_np = eigsh(cov_np, k=dimensions)
+            components_np = components_np.T
+            idx = variances_np.argsort()[::-1]
+            variances = xp.asarray(variances_np[idx], dtype=X.dtype, device=device)
+            components = xp.asarray(components_np[idx, :], dtype=X.dtype, device=device)
+
+    elif method == "svd":
+        if not iterative or dimensions is None:
+            _, singular_values, components = xp.linalg.svd(
+                X_centered, full_matrices=False
+            )
+            if dimensions is not None:
+                singular_values = singular_values[:dimensions]
+                components = components[:dimensions]
+        else:
+            x_np = _to_numpy(X_centered)
+            _, singular_values_np, components_np = svds(x_np, k=dimensions)
+            idx = singular_values_np.argsort()[::-1]
+            singular_values = xp.asarray(
+                singular_values_np[idx], dtype=X.dtype, device=device
+            )
+            components = xp.asarray(components_np[idx, :], dtype=X.dtype, device=device)
+
+        variances = (singular_values * singular_values) / (n - 1)
+        total_variance = xp.sum(X_centered * X_centered) / (n - 1)
+
+    else:
+        raise ValueError("Method must be 'eigh' or 'svd'")
+
+    projected_samples = X_centered @ components.T
+    proportion_explained = variances / total_variance
+
+    pc_ids = ["%s%d" % ("PC", i + 1) for i in range(variances.shape[0])]
+    eigvals = _create_table_1d(variances, index=pc_ids, backend=output_format)
+    samples = _create_table(
+        projected_samples, index=sample_ids, columns=pc_ids, backend=output_format
+    )
+    features = _create_table(
+        components, index=pc_ids, columns=feature_ids, backend=output_format
+    )
+    proportion_explained_table = _create_table_1d(
+        proportion_explained, index=pc_ids, backend=output_format
+    )
+
+    return OrdinationResults(
+        short_method_name="PCA",
+        long_method_name="Principal Component Analysis",
+        eigvals=eigvals,
+        samples=samples,
+        sample_ids=sample_ids,
+        features=features,
+        feature_ids=pc_ids,
+        proportion_explained=proportion_explained_table,
     )
