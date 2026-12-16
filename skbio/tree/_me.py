@@ -135,7 +135,9 @@ from ._c_me import (
     _bal_min_branch,
     _bal_min_branch_p,
     _avgdist_matrix,
+    _avgdist_matrix_p,
     _bal_avgdist_matrix,
+    _bal_avgdist_matrix_p,
     _avgdist_swap,
     _bal_avgdist_swap,
     _ols_all_swaps,
@@ -428,7 +430,7 @@ def bme(dm, neg_as_zero=True, **kwargs):
     return _to_treenode(tree, dm.ids, lens, unroot=True)
 
 
-def nni(tree, dm, balanced=True, neg_as_zero=True):
+def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
     r"""Perform nearest neighbor interchange (NNI) to improve a phylogenetic tree.
 
     .. versionadded:: 0.6.2
@@ -576,7 +578,7 @@ def nni(tree, dm, balanced=True, neg_as_zero=True):
 
     # perform BNNI or FastNNI
     func = _bnni if balanced else _fastnni
-    func(data, tree, order, lens)
+    func(data, tree, order, lens, **kwargs)
 
     if neg_as_zero:
         lens[lens < 0] = 0
@@ -1067,7 +1069,7 @@ def _bme(dm, parallel=500, factor=10):
     return tree, lens
 
 
-def _fastnni(dm, tree, order, lens):
+def _fastnni(dm, tree, order, lens, parallel=500, factor=4):
     r"""Perform fast nearest neighbor interchange (FastNNI) on a tree.
 
     To improve the tree under the minimum evolution (ME) criterion using an OLS
@@ -1122,7 +1124,11 @@ def _fastnni(dm, tree, order, lens):
 
     """
     dtype = dm.dtype
+    m = dm.shape[0]
     n = tree.shape[0]
+
+    threads = _get_num_threads()
+    use_par = bool(parallel) and threads > 1 and m >= parallel
 
     # preorder index
     index = np.empty(n, dtype=int)
@@ -1140,7 +1146,20 @@ def _fastnni(dm, tree, order, lens):
 
     # Calculate average distances between all pairs of subtrees.
     adm = np.empty(_cond_n(n), dtype=dtype)
-    _avgdist_matrix(adm, dm, tree, order, tacts)
+    if use_par:
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        roots = np.empty(n, dtype=int)
+        skel = np.empty(n, dtype=int)
+        iroo, nchu, iskel = _clade_chunk(
+            n, order, tacts, threads * factor, clades, chunks, roots, skel, True
+        )
+        _avgdist_matrix_p(
+            adm, dm, tree, order, index, tacts,
+            clades, chunks, roots, skel, iroo, nchu, iskel,
+        )
+    else:
+        _avgdist_matrix(adm, dm, tree, order, tacts)
 
     # Calculate length changes of all possible swaps.
     _ols_all_swaps(lens, adm, tree, tacts, sides)
@@ -1174,7 +1193,7 @@ def _fastnni(dm, tree, order, lens):
     _ols_lengths(lens, adm, tree, tacts)
 
 
-def _bnni(dm, tree, order, lens):
+def _bnni(dm, tree, order, lens, parallel=500, factor=4):
     r"""Perform balanced nearest neighbor interchange (BNNI) on a tree.
 
     To improve the tree under the balanced minimum evolution (BME) criterion given a
@@ -1197,6 +1216,9 @@ def _bnni(dm, tree, order, lens):
     dtype = dm.dtype
     m = dm.shape[0]
     n = tree.shape[0]
+
+    threads = _get_num_threads()
+    use_par = bool(parallel) and threads > 1 and m >= parallel
 
     # preorder index
     index = np.empty(n, dtype=int)
@@ -1225,7 +1247,20 @@ def _bnni(dm, tree, order, lens):
 
     # Calculate balanced average distances between all pairs of subtrees.
     adm = np.empty(_cond_n(n), dtype=dtype)
-    _bal_avgdist_matrix(adm, dm, tree, order, sizes)
+    if use_par:
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        roots = np.empty(n, dtype=int)
+        skel = np.empty(n, dtype=int)
+        iroo, nchu, iskel = _clade_chunk(
+            n, order, sizes, threads * factor, clades, chunks, roots, skel
+        )
+        _bal_avgdist_matrix_p(
+            adm, dm, tree, order, index, sizes,
+            clades, chunks, roots, skel, iroo, nchu, iskel,
+        )
+    else:
+        _bal_avgdist_matrix(adm, dm, tree, order, sizes)
 
     # Pre-calculate negative powers of 2.
     npots = np.ldexp(dtype.type(1.0), -np.arange(m))

@@ -45,6 +45,10 @@ def _get_num_threads():
     return _get_max_threads()
 
 
+# Minimum inner-loop span to spawn an OpenMP parallel region.
+cdef Py_ssize_t _PAR_MIN_SPAN = 512
+
+
 cdef inline Py_ssize_t _adm_off(
     Py_ssize_t u,
     Py_ssize_t n2,
@@ -161,6 +165,110 @@ def _postorder(
                 stack_i -= 1
 
 
+cdef inline void _ols_step1_node(
+    Py_ssize_t i,
+    Py_ssize_t n2,
+    Py_ssize_t dm_stride,
+    floating* adm_0,
+    floating* dm_0,
+    Py_ssize_t* tree_0,
+    Py_ssize_t* order_0,
+    Py_ssize_t* tacts_0,
+) noexcept nogil:
+    """Compute non-nested OLS subtree distances from `order[i]` to right cousins."""
+    cdef Py_ssize_t a = order_0[i]
+    cdef Py_ssize_t a_size = tacts_0[a]
+    cdef Py_ssize_t a_taxon, a1 = 0, a2 = 0, a1_size = 0, a2_size = 0
+    cdef Py_ssize_t off_a = _adm_off(a, n2), off_a1 = 0, off_a2 = 0
+    cdef Py_ssize_t icur, cur, par, lft, isib, j, b, b_size, b1, b2
+    cdef floating* dm_a
+
+    if a_size == 1:
+        a_taxon = tree_0[a * 4 + 1]
+    else:
+        a_taxon = 0
+        a1, a2 = tree_0[a * 4], tree_0[a * 4 + 1]
+        a1_size, a2_size = tacts_0[a1], tacts_0[a2]
+        off_a1, off_a2 = _adm_off(a1, n2), _adm_off(a2, n2)
+
+    dm_a = dm_0 + a_taxon * dm_stride
+    icur = i
+    while icur:
+        cur = order_0[icur]
+        par = tree_0[cur * 4 + 2]
+        if (lft := tree_0[par * 4]) == cur:
+            isib = icur + tacts_0[cur] * 2 - 1
+            for j in range(isib + tacts_0[tree_0[cur * 4 + 3]] * 2 - 2, isib - 1, -1):
+                b = order_0[j]
+                b_size = tacts_0[b]
+                if b_size == 1 and a_taxon != 0:
+                    adm_0[_adm_idx(a, off_a, b, n2)] = dm_a[tree_0[b * 4 + 1]]
+                elif a_taxon == 0:
+                    adm_0[_adm_idx(a, off_a, b, n2)] = (
+                        a1_size * adm_0[_adm_idx(a1, off_a1, b, n2)]
+                        + a2_size * adm_0[_adm_idx(a2, off_a2, b, n2)]
+                    ) / a_size
+                else:
+                    b1, b2 = tree_0[b * 4], tree_0[b * 4 + 1]
+                    adm_0[_adm_idx(a, off_a, b, n2)] = (
+                        tacts_0[b1] * adm_0[_adm_idx(a, off_a, b1, n2)]
+                        + tacts_0[b2] * adm_0[_adm_idx(a, off_a, b2, n2)]
+                    ) / b_size
+            icur -= 1
+        else:
+            icur -= tacts_0[lft] * 2
+
+
+cdef inline void _ols_step2(
+    Py_ssize_t n,
+    floating* adm_0,
+    floating* dm_0,
+    Py_ssize_t* tree_0,
+    Py_ssize_t* order_0,
+    Py_ssize_t* tacts_0,
+) noexcept nogil:
+    """Compute OLS subtree-to-root (taxon 0) distances (A4.1 (b))."""
+    cdef Py_ssize_t i, a, a_size, a1, a2
+    for i in range(n - 1, 0, -1):
+        a = order_0[i]
+        a_size = tacts_0[a]
+        if a_size == 1:
+            adm_0[a - 1] = dm_0[tree_0[a * 4 + 1]]
+        else:
+            a1, a2 = tree_0[a * 4], tree_0[a * 4 + 1]
+            adm_0[a - 1] = (
+                tacts_0[a1] * adm_0[a1 - 1] + tacts_0[a2] * adm_0[a2 - 1]
+            ) / a_size
+
+
+cdef inline void _ols_step3_node(
+    Py_ssize_t i,
+    Py_ssize_t m,
+    Py_ssize_t n2,
+    floating* adm_0,
+    Py_ssize_t* tree_0,
+    Py_ssize_t* order_0,
+    Py_ssize_t* tacts_0,
+) noexcept nogil:
+    """Compute nested OLS ancestor-to-descendant distances from `order[i]`."""
+    cdef Py_ssize_t a = order_0[i]
+    cdef Py_ssize_t par = tree_0[a * 4 + 2]
+    cdef Py_ssize_t sib = tree_0[a * 4 + 3]
+    cdef Py_ssize_t a_size = m - tacts_0[a]
+    cdef Py_ssize_t p_size = m - tacts_0[par]
+    cdef Py_ssize_t s_size = tacts_0[sib]
+    cdef Py_ssize_t off_a = _adm_off(a, n2)
+    cdef Py_ssize_t off_p = _adm_off(par, n2)
+    cdef Py_ssize_t off_s = _adm_off(sib, n2)
+    cdef Py_ssize_t j, b
+    for j in range(i + 1, i + tacts_0[a] * 2 - 1):
+        b = order_0[j]
+        adm_0[_adm_idx(a, off_a, b, n2)] = (
+            s_size * adm_0[_adm_idx(sib, off_s, b, n2)]
+            + p_size * adm_0[_adm_idx(par, off_p, b, n2)]
+        ) / a_size
+
+
 def _avgdist_matrix(
     floating[::1] adm,
     floating[:, ::1] dm,
@@ -190,145 +298,239 @@ def _avgdist_matrix(
 
         d(A, B) = (|B_1| * d(A, B_1) + |B_2| * d(A, B_2)) / |B|
 
-    NOTE: Although tracing ancestry of a given node can be done without preorder index,
-    as in (`_bal`)`_avgdist_insert`, index is provided here to save compute since this
-    operation needs to be done for every node in the tree.
-
     """
-    cdef Py_ssize_t i, j, icur, isib
-    cdef Py_ssize_t cur, par, sib, lft, p_size, s_size
-    cdef Py_ssize_t a, a_size, a_taxon
-    cdef Py_ssize_t a1 = 0, a2 = 0, a1_size = 0, a2_size = 0
-    cdef Py_ssize_t b, b_size, b1, b2
-    cdef Py_ssize_t off_a, off_a1 = 0, off_a2 = 0, off_p, off_s
-
-    # pointers to matrix rows to facilitate lookup of cells
+    cdef Py_ssize_t i
     cdef floating* dm_0 = &dm[0, 0]
-    cdef floating* dm_a
     cdef floating* adm_0 = &adm[0]
+    cdef Py_ssize_t* tree_0 = &tree[0, 0]
+    cdef Py_ssize_t* order_0 = &order[0]
+    cdef Py_ssize_t* tacts_0 = &tacts[0]
 
-    # total numbers of taxa and nodes in the tree
+    cdef Py_ssize_t dm_stride = dm.shape[1]
     cdef Py_ssize_t m = tacts[0] + 1
     cdef Py_ssize_t n = 2 * m - 3
     cdef Py_ssize_t n2 = 2 * n - 3
 
-    # Calculate the average distance between each pair of subtrees defined by nodes
-    # a and b (A4.1 of the paper).
-
-    # Step 1: Calculate non-nested subtree-to-subtree distances (i.e., one is not an
-    # ancestor of another. Therefore each subtree is the lower (descending) tree of
-    # the node. (A4.1 (a))
-    # The paper suggests outer and inner postorder traverals for all nodes. Since
-    # distances are symmetric, one can save half of the calculations, as done by the
-    # following code.
-
-    # Loop over nodes in reversed preorder (outcome matches postorder).
-    # Skip the root, which is always the first node in the preorder traversal.
+    # Step 1: Non-nested subtree-to-subtree distances in reverse preorder (A4.1 (a)).
     for i in range(n - 1, 0, -1):
-        a = order[i]
-        a_size = tacts[a]
+        _ols_step1_node(i, n2, dm_stride, adm_0, dm_0, tree_0, order_0, tacts_0)
 
-        # check if a is a tip
+    # Step 2: Subtree to root (taxon 0) distances (A4.1 (b)); pair (0, a) at a - 1.
+    _ols_step2(n, adm_0, dm_0, tree_0, order_0, tacts_0)
+
+    # Step 3: Nested ancestor (upper) to descendant (lower) distances (A4.1 (c)).
+    for i in range(1, n):
+        _ols_step3_node(i, m, n2, adm_0, tree_0, order_0, tacts_0)
+
+
+def _avgdist_matrix_p(
+    floating[::1] adm,
+    floating[:, ::1] dm,
+    Py_ssize_t[:, ::1] tree,
+    Py_ssize_t[::1] order,
+    Py_ssize_t[::1] index,
+    Py_ssize_t[::1] tacts,
+    Py_ssize_t[::1] clades,
+    Py_ssize_t[::1] chunks,
+    Py_ssize_t[::1] roots,
+    Py_ssize_t[::1] skel,
+    Py_ssize_t iroo,
+    Py_ssize_t nchu,
+    Py_ssize_t iskel,
+):
+    """Parallel version of :func:`_avgdist_matrix` using :func:`_clade_chunk`.
+
+    Reuses a single clade partition for both Step 1 (non-nested pairs, parallel across
+    disjoint clades then skeleton rollup with parallel inner loops) and Step 3 (nested
+    pairs, upper roots then disjoint clades in parallel). Produces bit-for-bit
+    identical results to :func:`_avgdist_matrix`.
+
+    """
+    cdef Py_ssize_t ichu, icla, k, r, csize, i, j, s
+    cdef Py_ssize_t icur, cur, par, sib, lft, isib, sib_size
+    cdef Py_ssize_t a, a_size, a1, a2, a1_size, a2_size, b, p_size, s_size
+    cdef Py_ssize_t off_a, off_a1, off_a2, off_p, off_s
+
+    cdef floating* dm_0 = &dm[0, 0]
+    cdef floating* adm_0 = &adm[0]
+    cdef Py_ssize_t* tree_0 = &tree[0, 0]
+    cdef Py_ssize_t* order_0 = &order[0]
+    cdef Py_ssize_t* tacts_0 = &tacts[0]
+
+    cdef Py_ssize_t dm_stride = dm.shape[1]
+    cdef Py_ssize_t m = tacts[0] + 1
+    cdef Py_ssize_t n = 2 * m - 3
+    cdef Py_ssize_t n2 = 2 * n - 3
+
+    # Step 1a: Non-nested pairs for all disjoint clades in parallel.
+    # Each clade only reads `dm` and pairs whose preorder-earlier node lies inside the
+    # same clade (computed earlier by the same thread), so execution is race-free.
+    for ichu in prange(nchu, nogil=True, schedule="dynamic"):
+        for icla in range(chunks[ichu], chunks[ichu + 1]):
+            r = roots[clades[icla]]
+            for i in range(r + tacts[order[r]] * 2 - 2, r - 1, -1):
+                _ols_step1_node(
+                    i, n2, dm_stride, adm_0, dm_0, tree_0, order_0, tacts_0
+                )
+
+    # Step 1b: Skeleton nodes (`skel[1..iskel-1]`) in reverse preorder.
+    for s in range(iskel - 1, 0, -1):
+        a = skel[s]
+        i = index[a]
+        a_size = tacts[a]
         if a_size == 1:
-            a_taxon = tree[a, 1]
+            _ols_step1_node(i, n2, dm_stride, adm_0, dm_0, tree_0, order_0, tacts_0)
         else:
-            a_taxon = 0  # a can never be root (taxon 0), therefore 0 means none
             a1, a2 = tree[a, 0], tree[a, 1]
             a1_size, a2_size = tacts[a1], tacts[a2]
+            off_a = _adm_off(a, n2)
             off_a1, off_a2 = _adm_off(a1, n2), _adm_off(a2, n2)
-
-        dm_a = &dm[a_taxon, 0]
-        off_a = _adm_off(a, n2)
-
-        # Iterate over the ancestors of a, and find the other subtree on the right.
-        # We can skip the left subtree because it must have been calculated already.
-        # If the right subtree contains a's ancestry, just skip.
-        icur = i
-        while icur:
-            cur = order[icur]
-            par = tree[cur, 2]
-            if (lft := tree[par, 0]) == cur:
-                isib = icur + tacts[cur] * 2 - 1
-
-                # Loop over nodes within the right subtree in reversed preorder.
-                # This preorder doesn't need to be re-calculated. Because all nodes within
-                # a clade are contiguous in preorder, one can take a slice of the full
-                # preorder that represents the descending nodes of the current node. The
-                # size of the slice is 2 x taxon count - 2.
-                for j in range(isib + tacts[tree[cur, 3]] * 2 - 2, isib - 1, -1):
-                    b = order[j]
-                    b_size = tacts[b]
-
-                    # If both a and b are tips, take the original taxon-to-taxon distance
-                    # (A4.1 (a) i).
-                    if b_size == 1 and a_taxon != 0:
-                        adm_0[_adm_idx(a, off_a, b, n2)] = dm_a[tree[b, 1]]
-
-                    # If a is an internal node, and b is either (a tip or an internal node),
-                    # calculate the average distance based on the two child subtrees of a
-                    # (A4.1 (a) ii).
-                    elif a_taxon == 0:
+            icur = i
+            while icur:
+                cur = order[icur]
+                par = tree[cur, 2]
+                if (lft := tree[par, 0]) == cur:
+                    isib = icur + tacts[cur] * 2 - 1
+                    sib_size = tacts[tree[cur, 3]] * 2 - 1
+                    for j in prange(
+                        isib,
+                        isib + sib_size,
+                        nogil=True,
+                        use_threads_if=sib_size >= _PAR_MIN_SPAN,
+                    ):
+                        b = order[j]
                         adm_0[_adm_idx(a, off_a, b, n2)] = (
                             a1_size * adm_0[_adm_idx(a1, off_a1, b, n2)]
                             + a2_size * adm_0[_adm_idx(a2, off_a2, b, n2)]
                         ) / a_size
+                    icur -= 1
+                else:
+                    icur -= tacts[lft] * 2
 
-                    # If a is a tip, and b is an internal node, calculate the average
-                    # distance based on the two child subtrees of b (A4.1 (a) iii).
-                    else:
-                        b1, b2 = tree[b, 0], tree[b, 1]
-                        adm_0[_adm_idx(a, off_a, b, n2)] = (
-                            tacts[b1] * adm_0[_adm_idx(a, off_a, b1, n2)]
-                            + tacts[b2] * adm_0[_adm_idx(a, off_a, b2, n2)]
-                        ) / b_size
+    # Step 2: Subtree to root (taxon 0) distances (O(n), serial).
+    _ols_step2(n, adm_0, dm_0, tree_0, order_0, tacts_0)
 
-                icur -= 1
-            else:
-                icur -= tacts[lft] * 2
-
-    # Step 2: Calculate subtree to root (taxon 0) distances (A4.1 (b)).
-
-    # This is done through a reversed preorder traversal.
-    # Root is always node 0, so pair (0, a) sits at index a - 1.
-    for i in range(n - 1, 0, -1):
+    # Step 3a: Nested pairs for upper `roots` in preorder (parallel inner loop for
+    # large upper clades).
+    for k in range(1, iroo):
+        i = roots[k]
         a = order[i]
-        a_size = tacts[a]
-        if a_size == 1:
-            adm_0[a - 1] = dm_0[tree[a, 1]]
-        else:
-            a1, a2 = tree[a, 0], tree[a, 1]
-            adm_0[a - 1] = (
-                tacts[a1] * adm_0[a1 - 1] + tacts[a2] * adm_0[a2 - 1]
-            ) / a_size
-
-    # Step 3: Calculate nested subtree to subtree distances, in which the first node
-    # (a) is a descendant of the second node (b), therefore the first subtree (A) is
-    # the lower (descending) tree of node a, whereas the second subtree (B) is the
-    # upper (ancestral) tree of node b (A4.1 (c)).
-
-    # This is done through a preorder traversal.
-    for i in range(1, n):
-        a = order[i]
+        csize = tacts[a] * 2 - 1
         par, sib = tree[a, 2], tree[a, 3]
-
-        # The size of (upper) subtree b is the complement of its descendants. Same for
-        # the parent subtree.
         a_size = m - tacts[a]
         p_size = m - tacts[par]
         s_size = tacts[sib]
-
-        # Iterate over all subtrees below b.
-        # The paper says this traversal can be done in any manner. Here, we use the
-        # preorder. See * above.
         off_a = _adm_off(a, n2)
         off_p = _adm_off(par, n2)
         off_s = _adm_off(sib, n2)
-        for j in range(i + 1, i + tacts[a] * 2 - 1):
+        for j in prange(
+            i + 1, i + csize, nogil=True, use_threads_if=csize >= _PAR_MIN_SPAN
+        ):
             b = order[j]
             adm_0[_adm_idx(a, off_a, b, n2)] = (
                 s_size * adm_0[_adm_idx(sib, off_s, b, n2)]
                 + p_size * adm_0[_adm_idx(par, off_p, b, n2)]
             ) / a_size
+
+    # Step 3b: Nested pairs within disjoint clades in parallel (excluding clade roots).
+    for ichu in prange(nchu, nogil=True, schedule="dynamic"):
+        for icla in range(chunks[ichu], chunks[ichu + 1]):
+            r = roots[clades[icla]]
+            for i in range(r + 1, r + tacts[order[r]] * 2 - 1):
+                _ols_step3_node(i, m, n2, adm_0, tree_0, order_0, tacts_0)
+
+
+cdef inline void _bal_step1_node(
+    Py_ssize_t i,
+    Py_ssize_t n2,
+    Py_ssize_t dm_stride,
+    floating* adm_0,
+    floating* dm_0,
+    Py_ssize_t* tree_0,
+    Py_ssize_t* order_0,
+    Py_ssize_t* sizes_0,
+) noexcept nogil:
+    """Compute non-nested balanced subtree distances from `order[i]` to right cousins."""
+    cdef Py_ssize_t a = order_0[i]
+    cdef Py_ssize_t a_taxon, a1 = 0, a2 = 0
+    cdef Py_ssize_t off_a = _adm_off(a, n2), off_a1 = 0, off_a2 = 0
+    cdef Py_ssize_t icur, cur, par, lft, isib, j, b
+    cdef floating* dm_a
+
+    if tree_0[a * 4] == 0:
+        a_taxon = tree_0[a * 4 + 1]
+    else:
+        a_taxon = 0
+        a1, a2 = tree_0[a * 4], tree_0[a * 4 + 1]
+        off_a1, off_a2 = _adm_off(a1, n2), _adm_off(a2, n2)
+
+    dm_a = dm_0 + a_taxon * dm_stride
+    icur = i
+    while icur:
+        cur = order_0[icur]
+        par = tree_0[cur * 4 + 2]
+        if (lft := tree_0[par * 4]) == cur:
+            isib = icur + sizes_0[cur]
+            for j in range(isib + sizes_0[tree_0[cur * 4 + 3]] - 1, isib - 1, -1):
+                b = order_0[j]
+                if tree_0[b * 4] == 0 and a_taxon != 0:
+                    adm_0[_adm_idx(a, off_a, b, n2)] = dm_a[tree_0[b * 4 + 1]]
+                elif a_taxon == 0:
+                    adm_0[_adm_idx(a, off_a, b, n2)] = <floating>0.5 * (
+                        adm_0[_adm_idx(a1, off_a1, b, n2)]
+                        + adm_0[_adm_idx(a2, off_a2, b, n2)]
+                    )
+                else:
+                    adm_0[_adm_idx(a, off_a, b, n2)] = <floating>0.5 * (
+                        adm_0[_adm_idx(a, off_a, tree_0[b * 4], n2)]
+                        + adm_0[_adm_idx(a, off_a, tree_0[b * 4 + 1], n2)]
+                    )
+            icur -= 1
+        else:
+            icur -= sizes_0[lft] + 1
+
+
+cdef inline void _bal_step2(
+    Py_ssize_t n,
+    floating* adm_0,
+    floating* dm_0,
+    Py_ssize_t* tree_0,
+    Py_ssize_t* order_0,
+) noexcept nogil:
+    """Compute balanced subtree-to-root (taxon 0) distances."""
+    cdef Py_ssize_t i, a
+    for i in range(n - 1, 0, -1):
+        a = order_0[i]
+        if tree_0[a * 4] == 0:
+            adm_0[a - 1] = dm_0[tree_0[a * 4 + 1]]
+        else:
+            adm_0[a - 1] = <floating>0.5 * (
+                adm_0[tree_0[a * 4] - 1] + adm_0[tree_0[a * 4 + 1] - 1]
+            )
+
+
+cdef inline void _bal_step3_node(
+    Py_ssize_t i,
+    Py_ssize_t n2,
+    floating* adm_0,
+    Py_ssize_t* tree_0,
+    Py_ssize_t* order_0,
+    Py_ssize_t* sizes_0,
+) noexcept nogil:
+    """Compute nested balanced ancestor-to-descendant distances from `order[i]`."""
+    cdef Py_ssize_t a = order_0[i]
+    cdef Py_ssize_t par = tree_0[a * 4 + 2]
+    cdef Py_ssize_t sib = tree_0[a * 4 + 3]
+    cdef Py_ssize_t off_a = _adm_off(a, n2)
+    cdef Py_ssize_t off_p = _adm_off(par, n2)
+    cdef Py_ssize_t off_s = _adm_off(sib, n2)
+    cdef Py_ssize_t j, b
+    for j in range(i + 1, i + sizes_0[a]):
+        b = order_0[j]
+        adm_0[_adm_idx(a, off_a, b, n2)] = <floating>0.5 * (
+            adm_0[_adm_idx(sib, off_s, b, n2)]
+            + adm_0[_adm_idx(par, off_p, b, n2)]
+        )
 
 
 def _bal_avgdist_matrix(
@@ -349,77 +551,133 @@ def _bal_avgdist_matrix(
     Same for all functions starting with `bal_`.
 
     """
-    cdef Py_ssize_t cur, par, sib, lft
-    cdef Py_ssize_t i, j, icur, isib
-    cdef Py_ssize_t a, b, a_taxon
-    cdef Py_ssize_t a1 = 0, a2 = 0
-    cdef Py_ssize_t off_a, off_a1 = 0, off_a2 = 0, off_p, off_s
-
+    cdef Py_ssize_t i
     cdef floating* dm_0 = &dm[0, 0]
-    cdef floating* dm_a
     cdef floating* adm_0 = &adm[0]
+    cdef Py_ssize_t* tree_0 = &tree[0, 0]
+    cdef Py_ssize_t* order_0 = &order[0]
+    cdef Py_ssize_t* sizes_0 = &sizes[0]
 
+    cdef Py_ssize_t dm_stride = dm.shape[1]
     cdef Py_ssize_t n = sizes[0]
     cdef Py_ssize_t n2 = 2 * n - 3
 
     # Step 1: Calculate non-nested subtree to subtree distances.
     for i in range(n - 1, 0, -1):
-        a = order[i]
+        _bal_step1_node(i, n2, dm_stride, adm_0, dm_0, tree_0, order_0, sizes_0)
+
+    # Step 2: Calculate subtree to root distances (pair (0, a) at index a - 1).
+    _bal_step2(n, adm_0, dm_0, tree_0, order_0)
+
+    # Step 3: Calculate nested subtree to subtree distances.
+    for i in range(1, n):
+        _bal_step3_node(i, n2, adm_0, tree_0, order_0, sizes_0)
+
+
+def _bal_avgdist_matrix_p(
+    floating[::1] adm,
+    floating[:, ::1] dm,
+    Py_ssize_t[:, ::1] tree,
+    Py_ssize_t[::1] order,
+    Py_ssize_t[::1] index,
+    Py_ssize_t[::1] sizes,
+    Py_ssize_t[::1] clades,
+    Py_ssize_t[::1] chunks,
+    Py_ssize_t[::1] roots,
+    Py_ssize_t[::1] skel,
+    Py_ssize_t iroo,
+    Py_ssize_t nchu,
+    Py_ssize_t iskel,
+):
+    """Parallel version of :func:`_bal_avgdist_matrix` using :func:`_clade_chunk`.
+
+    Mirrors :func:`_avgdist_matrix_p` under the balanced framework. Produces
+    bit-for-bit identical results to :func:`_bal_avgdist_matrix`.
+
+    """
+    cdef Py_ssize_t ichu, icla, k, r, csize, i, j, s
+    cdef Py_ssize_t icur, cur, par, sib, lft, isib, sib_size
+    cdef Py_ssize_t a, a1, a2, b
+    cdef Py_ssize_t off_a, off_a1, off_a2, off_p, off_s
+
+    cdef floating* dm_0 = &dm[0, 0]
+    cdef floating* adm_0 = &adm[0]
+    cdef Py_ssize_t* tree_0 = &tree[0, 0]
+    cdef Py_ssize_t* order_0 = &order[0]
+    cdef Py_ssize_t* sizes_0 = &sizes[0]
+
+    cdef Py_ssize_t dm_stride = dm.shape[1]
+    cdef Py_ssize_t n = sizes[0]
+    cdef Py_ssize_t n2 = 2 * n - 3
+
+    # Step 1a: Non-nested pairs for all disjoint clades in parallel.
+    for ichu in prange(nchu, nogil=True, schedule="dynamic"):
+        for icla in range(chunks[ichu], chunks[ichu + 1]):
+            r = roots[clades[icla]]
+            for i in range(r + sizes[order[r]] - 1, r - 1, -1):
+                _bal_step1_node(
+                    i, n2, dm_stride, adm_0, dm_0, tree_0, order_0, sizes_0
+                )
+
+    # Step 1b: Skeleton nodes (`skel[1..iskel-1]`) in reverse preorder.
+    for s in range(iskel - 1, 0, -1):
+        a = skel[s]
+        i = index[a]
         if tree[a, 0] == 0:
-            a_taxon = tree[a, 1]
+            _bal_step1_node(i, n2, dm_stride, adm_0, dm_0, tree_0, order_0, sizes_0)
         else:
-            a_taxon = 0
             a1, a2 = tree[a, 0], tree[a, 1]
+            off_a = _adm_off(a, n2)
             off_a1, off_a2 = _adm_off(a1, n2), _adm_off(a2, n2)
-        dm_a = &dm[a_taxon, 0]
-        off_a = _adm_off(a, n2)
-        icur = i
-        while icur:
-            cur = order[icur]
-            par = tree[cur, 2]
-            if (lft := tree[par, 0]) == cur:
-                isib = icur + sizes[cur]
-                for j in range(isib + sizes[tree[cur, 3]] - 1, isib - 1, -1):
-                    b = order[j]
-                    if tree[b, 0] == 0 and a_taxon != 0:
-                        adm_0[_adm_idx(a, off_a, b, n2)] = dm_a[tree[b, 1]]
-                    elif a_taxon == 0:
+            icur = i
+            while icur:
+                cur = order[icur]
+                par = tree[cur, 2]
+                if (lft := tree[par, 0]) == cur:
+                    isib = icur + sizes[cur]
+                    sib_size = sizes[tree[cur, 3]]
+                    for j in prange(
+                        isib,
+                        isib + sib_size,
+                        nogil=True,
+                        use_threads_if=sib_size >= _PAR_MIN_SPAN,
+                    ):
+                        b = order[j]
                         adm_0[_adm_idx(a, off_a, b, n2)] = <floating>0.5 * (
                             adm_0[_adm_idx(a1, off_a1, b, n2)]
                             + adm_0[_adm_idx(a2, off_a2, b, n2)]
                         )
-                    else:
-                        adm_0[_adm_idx(a, off_a, b, n2)] = <floating>0.5 * (
-                            adm_0[_adm_idx(a, off_a, tree[b, 0], n2)]
-                            + adm_0[_adm_idx(a, off_a, tree[b, 1], n2)]
-                        )
-                icur -= 1
-            else:
-                icur -= sizes[lft] + 1
+                    icur -= 1
+                else:
+                    icur -= sizes[lft] + 1
 
-    # Step 2: Calculate subtree to root distances (pair (0, a) at index a - 1).
-    for i in range(n - 1, 0, -1):
-        a = order[i]
-        if tree[a, 0] == 0:
-            adm_0[a - 1] = dm_0[tree[a, 1]]
-        else:
-            adm_0[a - 1] = <floating>0.5 * (
-                adm_0[tree[a, 0] - 1] + adm_0[tree[a, 1] - 1]
-            )
+    # Step 2: Subtree to root distances (O(n), serial).
+    _bal_step2(n, adm_0, dm_0, tree_0, order_0)
 
-    # Step 3: Calculate nested subtree to subtree distances.
-    for i in range(1, n):
+    # Step 3a: Nested pairs for upper `roots` in preorder.
+    for k in range(1, iroo):
+        i = roots[k]
         a = order[i]
+        csize = sizes[a]
         off_a = _adm_off(a, n2)
         par, sib = tree[a, 2], tree[a, 3]
         off_p = _adm_off(par, n2)
         off_s = _adm_off(sib, n2)
-        for j in range(i + 1, i + sizes[a]):
+        for j in prange(
+            i + 1, i + csize, nogil=True, use_threads_if=csize >= _PAR_MIN_SPAN
+        ):
             b = order[j]
             adm_0[_adm_idx(a, off_a, b, n2)] = <floating>0.5 * (
                 adm_0[_adm_idx(sib, off_s, b, n2)]
                 + adm_0[_adm_idx(par, off_p, b, n2)]
             )
+
+    # Step 3b: Nested pairs within disjoint clades in parallel (excluding clade roots).
+    for ichu in prange(nchu, nogil=True, schedule="dynamic"):
+        for icla in range(chunks[ichu], chunks[ichu + 1]):
+            r = roots[clades[icla]]
+            for i in range(r + 1, r + sizes[order[r]]):
+                _bal_step3_node(i, n2, adm_0, tree_0, order_0, sizes_0)
 
 
 def _clade_chunk(

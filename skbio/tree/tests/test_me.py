@@ -38,7 +38,9 @@ from skbio.tree._c_me import (
     _insert_taxon,
     _swap_branches,
     _avgdist_matrix,
+    _avgdist_matrix_p,
     _bal_avgdist_matrix,
+    _bal_avgdist_matrix_p,
     _avgdist_taxon,
     _avgdist_taxon_p,
     _bal_avgdist_taxon,
@@ -1045,12 +1047,29 @@ class MeTests(TestCase):
         _avgdist_matrix_naive(exp := np.zeros((n, n)), dm, tree, order, tacts)
         npt.assert_allclose(obs, squareform(exp, checks=False))
 
-        # example 2 (complete)
+        # example 2 (complete): serial and parallel
         dm, tree, order, tacts = self.dm2, self.tree2, self.preodr2, self.tacts2
         n = tree.shape[0]
         _avgdist_matrix(obs := np.zeros(_cond_n(n)), dm, tree, order, tacts)
         _avgdist_matrix_naive(exp := np.zeros((n, n)), dm, tree, order, tacts)
         npt.assert_allclose(obs, squareform(exp, checks=False))
+
+        index = np.empty(n, dtype=int)
+        index[order] = np.arange(n)
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        roots = np.empty(n, dtype=int)
+        skel = np.empty(n, dtype=int)
+        for enc in (1, 2, 4, 8):
+            iroo, nchu, iskel = _clade_chunk(
+                n, order, tacts, enc, clades, chunks, roots, skel, True
+            )
+            obs_p = np.full(_cond_n(n), np.nan)
+            _avgdist_matrix_p(
+                obs_p, dm, tree, order, index, tacts,
+                clades, chunks, roots, skel, iroo, nchu, iskel,
+            )
+            npt.assert_array_equal(obs_p, obs)
 
         # example 3 (incomplete)
         dm, tree, order, tacts = self.dm3, self.tree3, self.preodr3, self.tacts3
@@ -1094,6 +1113,27 @@ class MeTests(TestCase):
             [1.72 , 1.395, 1.071, 0.995, 0.596, 1.523, 0.618, 0.712, 0.   ],
         ])
         npt.assert_array_equal(obs.round(3), squareform(exp, checks=False))
+
+        # parallel version on example 2 (complete)
+        dm, tree, order, sizes = self.dm2, self.tree2, self.preodr2, self.sizes2
+        n = sizes[0]
+        _bal_avgdist_matrix(obs := np.zeros(_cond_n(n)), dm, tree, order, sizes)
+        index = np.empty(n, dtype=int)
+        index[order] = np.arange(n)
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        roots = np.empty(n, dtype=int)
+        skel = np.empty(n, dtype=int)
+        for enc in (1, 2, 4, 8):
+            iroo, nchu, iskel = _clade_chunk(
+                n, order, sizes, enc, clades, chunks, roots, skel
+            )
+            obs_p = np.full(_cond_n(n), np.nan)
+            _bal_avgdist_matrix_p(
+                obs_p, dm, tree, order, index, sizes,
+                clades, chunks, roots, skel, iroo, nchu, iskel,
+            )
+            npt.assert_array_equal(obs_p, obs)
 
     def test_avgdist_taxon_naive(self):
         """Calculate taxon-to-subtree average distances using a naive method."""
