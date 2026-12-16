@@ -122,15 +122,15 @@ from ._c_me import (
     _insert_taxon,
     _swap_branches,
     _avgdist_taxon,
-    _avgdist_taxon_c,
+    _avgdist_taxon_p,
     _bal_avgdist_taxon,
-    _bal_avgdist_taxon_c,
     _avgdist_d2_insert,
     _bal_avgdist_insert,
     _ols_lengths,
     _ols_lengths_d2,
     _bal_lengths,
     _ols_min_branch_d2,
+    _ols_min_branch_d2_p,
     _bal_min_branch,
     _bal_min_branch_p,
     _avgdist_matrix,
@@ -141,6 +141,7 @@ from ._c_me import (
     _ols_corner_swaps,
     _bal_all_swaps,
     _get_num_threads,
+    _clade_chunk,
     _bal_avgdist_chunk,
     _bal_update_spine,
     _bal_insert_plan,
@@ -155,7 +156,7 @@ from ._utils import _validate_dm, _validate_dm_and_tree
 from skbio.stats.distance import DistanceMatrix
 
 
-def gme(dm, neg_as_zero=True):
+def gme(dm, neg_as_zero=True, **kwargs):
     r"""Perform greedy minimum evolution (GME) for phylogenetic reconstruction.
 
     .. versionadded:: 0.6.2
@@ -166,7 +167,9 @@ def gme(dm, neg_as_zero=True):
     Parameters
     ----------
     dm : DistanceMatrix
-        Input distance matrix containing distances between taxa.
+        Input distance matrix containing distances between taxa. If ``dm`` is stored
+        in condensed form or is not C-contiguous, a redundant C-contiguous copy is
+        created automatically.
     neg_as_zero : bool, optional
         If True (default), convert negative branch lengths into zeros.
 
@@ -264,12 +267,13 @@ def gme(dm, neg_as_zero=True):
     """
     _validate_dm(dm)
 
-    # convert to redundant form for now
+    # ensure redundant, C-contiguous array for Cython kernels
     if dm._flags["CONDENSED"]:
         dm = DistanceMatrix(dm)
+    data = np.ascontiguousarray(dm.data)
 
     # reconstruct tree topology and branch lengths using GME
-    tree, lens = _gme(dm.data)
+    tree, lens = _gme(data, **kwargs)
 
     if neg_as_zero:
         lens[lens < 0] = 0
@@ -289,7 +293,9 @@ def bme(dm, neg_as_zero=True, **kwargs):
     Parameters
     ----------
     dm : DistanceMatrix
-        Input distance matrix containing distances between taxa.
+        Input distance matrix containing distances between taxa. If ``dm`` is stored
+        in condensed form or is not C-contiguous, a redundant C-contiguous copy is
+        created automatically.
     neg_as_zero : bool, optional
         If True (default), convert negative branch lengths into zeros.
 
@@ -407,12 +413,13 @@ def bme(dm, neg_as_zero=True, **kwargs):
     """
     _validate_dm(dm)
 
-    # convert to redundant form for now
+    # ensure redundant, C-contiguous array for Cython kernels
     if dm._flags["CONDENSED"]:
         dm = DistanceMatrix(dm)
+    data = np.ascontiguousarray(dm.data)
 
     # reconstruct tree topology and branch lengths using BME
-    tree, lens = _bme(dm.data, **kwargs)
+    tree, lens = _bme(data, **kwargs)
 
     if neg_as_zero:
         lens[lens < 0] = 0
@@ -433,7 +440,9 @@ def nni(tree, dm, balanced=True, neg_as_zero=True):
     tree : TreeNode
         Input phylogenetic tree to be rearranged.
     dm : DistanceMatrix
-        Input distance matrix containing distances between taxa.
+        Input distance matrix containing distances between taxa. If ``dm`` is stored
+        in condensed form or is not C-contiguous, a redundant C-contiguous copy is
+        created automatically.
     balanced : bool, optional
         Use the OLS framework (False) or the balanced framework (True, default).
     neg_as_zero : bool, optional
@@ -551,9 +560,10 @@ def nni(tree, dm, balanced=True, neg_as_zero=True):
     """
     _validate_dm_and_tree(dm, tree)
 
-    # convert to redundant form for now
+    # ensure redundant, C-contiguous array for Cython kernels
     if dm._flags["CONDENSED"]:
         dm = DistanceMatrix(dm)
+    data = np.ascontiguousarray(dm.data)
 
     # generate tree array
     taxa = dm.ids
@@ -562,11 +572,6 @@ def nni(tree, dm, balanced=True, neg_as_zero=True):
 
     # allocate lengths
     lens = np.empty(len(tree), dtype=dm.dtype)
-
-    # matrix data
-    # NOTE: current code assumes matrix is C-contiguous for efficient access (unlike
-    # `gme` and `bme`, which don't). This can be patch later to increase flexibility.
-    data = np.ascontiguousarray(dm.data)
 
     # perform BNNI or FastNNI
     func = _bnni if balanced else _fastnni
@@ -579,13 +584,19 @@ def nni(tree, dm, balanced=True, neg_as_zero=True):
     return _to_treenode(tree, taxa, lens, unroot=True)
 
 
-def _gme(dm):
+def _gme(dm, parallel=500, factor=4):
     r"""Perform greedy minimum evolution (GME) for phylogenetic reconstruction.
 
     Parameters
     ----------
     dm : ndarray of float of shape (m, m)
         Input distance matrix containing distances between taxa.
+    parallel : bool or int
+        Whether to parallelize (bool) and from how many taxa in the tree to start
+        parallelization (int, default: 500).
+    factor : int
+        During parallelization, the program will try to partition the tree into chunks
+        of available thread count multiplied by this number. Default is 4.
 
     Returns
     -------
@@ -654,14 +665,18 @@ def _gme(dm):
     """
     dtype = dm.dtype
 
-    # faster processing for C-contiguous data
-    adk_func = _avgdist_taxon_c if dm.flags["C_CONTIGUOUS"] else _avgdist_taxon
-
     # number of taxa in the input distance matrix
     m = dm.shape[0]
 
     # number of nodes in the final tree (note: taxon 0 is at root)
     n = 2 * m - 3
+
+    # Crossover point between serial and parallel phases.
+    threads = _get_num_threads()
+    if threads <= 1 or not parallel:
+        par_th = m
+    else:
+        par_th = min(max(3, parallel), m)
 
     # tree topology
     tree = np.empty((n, 4), dtype=int)
@@ -694,20 +709,54 @@ def _gme(dm):
     lens = np.empty((n,), dtype=dtype)
     lens[0] = 0
 
-    # Iteratively add taxa to the tree.
-    for k in range(3, m):
-        # Calculate average distances from new taxon to existing subtrees.
-        adk_func(adk, k, dm, tree, order, tacts)
+    # scratch buffers for spine and sibling backup during `_avgdist_d2_insert`
+    spine = np.empty(n, dtype=int)
+    sibs = np.empty(n, dtype=int)
+    sav_sp = np.empty(n, dtype=dtype)
+    sav_sb = np.empty(n, dtype=dtype)
+    d2_bufs = (spine, sibs, sav_sp, sav_sb)
 
-        # Find a branch with minimum length change.
+    ### Phase 1: Serial ###
+    for k in range(3, par_th):
+        # Calculate lower subtree average distances from new taxon.
+        _avgdist_taxon(adk, k, dm, tree, order, tacts)
+
+        # Update upper subtree distances and find the minimum-length-change branch.
         itag = _ols_min_branch_d2(lens, ad2, adk, tree, order, tacts)
         size = tacts[order[itag]] * 2 - 1
 
         # Update average distances between distant-2 subtrees.
-        _avgdist_d2_insert(ad2, itag, adk, tree, order, tacts)
+        _avgdist_d2_insert(ad2, itag, adk, tree, order, tacts, *d2_bufs)
 
         # Insert new taxon into tree.
         _insert_taxon(k, itag, size, tree, order)
+
+    ### Phase 2: Parallel ###
+    if par_th < m:
+        enc = threads * factor
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        roots = np.empty(n, dtype=int)
+        rlens = np.empty(n, dtype=dtype)
+        skel = np.empty(n, dtype=int)
+        n_act = 2 * par_th - 3
+
+        for k in range(par_th, m):
+            iroo, nchu, iskel = _clade_chunk(
+                n_act, order, tacts, enc, clades, chunks, roots, skel, True
+            )
+            _avgdist_taxon_p(
+                adk, k, dm, tree, order, tacts,
+                clades, chunks, roots, skel, nchu, iskel,
+            )
+            itag = _ols_min_branch_d2_p(
+                lens, ad2, adk, tree, order, tacts,
+                clades, chunks, roots, rlens, iroo, nchu,
+            )
+            size = tacts[order[itag]] * 2 - 1
+            _avgdist_d2_insert(ad2, itag, adk, tree, order, tacts, *d2_bufs, True)
+            _insert_taxon(k, itag, size, tree, order)
+            n_act += 2
 
     # Calculate branch lengths using an OLS framework.
     _ols_lengths_d2(lens, ad2, tree, tacts)
@@ -760,9 +809,6 @@ def _bme(dm, parallel=500, factor=10):
 
     """
     dtype = dm.dtype
-
-    # faster processing for C-contiguous data
-    adk_func = _bal_avgdist_taxon_c if dm.flags["C_CONTIGUOUS"] else _bal_avgdist_taxon
 
     # numbers of taxa and nodes in the tree
     m = dm.shape[0]
@@ -882,7 +928,7 @@ def _bme(dm, parallel=500, factor=10):
 
     for k in range(3, nest_th):
         # Calculate balanced average distances from new taxon to existing subtrees.
-        adk_func(n, k, dm, adk, tree, order)
+        _bal_avgdist_taxon(n, k, dm, adk, tree, order)
 
         # Find the branch with minimum length change, into which the new taxon will be
         # inserted. Return value is the preorder index of the node under this branch.
@@ -929,7 +975,7 @@ def _bme(dm, parallel=500, factor=10):
     args3 = (ancs, ancx, segs, lvls)
 
     for k in range(nest_th, flat_th):
-        adk_func(n, k, dm, adk, tree, order)
+        _bal_avgdist_taxon(n, k, dm, adk, tree, order)
         itag = _bal_min_branch(n, lens, *args1, order)
         tag = order[itag]
         size = sizes[tag]
@@ -970,11 +1016,12 @@ def _bme(dm, parallel=500, factor=10):
     clades = np.empty(N, dtype=int)
 
     for k in range(flat_th, m):
-        adk_func(n, k, dm, adk, tree, order)
+        _bal_avgdist_taxon(n, k, dm, adk, tree, order)
 
         # Find the branch with minimum length change (parallel).
+        iroo, nchu, _ = _clade_chunk(n, order, sizes, enc, clades, chunks, roots)
         itag = _bal_min_branch_p(
-            n, lens, *args1, order, sizes, enc, clades, chunks, roots, rlens
+            lens, *args1, order, sizes, clades, chunks, roots, rlens, iroo, nchu
         )
         tag = order[itag]
         size = sizes[tag]

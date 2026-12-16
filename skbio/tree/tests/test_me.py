@@ -40,15 +40,15 @@ from skbio.tree._c_me import (
     _avgdist_matrix,
     _bal_avgdist_matrix,
     _avgdist_taxon,
-    _avgdist_taxon_c,
+    _avgdist_taxon_p,
     _bal_avgdist_taxon,
-    _bal_avgdist_taxon_c,
     _avgdist_d2_insert,
     _bal_avgdist_insert,
     _ols_lengths,
     _ols_lengths_d2,
     _bal_lengths,
     _ols_min_branch_d2,
+    _ols_min_branch_d2_p,
     _bal_min_branch,
     _bal_min_branch_p,
     _avgdist_swap,
@@ -57,6 +57,7 @@ from skbio.tree._c_me import (
     _ols_corner_swaps,
     _bal_all_swaps,
     _bal_insert_plan,
+    _clade_chunk,
     _bal_avgdist_chunk,
     _bal_update_spine,
     _bal_avgdist_nest,
@@ -382,6 +383,14 @@ class MeTests(TestCase):
         exp = TreeNode.read([self.nwk2])
         self.assertEqual(obs.compare_rfd(exp), 0)
 
+        # parallelization (C- and F-contiguous)
+        obs = gme(DistanceMatrix(self.dm2, self.taxa2), parallel=True)
+        self.assertEqual(obs.compare_rfd(exp), 0)
+        obs = gme(
+            DistanceMatrix(np.asfortranarray(self.dm2), self.taxa2), parallel=True
+        )
+        self.assertEqual(obs.compare_rfd(exp), 0)
+
         # clip to zero
         dm = DistanceMatrix(self.dm5, self.taxa5)
         obs = gme(dm, neg_as_zero=False)
@@ -424,6 +433,11 @@ class MeTests(TestCase):
         exp = TreeNode.read(get_data_path("mp100.gme.nwk"))
         self.assertEqual(obs.compare_rfd(exp), 0.0)
         self.assertAlmostEqual(obs.compare_cophenet(exp), 0.0)
+
+        # parallel mode matches serial mode
+        obs_p = gme(dm, neg_as_zero=False, parallel=10)
+        self.assertEqual(obs_p.compare_rfd(exp), 0.0)
+        self.assertAlmostEqual(obs_p.compare_cophenet(exp), 0.0)
 
     def test_bme(self):
         """The entire tree building workflow."""
@@ -1094,7 +1108,7 @@ class MeTests(TestCase):
         npt.assert_array_equal(obs.round(3), exp)
 
     def test_avgdist_taxon(self):
-        """Calculate taxon-to-subtree average distances."""
+        """Calculate taxon-to-subtree average distances (lower subtrees + root)."""
         # Test if the algorithm produces the same result as the naive method does.
         dm = self.dm1
         taxon = dm.shape[0] - 1
@@ -1102,16 +1116,23 @@ class MeTests(TestCase):
         n = tree.shape[0]
         _avgdist_taxon(obs := np.zeros((2, n)), taxon, dm, tree, order, tacts)
         _avgdist_taxon_naive(exp := np.zeros((2, n)), taxon, dm, tree, order, tacts)
-        npt.assert_allclose(obs, exp)
+        npt.assert_allclose(obs[0], exp[0])
+        self.assertAlmostEqual(obs[1, 0], exp[1, 0])
 
-        # non-contiguous data
-        dmf = np.asfortranarray(dm)
-        _avgdist_taxon(obs := np.zeros((2, n)), taxon, dmf, tree, order, tacts)
-        npt.assert_allclose(obs, exp)
-
-        # contiguous function
-        _avgdist_taxon_c(obs := np.zeros((2, n)), taxon, dm, tree, order, tacts)
-        npt.assert_allclose(obs, exp)
+        # parallel version
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        roots = np.empty(n, dtype=int)
+        skel = np.empty(n, dtype=int)
+        obs = np.zeros((2, n))
+        _, nchu, iskel = _clade_chunk(
+            n - 2, order, tacts, 2, clades, chunks, roots, skel, True
+        )
+        _avgdist_taxon_p(
+            obs, taxon, dm, tree, order, tacts, clades, chunks, roots, skel, nchu, iskel
+        )
+        npt.assert_allclose(obs[0], exp[0])
+        self.assertAlmostEqual(obs[1, 0], exp[1, 0])
 
     def test_bal_avgdist_taxon(self):
         """Calculate taxon-to-subtree balanced average distances."""
@@ -1123,14 +1144,6 @@ class MeTests(TestCase):
         _bal_avgdist_taxon(n - 2, k, dm, obs, tree, order)
         exp = np.array([[7.  , 9.  , 5.  , 7.  , 3.  , 0.  , 0.  ],
                         [8.  , 6.5 , 8.5 , 5.75, 7.75, 0.  , 0.  ]])
-        npt.assert_allclose(obs, exp)
-
-        # non-contiguous data
-        _bal_avgdist_taxon(n - 2, k, np.asfortranarray(dm), obs, tree, order)
-        npt.assert_allclose(obs, exp)
-
-        # contiguous function
-        _bal_avgdist_taxon_c(n - 2, k, dm, obs, tree, order)
         npt.assert_allclose(obs, exp)
 
         dm = self.dm3
@@ -1159,28 +1172,33 @@ class MeTests(TestCase):
             [ 0. ,  0. ],  # 5: empty
             [ 0. ,  0. ],  # 6: empty
         ]).T
+        spine = np.empty(n, dtype=int)
+        sibs = np.empty(n, dtype=int)
+        sav_sp = np.empty(n, dtype=float)
+        sav_sb = np.empty(n, dtype=float)
+
         # Insert e as a sibling of d. This should recover tree1.
         target = 4
-        _avgdist_taxon(
+        _avgdist_taxon_naive(
             adk := np.zeros((2, n), dtype=float), taxon, self.dm1, self.tree1m1,
             self.preodr1m1, self.tacts1m1
         )
         _avgdist_d2_insert(
-            obs := ad2.copy(), target, adk, self.tree1m1, self.preodr1m1, self.tacts1m1
+            obs := ad2.copy(), target, adk, self.tree1m1, self.preodr1m1,
+            self.tacts1m1.copy(), spine, sibs, sav_sp, sav_sb
         )
-        # The following values were taken from the full-scale distance matrix.
         exp = np.array([
             [0.   , 0.   ],  # 0: a (root)
             [9.667, 5.   ],  # 1: b
             [9.667, 8.667],  # 2: (c,(e,d))
             [7.5  , 9.5  ],  # 3: c
             [3.   , 9.   ],  # 4: d
-            [7.5  , 9.  ],  # 5: (e,d)
+            [7.5  , 9.   ],  # 5: (e,d)
             [3.   , 8.   ],  # 6: e
         ]).T
         npt.assert_array_equal(obs.round(3), exp)
 
-        # another example: all possible insertions
+        # another example: all possible insertions (serial and parallel)
         dm, tree, order, tacts = self.dm3, self.tree3, self.preodr3, self.tacts3
         n = tree.shape[0]
         k = tacts[0] + 1
@@ -1194,23 +1212,33 @@ class MeTests(TestCase):
         ad2 = np.ascontiguousarray(
             np.vstack([adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]])
         )
-        _avgdist_taxon(adk := np.zeros((2, n)), k, dm, tree, order, tacts)
+        _avgdist_taxon_naive(adk := np.zeros((2, n)), k, dm, tree, order, tacts)
+        spine = np.empty(n, dtype=int)
+        sibs = np.empty(n, dtype=int)
+        sav_sp = np.empty(n, dtype=float)
+        sav_sb = np.empty(n, dtype=float)
 
-        for i in range(n - 2):
-            tree_, order_, tacts_ = tree.copy(), order.copy(), tacts.copy()
+        for par_flag in (False, True):
+            for i in range(n - 2):
+                tree_, order_, tacts_ = tree.copy(), order.copy(), tacts.copy()
 
-            # calculate distant-2 values using the algorithm
-            _avgdist_d2_insert(obs := ad2.copy(), i, adk, tree_, order_, tacts_)
+                # calculate distant-2 values using the algorithm
+                _avgdist_d2_insert(
+                    obs := ad2.copy(), i, adk, tree_, order_, tacts_,
+                    spine, sibs, sav_sp, sav_sb, par_flag
+                )
 
-            # insert taxon and calculate full matrix
-            _insert_taxon(k, i, tacts_[order_[i]] * 2 - 1, tree_, order_)
-            _avgdist_matrix(adm_c := np.zeros(_cond_n(n)), dm, tree_, order_, tacts_)
-            adm = squareform(adm_c)
-            exp = np.ascontiguousarray(
-                np.vstack([adm[ran_, tree_[ran_, 3]], adm[ran_, tree_[ran_, 2]]])
-            )
+                # insert taxon and calculate full matrix
+                _insert_taxon(k, i, tacts_[order_[i]] * 2 - 1, tree_, order_)
+                _avgdist_matrix(
+                    adm_c := np.zeros(_cond_n(n)), dm, tree_, order_, tacts_
+                )
+                adm = squareform(adm_c)
+                exp = np.ascontiguousarray(
+                    np.vstack([adm[ran_, tree_[ran_, 3]], adm[ran_, tree_[ran_, 2]]])
+                )
 
-            npt.assert_allclose(obs, exp)
+                npt.assert_allclose(obs, exp)
 
     def test_bal_avgdist_insert_1(self):
         """Update balanced average distance matrix after taxon insertion.
@@ -1702,7 +1730,8 @@ class MeTests(TestCase):
         _avgdist_matrix(adm_c := np.zeros(_cond_n(n)), dm, tree, order, tacts)
         adm = squareform(adm_c)
         ad2 = np.ascontiguousarray(
-            np.vstack([adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]]))
+            np.vstack([adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]])
+        )
         _ols_lengths_d2(obs := np.zeros(n), ad2, tree, tacts)
         _ols_lengths(exp := np.zeros(n), adm_c, tree, tacts)
         npt.assert_allclose(obs, exp)
@@ -1714,7 +1743,8 @@ class MeTests(TestCase):
         _avgdist_matrix(adm_c := np.zeros(_cond_n(n)), dm, tree, order, tacts)
         adm = squareform(adm_c)
         ad2 = np.ascontiguousarray(
-            np.vstack([adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]]))
+            np.vstack([adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]])
+        )
         _ols_lengths_d2(obs := np.zeros(n), ad2, tree, tacts)
         _ols_lengths(exp := np.zeros(n), adm_c, tree, tacts)
         npt.assert_allclose(obs, exp)
@@ -1750,14 +1780,18 @@ class MeTests(TestCase):
         _avgdist_matrix(adm_c := np.zeros(_cond_n(n_act)), dm, tree, order, tacts)
         adm = np.zeros((n, n))
         adm[:n_act, :n_act] = squareform(adm_c)
-        ad2 = np.ascontiguousarray(np.vstack([
-            adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]]))
+        ad2 = np.ascontiguousarray(
+            np.vstack([adm[ran_, tree[ran_, 3]], adm[ran_, tree[ran_, 2]]])
+        )
         _avgdist_taxon(adk := np.zeros((2, n)), k, dm, tree, order, tacts)
         res = _ols_min_branch_d2(obs := np.zeros(n), ad2, adk, tree, order, tacts)
         self.assertEqual(res, 4)
         exp = np.array([0, 0, -2, -2, -3, 0, 0], dtype=float)
         # The algorithm omits factor 0.5, therefore we need to x2 here.
         npt.assert_allclose(obs, 2 * exp)
+        # Fused pass must also populate upper subtree distances in `adk[1]`.
+        _avgdist_taxon_naive(exp_adk := np.zeros((2, n)), k, dm, tree, order, tacts)
+        npt.assert_allclose(adk, exp_adk)
 
         # Test if result matches that calculated from the entire tree.
         dm, tree, order, tacts = self.dm3, self.tree3, self.preodr3, self.tacts3
@@ -1773,6 +1807,28 @@ class MeTests(TestCase):
         )
         _avgdist_taxon(adk := np.zeros((2, n)), k, dm, tree, order, tacts)
         res = _ols_min_branch_d2(obs := np.zeros(n), ad2, adk, tree, order, tacts)
+
+        # Parallel version must match serial version exactly (lens, adk, and min_i).
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        roots = np.empty(n, dtype=int)
+        rlens = np.empty(n, dtype=float)
+        skel = np.empty(n, dtype=int)
+        adk_p = np.zeros((2, n))
+        obs_p = np.zeros(n)
+        iroo, nchu, iskel = _clade_chunk(
+            n_act, order, tacts, 3, clades, chunks, roots, skel, True
+        )
+        _avgdist_taxon_p(
+            adk_p, k, dm, tree, order, tacts, clades, chunks, roots, skel, nchu, iskel
+        )
+        res_p = _ols_min_branch_d2_p(
+            obs_p, ad2, adk_p, tree, order, tacts,
+            clades, chunks, roots, rlens, iroo, nchu
+        )
+        self.assertEqual(res_p, res)
+        npt.assert_allclose(obs_p, obs)
+        npt.assert_allclose(adk_p, adk)
 
         # For each branch, insert taxon, calculate full matrix, then calculate and sum
         # all branch lengths. The difference between each sum and the sum by the root
@@ -1834,6 +1890,53 @@ class MeTests(TestCase):
         npt.assert_allclose(obs, 4 * exp)
         self.assertEqual(order[res], exp[:n - 2].argmin())
 
+    def test_clade_chunk(self):
+        """Partition tree into balanced chunks of disjoint clades."""
+        obj = TreeNode.read([self.nwk6])
+        n = obj.count()
+        tree = np.empty((n, 4), dtype=int)
+        taxmap = {x.name: i for i, x in enumerate(obj.tips())}
+        _from_treenode(obj, taxmap, tree)
+        order = np.arange(n, dtype=int)
+        sizes = np.empty(n, dtype=int)
+        tacts = np.empty(n, dtype=int)
+        _calc_sizes(n, tree, order, sizes)
+        _calc_tacts(n, tree, order, tacts)
+
+        # Divide into two chunks using `sizes` (BME) without `skel`.
+        roots = np.empty(n, dtype=int)
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        iroo, nchu, iskel = _clade_chunk(n, order, sizes, 2, clades, chunks, roots)
+        self.assertEqual((iroo, nchu, iskel), (5, 2, 0))
+        npt.assert_array_equal(roots[:iroo], [0, 1, 2, 7, 18])
+        npt.assert_array_equal(clades[:chunks[nchu]], [2, 3])
+        npt.assert_array_equal(chunks[:nchu + 1], [0, 1, 2])
+
+        # Same tree using `tacts` (GME, `is_tact=True`) with `skel` must produce
+        # identical chunks/clades/roots, and `skel` equals `roots` minus `clades`.
+        roots_t = np.empty(n, dtype=int)
+        clades_t = np.empty(n, dtype=int)
+        chunks_t = np.empty(n + 1, dtype=int)
+        skel = np.empty(n, dtype=int)
+        iroo_t, nchu_t, iskel_t = _clade_chunk(
+            n, order, tacts, 2, clades_t, chunks_t, roots_t, skel, True
+        )
+        self.assertEqual((iroo_t, nchu_t, iskel_t), (5, 2, 3))
+        npt.assert_array_equal(roots_t[:iroo_t], roots[:iroo])
+        npt.assert_array_equal(clades_t[:chunks_t[nchu_t]], clades[:chunks[nchu]])
+        npt.assert_array_equal(chunks_t[:nchu_t + 1], chunks[:nchu + 1])
+        npt.assert_array_equal(skel[:iskel_t], [0, 1, 18])
+
+        # Edge case: minimal 3-taxon tree (all non-root nodes are tips, 0 clades).
+        iroo3, nchu3, iskel3 = _clade_chunk(
+            3, np.arange(3, dtype=int), np.array([3, 1, 1], dtype=int), 1,
+            clades, chunks, roots, skel,
+        )
+        self.assertEqual((iroo3, nchu3, iskel3), (3, 1, 3))
+        npt.assert_array_equal(chunks[:nchu3 + 1], [0, 0])
+        npt.assert_array_equal(skel[:iskel3], [0, 1, 2])
+
     def test_bal_min_branch_p(self):
         """Find the branch with minimum length change (parallel version)."""
         # Test if the parallel code can recover the output of the serial code.
@@ -1850,17 +1953,16 @@ class MeTests(TestCase):
 
         # additional preparations
         roots = np.empty(n, dtype=int)
-        roots[0] = 0
         rlens = np.empty(n, dtype=float)
-        rlens[0] = 0
         clades = np.empty(n, dtype=int)
         chunks = np.empty(n + 1, dtype=int)
-        chunks[0] = 0
         enc = 2
 
+        iroo, nchu, _ = _clade_chunk(n - 2, order, sizes, enc, clades, chunks, roots)
         res = _bal_min_branch_p(
-            n - 2, obs := np.zeros(n), adm, adk, tree, order, sizes, enc, clades,
-            chunks, roots, rlens)
+            obs := np.zeros(n), adm, adk, tree, order, sizes,
+            clades, chunks, roots, rlens, iroo, nchu,
+        )
         self.assertEqual(res, 4)
         exp = np.array([0, 0, -2, -2, -3, 0, 0], dtype=float)
         npt.assert_allclose(obs, 4 * exp)
@@ -1889,17 +1991,16 @@ class MeTests(TestCase):
         lens = np.zeros(n + 2, dtype=float)
 
         roots = np.zeros(n, dtype=int)
-        roots[0] = 0
         rlens = np.zeros(n, dtype=float)
-        rlens[0] = 0
         clades = np.zeros(n, dtype=int)
         chunks = np.zeros(n + 1, dtype=int)
-        chunks[0] = 0
 
         # Trying to divide the tree into two chunks.
         enc = 2
+        iroo, nchu, _ = _clade_chunk(n, order, sizes, enc, clades, chunks, roots)
         obs = _bal_min_branch_p(
-            n, lens, adm, adk, tree, order, sizes, enc, clades, chunks, roots, rlens)
+            lens, adm, adk, tree, order, sizes, clades, chunks, roots, rlens, iroo, nchu
+        )
 
         # This will find node 5.
         self.assertEqual(obs, 5)
@@ -1912,22 +2013,11 @@ class MeTests(TestCase):
         exp = _bal_min_branch(n, lens, adm, adk, tree, order)
         self.assertEqual(obs, exp)
 
-        # This function doesn't return chunk count (unlike `_bal_avgdist_chunk`), so
-        # we will have to find it in an indirect way.
-        nr = (roots[1:] == 0).argmax() + 1  # number of roots
-        self.assertEqual(nr, 5)
-
-        # The initial roots after the serial phase should be: [0, 1, 2, 7, 18].
-        # During the parallel phase, nodes 2 and 7 were mutated into 5 and 10.
-        npt.assert_array_equal(roots[:nr], [0, 1, 5, 10, 18])
-
-        # There are three clades: 2 and 3 (corresponding to root nodes 2 and 7, later
-        # becoming 5 and 10).
+        # Initial roots [0, 1, 2, 7, 18] had clade roots 2 and 7 updated to 5 and 10.
+        self.assertEqual(iroo, 5)
+        npt.assert_array_equal(roots[:iroo], [0, 1, 5, 10, 18])
         npt.assert_array_equal(clades[:2], [2, 3])
-
-        # There are two chunks. Clade 2 belongs to the first chunk. Clade 3 belongs to
-        # the second chunk.
-        npt.assert_array_equal(chunks[:3], [0, 1, 2])
+        npt.assert_array_equal(chunks[:nchu + 1], [0, 1, 2])
 
     def test_swap_branches(self):
         # example 1: swap (e,d) with b
