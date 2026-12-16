@@ -164,21 +164,11 @@ def _block_kwargs(**kwargs):
         The parameters for the block of the distance matrix to compute.
 
     """
-    valid_block_keys = {
-        "counts",
-        "ids",
-        "tree",
-        "taxa",
-        "metric",
-        "id_pairs",
-        "validate",
-        "otu_ids",
-        "normalized",
-    }
+    excluded_keys = {"k", "reduce_f", "map_f"}
     for row_ids, col_ids in _generate_id_blocks(kwargs["ids"], kwargs["k"]):
         id_pairs = _pairs_to_compute(row_ids, col_ids)
         if id_pairs:
-            kw = {k: v for k, v in kwargs.items() if k in valid_block_keys}
+            kw = {k: v for k, v in kwargs.items() if k not in excluded_keys}
             kw["id_pairs"] = id_pairs
             kw["row_ids"] = row_ids
             kw["col_ids"] = col_ids

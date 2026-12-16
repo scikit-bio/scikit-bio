@@ -62,32 +62,54 @@ class BlockBetaDiversityTests(TestCase):
         npt.assert_allclose(obs.data, exp.data)
         self.assertEqual(obs.ids, exp.ids)
 
+    def test_block_beta_diversity_callable_kwargs(self):
+        def scaled_manhattan(u, v, scale=1.0):
+            return scale * np.abs(u - v).sum()
+
+        exp = beta_diversity(scaled_manhattan, self.table1, self.sids1, scale=10.0)
+        obs = block_beta_diversity(
+            scaled_manhattan, self.table1, self.sids1, k=2, scale=10.0
+        )
+        npt.assert_allclose(obs.data, exp.data)
+        self.assertEqual(obs.ids, exp.ids)
+
     def test_block_kwargs(self):
-        kws = {'ids': [1, 2, 3, 4, 5], 'foo': 'bar', 'k': 2}
+        kws = {
+            'ids': [1, 2, 3, 4, 5],
+            'foo': 'bar',
+            'k': 2,
+            'reduce_f': None,
+            'map_f': None,
+        }
         exp = [{'row_ids': np.array((0, 1)),
                 'col_ids': np.array((0, 1)),
                 'id_pairs': [(0, 1)],
-                'ids': [1, 2, 3, 4, 5]},
+                'ids': [1, 2, 3, 4, 5],
+                'foo': 'bar'},
 
                {'row_ids': np.array((0, 1)),
                 'col_ids': np.array((2, 3)),
                 'id_pairs': [(0, 2), (0, 3), (1, 2), (1, 3)],
-                'ids': [1, 2, 3, 4, 5]},
+                'ids': [1, 2, 3, 4, 5],
+                'foo': 'bar'},
 
                {'row_ids': np.array((0, 1)),
                 'col_ids': np.array((4,)),
                 'id_pairs': [(0, 4), (1, 4)],
-                'ids': [1, 2, 3, 4, 5]},
+                'ids': [1, 2, 3, 4, 5],
+                'foo': 'bar'},
 
                {'row_ids': np.array((2, 3)),
                 'col_ids': np.array((2, 3)),
                 'id_pairs': [(2, 3), ],
-                'ids': [1, 2, 3, 4, 5]},
+                'ids': [1, 2, 3, 4, 5],
+                'foo': 'bar'},
 
                {'row_ids': np.array((2, 3)),
                 'col_ids': np.array((4,)),
                 'id_pairs': [(2, 4), (3, 4)],
-                'ids': [1, 2, 3, 4, 5]}]
+                'ids': [1, 2, 3, 4, 5],
+                'foo': 'bar'}]
 
         obs = list(_block_kwargs(**kws))
         npt.assert_equal(obs, exp)
