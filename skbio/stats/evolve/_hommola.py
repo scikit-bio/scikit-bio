@@ -6,14 +6,33 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from warnings import warn
+
+import array_api_compat as _aac
 import numpy as np
-from scipy.stats import pearsonr
+from scipy.stats import ConstantInputWarning, pearsonr
 
-from skbio import DistanceMatrix
+from skbio.stats.distance import DistanceMatrix
 from skbio.util import get_rng
+from skbio.util._array import _get_array
+from skbio.util._decorator import array_api_doc
+
+if TYPE_CHECKING:  # pragma: no cover
+    from numpy.typing import ArrayLike, NDArray
+    from skbio.util._typing import SeedLike
 
 
-def hommola_cospeciation(host_dist, par_dist, interaction, permutations=999, seed=None):
+@array_api_doc(backends=["numpy", "jax", "torch", "cupy"])
+def hommola_cospeciation(
+    host_dist: DistanceMatrix | ArrayLike,
+    par_dist: DistanceMatrix | ArrayLike,
+    interaction: ArrayLike,
+    permutations: int = 999,
+    seed: SeedLike | None = None,
+) -> tuple[float, float, NDArray[np.float64]]:
     """Perform Hommola et al (2009) host/parasite cospeciation test.
 
     This test for host/parasite cospeciation is as described in [1]_. This test
@@ -144,8 +163,20 @@ def hommola_cospeciation(host_dist, par_dist, interaction, permutations=999, see
     correlation is indeed greater than we would expect by chance.
 
     """
-    host_dist = DistanceMatrix(host_dist)
-    par_dist = DistanceMatrix(par_dist)
+    if not isinstance(host_dist, DistanceMatrix):
+        host_dist = DistanceMatrix(host_dist)
+    if not isinstance(par_dist, DistanceMatrix):
+        par_dist = DistanceMatrix(par_dist)
+
+    if (
+        not _aac.is_numpy_array(host_dist.data)
+        or not _aac.is_numpy_array(par_dist.data)
+        or (_aac.is_array_api_obj(interaction) and not _aac.is_numpy_array(interaction))
+    ):
+        return _hommola_array_api(
+            host_dist, par_dist, interaction, permutations=permutations, seed=seed
+        )
+
     interaction = np.asarray(interaction, dtype=bool)
 
     num_hosts = host_dist.shape[0]
@@ -153,7 +184,7 @@ def hommola_cospeciation(host_dist, par_dist, interaction, permutations=999, see
 
     if num_hosts < 3 or num_pars < 3:
         raise ValueError("Distance matrices must be a minimum of 3x3 in size.")
-    if num_hosts != interaction.shape[1]:
+    if interaction.ndim != 2 or num_hosts != interaction.shape[1]:
         raise ValueError(
             "Number of interaction matrix columns must match "
             "number of hosts in `host_dist`."
@@ -165,11 +196,11 @@ def hommola_cospeciation(host_dist, par_dist, interaction, permutations=999, see
         )
     if permutations < 0:
         raise ValueError(
-            "Number of permutations must be greater than or " "equal to zero."
+            "Number of permutations must be greater than or equal to zero."
         )
     if interaction.sum() < 3:
         raise ValueError(
-            "Must have at least 3 host-parasite interactions in " "`interaction`."
+            "Must have at least 3 host-parasite interactions in `interaction`."
         )
 
     # shortcut to eliminate nested for-loops specifying pairwise interaction
@@ -178,12 +209,15 @@ def hommola_cospeciation(host_dist, par_dist, interaction, permutations=999, see
     pars_k_labels, pars_t_labels = _gen_lists(pars)
     hosts_k_labels, hosts_t_labels = _gen_lists(hosts)
 
+    host_mat = host_dist.redundant_form()
+    par_mat = par_dist.redundant_form()
+
     # get a vector of pairwise distances for each interaction edge
-    x = _get_dist(hosts_k_labels, hosts_t_labels, host_dist.data, np.arange(num_hosts))
-    y = _get_dist(pars_k_labels, pars_t_labels, par_dist.data, np.arange(num_pars))
+    x = _get_dist(hosts_k_labels, hosts_t_labels, host_mat, np.arange(num_hosts))
+    y = _get_dist(pars_k_labels, pars_t_labels, par_mat, np.arange(num_pars))
 
     # calculate the observed correlation coefficient for these hosts/symbionts
-    corr_coeff = pearsonr(x, y)[0]
+    corr_coeff = float(pearsonr(x, y)[0])
 
     # now do permutatitons. initialize index lists of the appropriate size
     mp = np.arange(num_pars)
@@ -205,13 +239,134 @@ def hommola_cospeciation(host_dist, par_dist, interaction, permutations=999, see
             rng.shuffle(mh)
 
             # get pairwise distances in shuffled order
-            y_p = _get_dist(pars_k_labels, pars_t_labels, par_dist.data, mp)
-            x_p = _get_dist(hosts_k_labels, hosts_t_labels, host_dist.data, mh)
+            y_p = _get_dist(pars_k_labels, pars_t_labels, par_mat, mp)
+            x_p = _get_dist(hosts_k_labels, hosts_t_labels, host_mat, mh)
 
             # calculate shuffled correlation coefficient
             perm_stats[i] = pearsonr(x_p, y_p)[0]
 
-        p_value = ((perm_stats >= corr_coeff).sum() + 1) / (permutations + 1)
+        p_value = float(((perm_stats >= corr_coeff).sum() + 1) / (permutations + 1))
+
+    return corr_coeff, p_value, perm_stats
+
+
+def _xp_pearsonr(xp, x, y) -> float:
+    """Pearson correlation in ``xp``, matching ``scipy.stats.pearsonr``."""
+    x = xp.astype(x, xp.float64)
+    y = xp.astype(y, xp.float64)
+    xm = x - xp.mean(x)
+    ym = y - xp.mean(y)
+    denom = xp.sqrt(xp.sum(xm * xm)) * xp.sqrt(xp.sum(ym * ym))
+    if float(denom) == 0.0:
+        warn(ConstantInputWarning())
+        return np.nan
+    r = float(xp.sum(xm * ym) / denom)
+    return max(min(r, 1.0), -1.0)
+
+
+def _hommola_array_api(
+    host_dist: DistanceMatrix | ArrayLike,
+    par_dist: DistanceMatrix | ArrayLike,
+    interaction: ArrayLike,
+    permutations: int = 999,
+    seed: SeedLike | None = None,
+) -> tuple[float, float, NDArray[np.float64]]:
+    """Hommola cospeciation test in the ``xp`` array namespace."""
+    if not isinstance(host_dist, DistanceMatrix):
+        host_dist = DistanceMatrix(host_dist)
+    if not isinstance(par_dist, DistanceMatrix):
+        par_dist = DistanceMatrix(par_dist)
+
+    host_mat = host_dist.redundant_form()
+    par_mat = par_dist.redundant_form()
+
+    if _aac.is_array_api_obj(interaction):
+        xp_int = _aac.array_namespace(interaction)
+        interaction_arr = xp_int.astype(interaction, xp_int.bool)
+    else:
+        interaction_arr = np.asarray(interaction, dtype=bool)
+
+    non_np = [
+        a
+        for a in (host_mat, par_mat, interaction_arr)
+        if _aac.is_array_api_obj(a) and not _aac.is_numpy_array(a)
+    ]
+    if non_np:
+        xp = _aac.array_namespace(*non_np)
+        dev = getattr(non_np[0], "device", None)
+    else:
+        xp = np
+        dev = None
+
+    host_mat = xp.asarray(host_mat, device=dev)
+    par_mat = xp.asarray(par_mat, device=dev)
+    interaction_bool = xp.astype(xp.asarray(interaction_arr, device=dev), xp.bool)
+
+    num_hosts = host_mat.shape[0]
+    num_pars = par_mat.shape[0]
+
+    if num_hosts < 3 or num_pars < 3:
+        raise ValueError("Distance matrices must be a minimum of 3x3 in size.")
+    if interaction_bool.ndim != 2 or num_hosts != interaction_bool.shape[1]:
+        raise ValueError(
+            "Number of interaction matrix columns must match "
+            "number of hosts in `host_dist`."
+        )
+    if num_pars != interaction_bool.shape[0]:
+        raise ValueError(
+            "Number of interaction matrix rows must match "
+            "number of parasites in `par_dist`."
+        )
+    if permutations < 0:
+        raise ValueError(
+            "Number of permutations must be greater than or equal to zero."
+        )
+    if int(xp.sum(xp.astype(interaction_bool, xp.int64))) < 3:
+        raise ValueError(
+            "Must have at least 3 host-parasite interactions in `interaction`."
+        )
+
+    interaction_np = _get_array(interaction_bool, to_numpy=True)
+    pars, hosts = np.nonzero(interaction_np)
+    pars_k_np, pars_t_np = _gen_lists(pars)
+    hosts_k_np, hosts_t_np = _gen_lists(hosts)
+
+    pars_k = xp.asarray(pars_k_np, dtype=xp.int64, device=dev)
+    pars_t = xp.asarray(pars_t_np, dtype=xp.int64, device=dev)
+    hosts_k = xp.asarray(hosts_k_np, dtype=xp.int64, device=dev)
+    hosts_t = xp.asarray(hosts_t_np, dtype=xp.int64, device=dev)
+
+    x = _get_dist(
+        hosts_k, hosts_t, host_mat, xp.arange(num_hosts, dtype=xp.int64, device=dev)
+    )
+    y = _get_dist(
+        pars_k, pars_t, par_mat, xp.arange(num_pars, dtype=xp.int64, device=dev)
+    )
+
+    corr_coeff = _xp_pearsonr(xp, x, y)
+
+    mp = np.arange(num_pars)
+    mh = np.arange(num_hosts)
+    perm_stats = np.empty(permutations, dtype=np.float64)
+
+    if permutations == 0 or np.isnan(corr_coeff):
+        p_value = np.nan
+        perm_stats.fill(np.nan)
+    else:
+        rng = get_rng(seed)
+        for i in range(permutations):
+            rng.shuffle(mp)
+            rng.shuffle(mh)
+
+            y_p = _get_dist(
+                pars_k, pars_t, par_mat, xp.asarray(mp, dtype=xp.int64, device=dev)
+            )
+            x_p = _get_dist(
+                hosts_k, hosts_t, host_mat, xp.asarray(mh, dtype=xp.int64, device=dev)
+            )
+            perm_stats[i] = _xp_pearsonr(xp, x_p, y_p)
+
+        p_value = float(((perm_stats >= corr_coeff).sum() + 1) / (permutations + 1))
 
     return corr_coeff, p_value, perm_stats
 
