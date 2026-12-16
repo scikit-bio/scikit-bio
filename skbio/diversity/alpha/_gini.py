@@ -42,7 +42,8 @@ def gini_index(data, method="rectangles"):
     Returns
     -------
     float
-        Gini index.
+        Gini index. ``nan`` if ``data`` is empty or contains only zeros, as for
+        the other alpha diversity metrics.
 
     Raises
     ------
@@ -74,9 +75,23 @@ def gini_index(data, method="rectangles"):
     """
     # Suppress casting to int because this metric supports ints and floats.
     data = _validate_counts_vector(data, cast_int=False)
+    if data.sum() == 0:
+        # The Lorenz curve is undefined without any abundance (also for an empty
+        # vector). The other alpha diversity metrics return nan in this case.
+        _check_method(method)
+        return np.nan
     lorenz_points = _lorenz_curve(data)
     B = _lorenz_curve_integrator(lorenz_points, method)
     return max(0.0, 1 - 2 * B)
+
+
+def _check_method(method):
+    """Raise an error if the method for integrating the Lorenz curve is unknown."""
+    if method not in ("rectangles", "trapezoids"):
+        raise ValueError(
+            "Method '%s' not implemented. Available methods: "
+            "'rectangles', 'trapezoids'." % method
+        )
 
 
 def _lorenz_curve(data):
@@ -117,7 +132,4 @@ def _lorenz_curve_integrator(lc_pts, method):
     elif method == "rectangles":
         return dx * y.sum()
     else:
-        raise ValueError(
-            "Method '%s' not implemented. Available methods: "
-            "'rectangles', 'trapezoids'." % method
-        )
+        _check_method(method)

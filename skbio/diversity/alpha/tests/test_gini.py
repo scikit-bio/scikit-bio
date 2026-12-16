@@ -6,6 +6,7 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import warnings
 from unittest import TestCase, main
 
 import numpy as np
@@ -43,6 +44,23 @@ class GiniTests(TestCase):
         # Raises error on negative data.
         with self.assertRaises(ValueError):
             gini_index([1.0, -3.1, 4.5])
+
+    def test_gini_index_no_abundance(self):
+        # Without any abundance the index is undefined. Like the other alpha
+        # diversity metrics, it returns nan instead of raising an error (empty
+        # input) or returning 0.0 with a warning (all zeros).
+        for method in ('rectangles', 'trapezoids'):
+            for data in ([], [0], [0, 0, 0], [0.0, 0.0], np.zeros(5)):
+                with warnings.catch_warnings():
+                    warnings.simplefilter('error')
+                    obs = gini_index(data, method)
+                self.assertTrue(np.isnan(obs))
+
+        # The method is still checked.
+        with self.assertRaises(ValueError):
+            gini_index([], 'brofist')
+        with self.assertRaises(ValueError):
+            gini_index([0, 0], 'brofist')
 
     def test_lorenz_curve(self):
         npt.assert_allclose(_lorenz_curve(self.data),

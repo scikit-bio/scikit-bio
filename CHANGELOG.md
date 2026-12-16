@@ -42,6 +42,7 @@
 
 ### Bug Fixes
 
+* Fixed `gini_index` raising `ZeroDivisionError` on an empty vector and returning 0.0 with a `RuntimeWarning` on a vector of zeros. Both cases now return `nan`, as the other alpha diversity metrics do ([#2775](https://github.com/scikit-bio/scikit-bio/issues/2775)).
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
 
 ### Performance enhancements
