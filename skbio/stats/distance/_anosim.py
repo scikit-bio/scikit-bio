@@ -11,20 +11,30 @@ from __future__ import annotations
 from functools import partial
 from typing import Any, TYPE_CHECKING
 
+import array_api_compat as _aac
 import numpy as np
 from scipy.stats import rankdata
 
-from ._base import _preprocess_input, _run_monte_carlo_stats, _build_results
-from skbio.util._decorator import params_aliased
+from ._base import (
+    DistanceMatrix,
+    _build_results,
+    _preprocess_input,
+    _preprocess_input_sng,
+    _run_monte_carlo_stats,
+    _vec_to_shape,
+)
+from skbio.util._array import ingest_array
+from skbio.util._decorator import array_api_doc, params_aliased
 
 if TYPE_CHECKING:  # pragma: no cover
-    from ._base import DistanceMatrix
+    from collections.abc import Sequence
     from numpy.typing import ArrayLike, NDArray
     import pandas as pd
     from skbio.util._typing import SeedLike
 
 
 @params_aliased([("distmat", "distance_matrix", "0.7.0", False)])
+@array_api_doc(backends=["numpy", "jax", "torch", "cupy"])
 def anosim(
     distmat: DistanceMatrix,
     grouping: pd.DataFrame | ArrayLike,
@@ -184,6 +194,12 @@ def anosim(
     *must* be present in the ``DataFrame`` or an error will be raised.
 
     """
+    if not isinstance(distmat, DistanceMatrix):
+        raise TypeError("Input must be a DistanceMatrix.")
+
+    if not _aac.is_numpy_array(distmat.data):
+        return _anosim_array_api(distmat, grouping, column, permutations, seed)
+
     sample_size, num_groups, grouping, tri_idxs, distances = _preprocess_input(
         distmat, grouping, column
     )
@@ -226,3 +242,87 @@ def _compute_r_stat(
     r_B = np.mean(ranked_dists[np.invert(grouping_tri)])
 
     return (r_B - r_W) / divisor
+
+
+def _upper_tri_xp(xp, n, device=None):
+    """Upper-triangular (k=1) index pair ``(iu0, iu1)`` in ``xp``."""
+    idx = xp.arange(n, device=device)
+    ones = xp.ones(n, dtype=idx.dtype, device=device)
+    ii = idx[:, None] * ones[None, :]
+    jj = ones[:, None] * idx[None, :]
+    mask = idx[:, None] < idx[None, :]
+    return xp.astype(ii[mask], idx.dtype), xp.astype(jj[mask], idx.dtype)
+
+
+def _xp_rank_average(xp, a):
+    """Average-tie ranks, matching ``scipy.stats.rankdata`` (method='average')."""
+    n = a.shape[0]
+    dev = getattr(a, "device", None)
+    sorter = xp.argsort(a, stable=True)
+    inv = xp.argsort(sorter)
+    a_sorted = a[sorter]
+    obs = xp.concat([xp.asarray([True], device=dev), a_sorted[1:] != a_sorted[:-1]])
+    dense = xp.cumulative_sum(xp.astype(obs, xp.int64), axis=0)[inv]
+    count_nz = xp.nonzero(obs)[0]
+    count = xp.concat([count_nz, xp.asarray([n], dtype=count_nz.dtype, device=dev)])
+    return 0.5 * (
+        xp.astype(count[dense], xp.float64)
+        + xp.astype(count[dense - 1], xp.float64)
+        + 1.0
+    )
+
+
+def _anosim_array_api(
+    distmat: DistanceMatrix | ArrayLike,
+    grouping: pd.DataFrame | ArrayLike,
+    column: str | None = None,
+    permutations: int = 999,
+    seed: SeedLike | None = None,
+    ids: Sequence[str] | None = None,
+) -> pd.Series:
+    """ANOSIM on an array-API (e.g. GPU-resident) distance matrix.
+
+    Mirrors the DistanceMatrix path but ranks distances and computes the R
+    statistic with the ``xp`` namespace so the distance matrix stays on its
+    device. ``ids`` align a DataFrame/Series grouping to the matrix rows.
+    Permutations reuse the shared Monte-Carlo driver so the p-value matches
+    the NumPy path exactly.
+    """
+    if isinstance(distmat, DistanceMatrix):
+        ids = distmat.ids
+        sample_size = distmat.shape[0]
+        xp, distances = ingest_array(distmat.condensed_form())
+    else:
+        xp, dm = ingest_array(distmat)
+        if dm.ndim == 2:
+            sample_size = dm.shape[0]
+            iu0, iu1 = _upper_tri_xp(
+                xp, sample_size, device=getattr(dm, "device", None)
+            )
+            distances = dm[iu0, iu1]
+        else:
+            sample_size = _vec_to_shape(dm)
+            distances = dm
+
+    num_groups, grouping = _preprocess_input_sng(ids, sample_size, grouping, column)
+
+    dev = getattr(distances, "device", None)
+    iu0, iu1 = _upper_tri_xp(xp, sample_size, device=dev)
+    ranked_dists = _xp_rank_average(xp, distances)
+    total_rank_sum = xp.sum(ranked_dists)
+    num_pairs = float(ranked_dists.shape[0])
+    divisor = sample_size * ((sample_size - 1) / 4)
+
+    def _test_stat(grp):
+        grp = xp.asarray(grp, device=dev)
+        w_mask = xp.astype(grp[iu0] == grp[iu1], xp.float64)
+        n_W = xp.sum(w_mask)
+        sum_W = xp.sum(ranked_dists * w_mask)
+        r_W = sum_W / n_W
+        r_B = (total_rank_sum - sum_W) / (num_pairs - n_W)
+        return float((r_B - r_W) / divisor)
+
+    stat, p_value = _run_monte_carlo_stats(_test_stat, grouping, permutations, seed)
+    return _build_results(
+        "ANOSIM", "R", sample_size, num_groups, stat, p_value, permutations
+    )
