@@ -6,6 +6,7 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import sys
 from unittest import TestCase, main
 from collections import defaultdict
 from warnings import catch_warnings, simplefilter
@@ -1294,6 +1295,94 @@ class TreeTests(TestCase):
         tcopy = tree.unrooted_copy()
         tcopy.find("c").dummy[1].append(0)
         self.assertListEqual(tree.find("c").dummy[1], [2, 3, 0])
+
+    def test_unrooted_copy_deep_tree(self):
+        depth = sys.getrecursionlimit() + 200
+        root = TreeNode("n0")
+        curr = root
+        for i in range(1, depth):
+            nxt = TreeNode(f"n{i}", length=float(i))
+            curr.append(nxt)
+            curr = nxt
+
+        copied = curr.unrooted_copy()
+        self.assertEqual(copied.name, f"n{depth - 1}")
+        self.assertIsNone(copied.length)
+        self.assertEqual(copied.find("n0").length, 1.0)
+
+        rerooted = root.root_at(curr, reset=False)
+        self.assertEqual(rerooted.name, f"n{depth - 1}")
+        self.assertEqual(rerooted.find("n0").length, 1.0)
+
+    def test_unrooted_copy_custom_branch_attrs(self):
+        tree = TreeNode.read(["((a:1,b:2)c:3,(d:4,e:5)f:6)root;"])
+        tree.find("c").color = "red"
+
+        # Flipped branch transfers custom branch_attrs even when the target
+        # node (old root) lacks that attribute; new root drops it.
+        obs = tree.find("c").unrooted_copy(branch_attrs={"length", "support", "color"})
+        self.assertFalse(hasattr(obs, "color"))
+        self.assertEqual(obs.find("root").color, "red")
+
+        # Explicit parent (flipped): walking from root ignoring child c copies
+        # c's branch attributes onto the returned root.
+        up = tree.unrooted_copy(parent=tree.find("c"), branch_attrs={"length", "color"})
+        self.assertEqual(up.length, 3.0)
+        self.assertEqual(up.color, "red")
+        self.assertEqual([ch.name for ch in up.children], ["f"])
+
+        # Explicit parent (downward): walking from c ignoring parent keeps c's
+        # branch attributes and stops at the parent boundary.
+        down = tree.find("c").unrooted_copy(parent=tree, branch_attrs={"length", "color"})
+        self.assertEqual(down.color, "red")
+        self.assertEqual(str(down), "(a:1.0,b:2.0)c:3.0;\n")
+
+    def test_unrooted_copy_excludes_write_method_and_custom_exclude(self):
+        tree = TreeNode.read(["((a,b)c,(d,e)f)root;"])
+        _ = str(tree)
+
+        for deep in (False, True):
+            cp = tree.find("c").unrooted_copy(deep=deep)
+            self.assertEqual(str(cp.find("root")), "((d,e)f)root;\n")
+
+        # Custom exclude_attrs extends default exclusions rather than replacing them.
+        tree.find("c").tmp = "drop_me"
+        tree.find("c").keep = "stay"
+        cp = tree.find("c").unrooted_copy(exclude_attrs={"tmp"})
+        self.assertFalse(hasattr(cp, "tmp"))
+        self.assertEqual(cp.keep, "stay")
+        self.assertEqual(str(cp), "(a,b,((d,e)f)root)c;\n")
+
+    def test_unrooted_copy_node_references(self):
+        tree = TreeNode.read(["((a,b)c,(d,e)f)root;"])
+        a, b, c = tree.find("a"), tree.find("b"), tree.find("c")
+        ext = TreeNode("ext")
+        a.partner = b
+        b.partner = a
+        a.links = [b, c]
+        a.ext = ext
+        c.edge_ref = a
+
+        # Shallow copy redirects direct node references (including branch attrs)
+        # and copies references to nodes outside the tree.
+        cp_s = c.unrooted_copy(
+            branch_attrs={"length", "support", "edge_ref"}, deep=False
+        )
+        self.assertIs(cp_s.find("a").partner, cp_s.find("b"))
+        self.assertIs(cp_s.find("b").partner, cp_s.find("a"))
+        self.assertIs(cp_s.find("root").edge_ref, cp_s.find("a"))
+        self.assertIsNot(cp_s.find("a").ext, ext)
+        self.assertEqual(cp_s.find("a").ext.name, "ext")
+
+        # Deep copy redirects direct, cyclic, nested, and branch-attr references.
+        cp_d = c.unrooted_copy(
+            branch_attrs={"length", "support", "edge_ref"}, deep=True
+        )
+        self.assertIs(cp_d.find("a").partner, cp_d.find("b"))
+        self.assertIs(cp_d.find("b").partner, cp_d.find("a"))
+        self.assertIs(cp_d.find("a").links[0], cp_d.find("b"))
+        self.assertIs(cp_d.find("a").links[1], cp_d)
+        self.assertIs(cp_d.find("root").edge_ref, cp_d.find("a"))
 
     def test_unrooted_move(self):
         t = TreeNode.read(["(((a:1,b:1)c:1,(d:1,e:1)f:2)g:0.5,(h:1,i:1)j:0.5)k;"])
