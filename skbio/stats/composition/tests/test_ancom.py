@@ -10,6 +10,7 @@ from unittest import TestCase, main
 from copy import deepcopy
 
 import numpy as np
+import numpy.testing as npt
 from numpy.random import normal
 import pandas as pd
 import pandas.testing as pdt
@@ -517,6 +518,31 @@ class AncomTests(TestCase):
             result = ancom(self.table1, self.cats1, p_adjust=method,
                            sig_test='mannwhitneyu')
             assert_data_frame_almost_equal(result[0], exp)
+
+    def test_ancom_p_adjust_family(self):
+        # Each feature is tested against the other m - 1 features, and the p-values
+        # of these m - 1 log ratios form the family of the multiple testing
+        # correction.
+        from statsmodels.stats.multitest import multipletests
+        rng = np.random.default_rng(0)
+        n, m = 20, 12
+        mat = rng.poisson(rng.gamma(2, 10, size=m), size=(n, m)) + 1.0
+        cats = pd.Series(np.repeat(["a", "b"], n // 2))
+        mat[n // 2:, :3] *= rng.uniform(1.8, 2.6, size=3)
+        mat[n // 2:, 3:5] *= 1.5
+        logs = np.log(mat)
+        grp = cats.to_numpy()
+        for method, sm_method in [
+            ("holm", "holm"), ("bh", "fdr_bh"), ("bonferroni", "bonferroni")
+        ]:
+            exp = []
+            for i in range(m):
+                pvals = [f_oneway(*[logs[grp == g, i] - logs[grp == g, j]
+                                    for g in ("a", "b")]).pvalue
+                         for j in range(m) if j != i]
+                exp.append((multipletests(pvals, method=sm_method)[1] < 0.05).sum())
+            obs = ancom(pd.DataFrame(mat), cats, p_adjust=method)[0]["W"]
+            npt.assert_array_equal(obs.to_numpy(), exp)
 
     def test_ancom_alternative_test(self):
         result = ancom(self.table1, self.cats1, p_adjust=None,

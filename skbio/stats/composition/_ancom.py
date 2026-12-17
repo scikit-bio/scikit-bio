@@ -417,8 +417,11 @@ def _log_compare(matrix, labels, n, test):
     _, pvals = test(*log_ratios)
 
     # populate p-value matrix
+    # The diagonal (a feature against itself) is not a test. It is set to NaN, which
+    # multiple testing correction omits, so that each feature's family consists of its
+    # m - 1 log ratios.
     pval_mat = np.empty((m, m))
     pval_mat[ii, jj] = pval_mat[jj, ii] = pvals
-    np.fill_diagonal(pval_mat, 0)
+    np.fill_diagonal(pval_mat, np.nan)
 
     return pval_mat
