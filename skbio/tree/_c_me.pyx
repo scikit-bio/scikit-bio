@@ -2835,10 +2835,12 @@ def _swap_branches(
     implemented.
 
     For FastNNI (OLS framework), provide `tacts`. For BNNI (balanced framework),
-    provide `sizes` and `deeps`. Callers must supply either `tacts` or `sizes`
-    (exclusively); inputs are not validated at runtime.
+    provide `sizes` and `deeps`. Exactly one of `tacts` or `sizes` must be provided.
 
     """
+    if (tacts is None) == (sizes is None):
+        raise ValueError("Must specify either `tacts` or `sizes`, not both or neither.")
+
     cdef Py_ssize_t* t_row = &tree[target, 0]
     cdef Py_ssize_t child = t_row[side]
     cdef Py_ssize_t other = t_row[1 - side]

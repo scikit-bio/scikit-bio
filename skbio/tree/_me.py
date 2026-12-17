@@ -1399,19 +1399,20 @@ def _prepare_dm(dm):
     if dm._flags["CONDENSED"]:
         dm = DistanceMatrix(dm)
     data = dm.data
-    if not data.flags.c_contiguous:
+    if (
+        isinstance(data, np.ndarray)
+        and data.flags.f_contiguous
+        and not data.flags.c_contiguous
+    ):
         # DistanceMatrix is symmetric, so a Fortran-contiguous array can be transposed
-        # zero-copy into a C-contiguous view; arbitrary strided views fall back to copy.
-        if data.flags.f_contiguous:
-            data = data.T
-        else:
-            data = np.ascontiguousarray(data)
-    return data
+        # zero-copy into a C-contiguous view.
+        return data.T
+    return np.ascontiguousarray(data)
 
 
 def _parse_parallel(parallel, factor):
     """Validate and normalize parallelization parameters to Python ints."""
-    if isinstance(parallel, bool):
+    if isinstance(parallel, (bool, np.bool_)):
         par = 1 if parallel else 0
     else:
         par = operator.index(parallel)

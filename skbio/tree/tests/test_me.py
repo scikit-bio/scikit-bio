@@ -1263,13 +1263,40 @@ class MeTests(TestCase):
         self.assertTrue(arr_s.flags.c_contiguous)
         npt.assert_array_equal(arr_s, self.dm2)
 
-        # _parse_parallel normalizes NumPy fixed-width scalars to plain Python ints
+        # non-NumPy array-like backing (without `.flags`, e.g., Dask) converts cleanly
+        class _ForeignDM:
+            _flags = {"CONDENSED": False}
+
+            def __init__(self, arr):
+                self.data = arr.tolist()
+
+        arr_foreign = _prepare_dm(_ForeignDM(self.dm2))
+        self.assertTrue(arr_foreign.flags.c_contiguous)
+        npt.assert_array_equal(arr_foreign, self.dm2)
+
+        # _parse_parallel normalizes NumPy scalars (int and bool_) to plain Python ints
         _, par, fac = _parse_parallel(np.int8(100), np.uint8(16))
         self.assertIs(type(par), int)
         self.assertIs(type(fac), int)
         self.assertEqual((par, fac), (100, 16))
         self.assertEqual(_parse_parallel(True, 4)[1], 1)
         self.assertEqual(_parse_parallel(False, 4)[1], 0)
+        self.assertEqual(_parse_parallel(np.bool_(True), 4)[1], 1)
+        self.assertEqual(_parse_parallel(np.bool_(False), 4)[1], 0)
+
+        # _swap_branches rejects neither/both of `tacts` and `sizes` without mutating
+        tree_orig = self.tree1.copy()
+        tree_chk = tree_orig.copy()
+        stk = np.zeros(tree_chk.shape[0], dtype=int)
+        with self.assertRaises(ValueError):
+            _swap_branches(2, 0, tree_chk, self.preodr1, self.preidx1, stk)
+        npt.assert_array_equal(tree_chk, tree_orig)
+        with self.assertRaises(ValueError):
+            _swap_branches(
+                2, 0, tree_chk, self.preodr1, self.preidx1, stk,
+                tacts=self.tacts1, sizes=self.sizes1,
+            )
+        npt.assert_array_equal(tree_chk, tree_orig)
 
         with self.assertRaises(ValueError):
             _parse_parallel(10, 0)
