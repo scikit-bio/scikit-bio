@@ -12,6 +12,7 @@ import numpy as np
 import numpy.testing as npt
 
 from skbio.stats.distance._utils import (
+    _as_c_contiguous_symmetric,
     is_symmetric_and_hollow,
     is_symmetric,
     is_hollow,
@@ -140,6 +141,42 @@ class UtilsTests(TestCase):
         obs = distmat_reorder_condensed(mat, [2, 1, 2])
         exp = np.array([4, 0, 4]).astype(float)
         npt.assert_array_equal(obs, exp)
+
+    def test_as_c_contiguous_symmetric(self):
+        mat = np.array([
+            [0.0, 1.0, 2.0],
+            [1.0, 0.0, 3.0],
+            [2.0, 3.0, 0.0],
+        ])
+        res_c = _as_c_contiguous_symmetric(mat)
+        self.assertIs(res_c, mat)
+
+        f_mat = np.asfortranarray(mat)
+        res_f = _as_c_contiguous_symmetric(f_mat)
+        self.assertTrue(res_f.flags.c_contiguous)
+        self.assertTrue(np.shares_memory(f_mat, res_f))
+        npt.assert_array_equal(res_f, mat)
+
+        buf = np.zeros((6, 6))
+        buf[::2, ::2] = mat
+        res_s = _as_c_contiguous_symmetric(buf[::2, ::2])
+        self.assertTrue(res_s.flags.c_contiguous)
+        npt.assert_array_equal(res_s, mat)
+
+        c1d_buf = np.zeros(6)
+        c1d_buf[::2] = [1.0, 2.0, 3.0]
+        res_1d = _as_c_contiguous_symmetric(c1d_buf[::2])
+        self.assertTrue(res_1d.flags.c_contiguous)
+        npt.assert_array_equal(res_1d, [1.0, 2.0, 3.0])
+
+        # Asymmetric F-contiguous still fails symmetry check accurately
+        asym_f = np.asfortranarray([
+            [0.0, 1.0, 3.0],
+            [2.0, 0.0, 5.0],
+            [4.0, 6.0, 0.0],
+        ])
+        self.assertListEqual(is_symmetric_and_hollow(asym_f), [False, True])
+        self.assertListEqual(is_symmetric_and_hollow(buf[::2, ::2]), [True, True])
 
 
 if __name__ == '__main__':

@@ -1426,6 +1426,100 @@ class DistanceMatrixTestBase(PairwiseMatrixTestData):
         self.assertTrue(obs.data.flags.writeable)
         obs.permute(condensed=True, seed=0)  # exercises distmat_reorder_condensed
 
+    def test_init_preserves_writable_non_c_contiguous_layout(self):
+        import gc
+        import os
+        import tempfile
+
+        base = np.array(
+            [
+                [0.0, 1.0, 2.0, 3.0],
+                [1.0, 0.0, 4.0, 5.0],
+                [2.0, 4.0, 0.0, 6.0],
+                [3.0, 5.0, 6.0, 0.0],
+            ],
+            dtype=np.float64,
+        )
+        ids = ["a", "b", "c", "d"]
+        dm_c = self.matobj(base, ids)
+
+        # Fortran-contiguous writable array (both validate=True and False)
+        f_arr = np.asfortranarray(base)
+        for validate in (True, False):
+            dm_f = self.matobj(f_arr, ids, validate=validate)
+            self.assertTrue(np.shares_memory(f_arr, dm_f.data))
+            self.assertTrue(dm_f.data.flags.f_contiguous)
+            self.assertEqual(dm_f, dm_c)
+            self.assertEqual(dm_f.permute(seed=0), dm_c.permute(seed=0))
+            npt.assert_array_equal(
+                dm_f.permute(condensed=True, seed=0),
+                dm_c.permute(condensed=True, seed=0),
+            )
+            self.assertEqual(
+                dm_f.filter(["c", "a", "d"]),
+                dm_c.filter(["c", "a", "d"]),
+            )
+
+        # Non-contiguous strided 2-D view
+        buf = np.zeros((8, 8), dtype=np.float64)
+        buf[::2, ::2] = base
+        strided = buf[::2, ::2]
+        dm_s = self.matobj(strided, ids)
+        self.assertTrue(np.shares_memory(strided, dm_s.data))
+        self.assertFalse(dm_s.data.flags.c_contiguous)
+        self.assertFalse(dm_s.data.flags.f_contiguous)
+        self.assertEqual(dm_s, dm_c)
+        self.assertEqual(dm_s.permute(seed=0), dm_c.permute(seed=0))
+        self.assertEqual(
+            dm_s.filter(["c", "a", "d"]),
+            dm_c.filter(["c", "a", "d"]),
+        )
+
+        # Non-contiguous strided 1-D condensed view
+        c_buf = np.zeros(12, dtype=np.float64)
+        c_buf[::2] = dm_c.condensed_form()
+        strided_1d = c_buf[::2]
+        dm_1d = self.matobj(strided_1d, ids, condensed=True)
+        dm_c1d = self.matobj(dm_c.condensed_form(), ids, condensed=True)
+        self.assertTrue(np.shares_memory(strided_1d, dm_1d.data))
+        self.assertFalse(dm_1d.data.flags.c_contiguous)
+        self.assertEqual(dm_1d, dm_c1d)
+        npt.assert_array_equal(dm_1d.redundant_form(), base)
+        self.assertEqual(dm_1d.permute(seed=0), dm_c1d.permute(seed=0))
+        self.assertEqual(
+            dm_1d.filter(["c", "a", "d"]),
+            dm_c1d.filter(["c", "a", "d"]),
+        )
+
+        # Writable Fortran-order memmap
+        with tempfile.TemporaryDirectory() as td:
+            mm_path = os.path.join(td, "dm.dat")
+            mm = np.memmap(
+                mm_path, dtype=np.float64, mode="w+", shape=(4, 4), order="F"
+            )
+            mm[:] = f_arr
+            mm.flush()
+            dm_mm = self.matobj(mm, ids)
+            try:
+                self.assertTrue(np.shares_memory(mm, dm_mm.data))
+                self.assertTrue(dm_mm.data.flags.f_contiguous)
+                self.assertEqual(dm_mm, dm_c)
+            finally:
+                mmap_obj = mm._mmap
+                del dm_mm, mm
+                gc.collect()
+                if mmap_obj is not None:
+                    mmap_obj.close()
+
+        # Asymmetric F-contiguous PairwiseMatrix.filter must not transpose
+        asym_f = np.asfortranarray(
+            np.array([[0.0, 1.0, 2.0], [9.0, 0.0, 3.0], [8.0, 7.0, 0.0]])
+        )
+        pm = PairwiseMatrix(asym_f, ["a", "b", "c"])
+        pm_filt = pm.filter(["a", "b"])
+        self.assertEqual(pm_filt["a", "b"], 1.0)
+        self.assertEqual(pm_filt["b", "a"], 9.0)
+
     def test_matrix_from_matrix(self):
         # distance from distance
         sm = DistanceMatrix(self.dm_3x3)
