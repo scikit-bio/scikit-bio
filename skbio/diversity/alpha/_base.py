@@ -1049,6 +1049,11 @@ def pielou_e(counts, base=None):
     float
         Pielou's evenness index.
 
+    Raises
+    ------
+    ValueError
+        If ``base`` is not positive or is equal to 1.
+
     See Also
     --------
     shannon
@@ -1260,6 +1265,11 @@ def shannon(counts, base=None, exp=False):
     float
         Shannon's diversity index.
 
+    Raises
+    ------
+    ValueError
+        If ``base`` is not positive or is equal to 1 (when ``exp`` is False).
+
     Notes
     -----
     Shannon index (i.e., entropy) was originally proposed in [1]_. The
@@ -1284,6 +1294,8 @@ def shannon(counts, base=None, exp=False):
     else:
         H = _entropy(probs)
         if base is not None:
+            if not np.isfinite(base) or base <= 0 or base == 1:
+                raise ValueError("Logarithm base must be positive and not equal to 1.")
             H /= np.log(base)
         return H
 

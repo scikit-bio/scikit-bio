@@ -355,6 +355,19 @@ class BaseTests(TestCase):
         self.assertEqual(pielou_e([5]), 1)
         self.assertTrue(np.isnan(pielou_e([0, 0])))
 
+        # Early returns do not evaluate base
+        self.assertEqual(pielou_e([5], base=0), 1.0)
+        self.assertTrue(np.isnan(pielou_e([0, 0], base=0)))
+        self.assertTrue(np.isnan(pielou_e([], base=-2)))
+
+        # Invalid logarithm bases
+        for base in (0, 1, 1.0, -2, np.nan, np.inf, -np.inf):
+            with self.assertRaisesRegex(
+                ValueError,
+                "Logarithm base must be positive and not equal to 1.",
+            ):
+                pielou_e([1, 2, 3], base=base)
+
     def test_renyi(self):
         orders = [0, 0.5, 1, 2, 10, np.inf]
 
@@ -414,6 +427,21 @@ class BaseTests(TestCase):
 
         # Equally abundant taxa, exp(H) = # taxa
         self.assertAlmostEqual(shannon([5, 5, 5], exp=True), 3.0)
+
+        # exp=True is independent of base and does not validate base
+        self.assertAlmostEqual(shannon([1, 2, 3, 4], base=0, exp=True), 3.596115467)
+        self.assertAlmostEqual(shannon([1, 2, 3, 4], base=-2, exp=True), 3.596115467)
+
+        # Valid fractional base between 0 and 1
+        self.assertAlmostEqual(shannon([5, 5], base=0.5), -1.0)
+
+        # Invalid logarithm bases
+        for base in (0, 1, 1.0, -2, np.nan, np.inf, -np.inf):
+            with self.assertRaisesRegex(
+                ValueError,
+                "Logarithm base must be positive and not equal to 1.",
+            ):
+                shannon([1, 2, 3], base=base)
 
     def test_simpson(self):
         self.assertAlmostEqual(simpson(np.array([1, 0, 2, 5, 2])), 0.66)
