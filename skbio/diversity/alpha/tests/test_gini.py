@@ -44,6 +44,28 @@ class GiniTests(TestCase):
         with self.assertRaises(ValueError):
             gini_index([1.0, -3.1, 4.5])
 
+    def test_gini_index_empty(self):
+        # Undefined for a community with no individuals, like other metrics.
+        for method in ('rectangles', 'trapezoids'):
+            self.assertTrue(np.isnan(gini_index([], method)))
+            self.assertTrue(np.isnan(gini_index([0, 0, 0], method)))
+            self.assertTrue(np.isnan(gini_index([0.0], method)))
+
+    def test_gini_index_ignores_zeros(self):
+        for method in ('rectangles', 'trapezoids'):
+            self.assertAlmostEqual(gini_index([0, 0, 5], method),
+                                   gini_index([5], method))
+            self.assertAlmostEqual(gini_index([0, 1, 0, 3], method),
+                                   gini_index([1, 3], method))
+
+    def test_gini_index_invalid_method(self):
+        for counts in ([], [0], [1, 3]):
+            with self.assertRaises(ValueError):
+                gini_index(counts, 'brofist')
+
+    def test_gini_index_data_alias(self):
+        self.assertAlmostEqual(gini_index(data=[1, 3]), gini_index([1, 3]))
+
     def test_lorenz_curve(self):
         npt.assert_allclose(_lorenz_curve(self.data),
                                       self.lorenz_curve_points)
