@@ -155,6 +155,7 @@ from ._c_me import (
     _ols_corner_swaps,
     _bal_all_swaps,
     _spr_apply,
+    _reindex_preorder,
     _bal_spr_search,
     _ols_spr_search,
     _get_num_threads,
@@ -1671,10 +1672,10 @@ def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4)
     # Node counts (`sizes` for balanced) or taxon counts (`tacts` for OLS).
     counts = np.empty(n, dtype=int)
     adm = np.empty(_cond_n(n), dtype=dtype)
+    index = np.empty(n, dtype=int)
+    tmp_tree = np.empty_like(tree)
 
     if use_par:
-        arange_n = np.arange(n, dtype=int)
-        index = np.empty(n, dtype=int)
         clades = np.empty(n, dtype=int)
         chunks = np.empty(n + 1, dtype=int)
         roots = np.empty(n, dtype=int)
@@ -1684,7 +1685,6 @@ def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4)
         if balanced:
             _calc_sizes(n, tree, order, counts)
             if use_par:
-                index[order] = arange_n
                 iroo, nchu, iskel = _clade_chunk(
                     n, order, counts, threads * factor, clades, chunks, roots, skel
                 )
@@ -1698,7 +1698,6 @@ def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4)
         else:
             _calc_tacts(n, tree, order, counts)
             if use_par:
-                index[order] = arange_n
                 iroo, nchu, iskel = _clade_chunk(
                     n, order, counts, threads * factor, clades, chunks, roots, skel,
                     True,
@@ -1711,6 +1710,9 @@ def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4)
                 _avgdist_matrix(adm, dm, tree, order, counts)
             _ols_lengths(lens, adm, tree, counts)
 
+    # Ensure node IDs match preorder (`order[i] == index[i] == i`) before building
+    # `adm`; this improves clade cache locality and satisfies `_bal_spr_search`.
+    _reindex_preorder(tree, order, tmp_tree, index)
     _rebuild()
 
     # Fewer than 4 taxa have only one unrooted binary topology (no SPR moves).
@@ -1723,11 +1725,24 @@ def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4)
     stk_nodes = np.empty((n_stk, n), dtype=int)
     stk_daps = np.empty((n_stk, n), dtype=dtype)
     stk_dls = np.empty((n_stk, n), dtype=dtype)
-    if balanced:
-        stk_ws = np.empty((n_stk, n), dtype=dtype)
     best_dls = np.empty(n, dtype=dtype)
     best_dirs = np.empty(n, dtype=int)
     best_regs = np.empty(n, dtype=int)
+    if balanced:
+        int_nodes = np.empty(n, dtype=int)
+        dv1_sub = np.empty(n, dtype=dtype)
+        dv2_sub = np.empty(n, dtype=dtype)
+        row_0 = np.empty(n, dtype=dtype)
+        rows_l = np.empty((n_stk, n), dtype=dtype)
+        rows_r = np.empty((n_stk, n), dtype=dtype)
+        stk_ws = np.empty((n_stk, n), dtype=dtype)
+        best_prunes = np.empty(n, dtype=int)
+    else:
+        dc12 = np.empty(n, dtype=dtype)
+        na_dv1 = np.empty(n, dtype=dtype)
+        na_dv2 = np.empty(n, dtype=dtype)
+        inv_den = np.empty(n, dtype=np.float64)
+        rows_p = np.empty((n_stk, n), dtype=dtype)
 
     # Pre-allocated rollback buffers to guarantee strict tree-length decrease under
     # floating-point rounding (e.g., when `tol=0` or in `float32`).
@@ -1738,12 +1753,14 @@ def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4)
     while True:
         if balanced:
             dl, prune, pdir, regraft = _bal_spr_search(
-                adm, tree, stk_nodes, stk_daps, stk_dls, stk_ws,
-                best_dls, best_dirs, best_regs, use_par,
+                adm, tree, int_nodes, dv1_sub, dv2_sub, row_0, rows_l, rows_r,
+                stk_nodes, stk_daps, stk_dls, stk_ws,
+                best_dls, best_prunes, best_dirs, best_regs, use_par,
             )
         else:
             dl, prune, pdir, regraft = _ols_spr_search(
-                adm, tree, counts, stk_nodes, stk_daps, stk_dls,
+                adm, tree, counts, dc12, na_dv1, na_dv2, inv_den, rows_p,
+                stk_nodes, stk_daps, stk_dls,
                 best_dls, best_dirs, best_regs, use_par,
             )
 
@@ -1753,6 +1770,7 @@ def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4)
         np.copyto(prev_tree, tree)
         np.copyto(prev_lens, lens)
         _spr_apply(prune, pdir, regraft, tree, order, stack)
+        _reindex_preorder(tree, order, tmp_tree, index)
         _rebuild()
         new_L = float(lens.sum(dtype=np.float64))
         if new_L >= best_L:

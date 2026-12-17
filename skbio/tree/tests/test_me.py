@@ -64,6 +64,7 @@ from skbio.tree._c_me import (
     _ols_corner_swaps,
     _bal_all_swaps,
     _spr_apply,
+    _reindex_preorder,
     _bal_spr_search,
     _ols_spr_search,
     _get_num_threads,
@@ -2758,9 +2759,12 @@ class MeTests(TestCase):
         nc = _cond_n(n)
         stack = np.empty(n, dtype=int)
 
-        # Apply one move first so node IDs are no longer in preorder.
+        # Apply one move and reindex into preorder (verifying _reindex_preorder).
         _spr_apply(4, 0, 10, tree, order, stack)
         _check_tree(tree)
+        _reindex_preorder(tree, order, np.empty_like(tree), np.empty(n, dtype=int))
+        _check_tree(tree)
+        npt.assert_array_equal(order, np.arange(n))
 
         # Enumerate all valid directed SPR moves on `tree`.
         desc = {}
@@ -2819,28 +2823,43 @@ class MeTests(TestCase):
                 bf_b = min(bf_b, lb1 - lb0)
                 bf_o = min(bf_o, lo1 - lo0)
 
+            int_nodes = np.empty(n, dtype=int)
+            dv1_sub = np.empty(n, dtype=dtype)
+            dv2_sub = np.empty(n, dtype=dtype)
+            row_0 = np.empty(n, dtype=dtype)
+            rows_l = np.empty((threads, n), dtype=dtype)
+            rows_r = np.empty((threads, n), dtype=dtype)
             stk_n = np.empty((threads, n), dtype=int)
             stk_d = np.empty((threads, n), dtype=dtype)
             stk_l = np.empty((threads, n), dtype=dtype)
             stk_w = np.empty((threads, n), dtype=dtype)
             bdls = np.empty(n, dtype=dtype)
+            bprunes = np.empty(n, dtype=int)
             bdirs = np.empty(n, dtype=int)
             bregs = np.empty(n, dtype=int)
 
             res_bs = _bal_spr_search(
-                adm_b, tree, stk_n, stk_d, stk_l, stk_w, bdls, bdirs, bregs, False
+                adm_b, tree, int_nodes, dv1_sub, dv2_sub, row_0, rows_l, rows_r,
+                stk_n, stk_d, stk_l, stk_w, bdls, bprunes, bdirs, bregs, False,
             )
             res_bp = _bal_spr_search(
-                adm_b, tree, stk_n, stk_d, stk_l, stk_w, bdls, bdirs, bregs, True
+                adm_b, tree, int_nodes, dv1_sub, dv2_sub, row_0, rows_l, rows_r,
+                stk_n, stk_d, stk_l, stk_w, bdls, bprunes, bdirs, bregs, True,
             )
             self.assertEqual(res_bs, res_bp)
             self.assertAlmostEqual(res_bs[0], bf_b, delta=atol)
 
+            dc12 = np.empty(n, dtype=dtype)
+            na_dv1 = np.empty(n, dtype=dtype)
+            na_dv2 = np.empty(n, dtype=dtype)
+            inv_den = np.empty(n, dtype=np.float64)
             res_os = _ols_spr_search(
-                adm_o, tree, tacts, stk_n, stk_d, stk_l, bdls, bdirs, bregs, False
+                adm_o, tree, tacts, dc12, na_dv1, na_dv2, inv_den, rows_l,
+                stk_n, stk_d, stk_l, bdls, bdirs, bregs, False,
             )
             res_op = _ols_spr_search(
-                adm_o, tree, tacts, stk_n, stk_d, stk_l, bdls, bdirs, bregs, True
+                adm_o, tree, tacts, dc12, na_dv1, na_dv2, inv_den, rows_l,
+                stk_n, stk_d, stk_l, bdls, bdirs, bregs, True,
             )
             self.assertEqual(res_os, res_op)
             self.assertAlmostEqual(res_os[0], bf_o, delta=atol)

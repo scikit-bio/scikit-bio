@@ -3617,38 +3617,122 @@ def _spr_apply(
     _preorder(order, tree, stack)
 
 
-cdef inline void _bal_spr_down(
-    Py_ssize_t p,
-    Py_ssize_t off_p,
-    Py_ssize_t s0,
+def _reindex_preorder(
+    Py_ssize_t[:, ::1] tree,
+    Py_ssize_t[::1] order,
+    Py_ssize_t[:, ::1] tmp_tree,
+    Py_ssize_t[::1] index,
+):
+    r"""Renumber node IDs of ``tree`` in place to match preorder traversal.
+
+    After this O(n) pass, ``order[i] == i`` and ``index[i] == i`` for all ``i``,
+    every clade spans a contiguous range of node IDs ``[u, u + size - 1]``, and
+    every ancestor has a strictly smaller node ID than its descendants.
+
+    """
+    cdef Py_ssize_t n = tree.shape[0]
+    cdef Py_ssize_t i, old, lft
+
+    for i in range(n):
+        index[order[i]] = i
+
+    for i in range(n):
+        old = order[i]
+        lft = tree[old, 0]
+        if lft:
+            tmp_tree[i, 0] = index[lft]
+            tmp_tree[i, 1] = index[tree[old, 1]]
+        else:
+            tmp_tree[i, 0] = 0
+            tmp_tree[i, 1] = tree[old, 1]
+        tmp_tree[i, 2] = index[tree[old, 2]]
+        tmp_tree[i, 3] = index[tree[old, 3]]
+
+    memcpy(&tree[0, 0], &tmp_tree[0, 0], n * 4 * sizeof(Py_ssize_t))
+    for i in range(n):
+        order[i] = i
+        index[i] = i
+
+
+cdef inline void _extract_one_row(
+    Py_ssize_t u,
+    Py_ssize_t n,
+    floating* adm_0,
+    floating* row_u,
+) noexcept nogil:
+    """Extract full row ``u`` of condensed ``adm`` into contiguous ``row_u``."""
+    cdef Py_ssize_t c, off = -1, step = n - 2
+    for c in range(u):
+        row_u[c] = adm_0[off + u]
+        off += step
+        step -= 1
+    if u + 1 < n:
+        memcpy(&row_u[u + 1], &adm_0[off + u + 1], (n - u - 1) * sizeof(floating))
+
+
+cdef inline void _extract_two_rows(
+    Py_ssize_t lft,
+    Py_ssize_t rgt,
+    Py_ssize_t n,
+    floating* adm_0,
+    floating* row_l,
+    floating* row_r,
+) noexcept nogil:
+    """Extract sibling rows ``lft`` and ``rgt`` (``0 < lft < rgt < n``) in one pass."""
+    cdef Py_ssize_t c, off = -1, step = n - 2, off_l, off_r
+    for c in range(lft):
+        row_l[c] = adm_0[off + lft]
+        row_r[c] = adm_0[off + rgt]
+        off += step
+        step -= 1
+    off_l = off
+    row_r[lft] = adm_0[off_l + rgt]
+    off += step
+    step -= 1
+    for c in range(lft + 1, rgt):
+        row_r[c] = adm_0[off + rgt]
+        off += step
+        step -= 1
+    off_r = off
+    memcpy(&row_l[lft + 1], &adm_0[off_l + lft + 1], (n - lft - 1) * sizeof(floating))
+    if rgt + 1 < n:
+        memcpy(
+            &row_r[rgt + 1], &adm_0[off_r + rgt + 1], (n - rgt - 1) * sizeof(floating)
+        )
+
+
+cdef inline void _bal_spr_down_row(
     Py_ssize_t start,
+    floating* row_p,
+    floating* row_s0,
+    floating* dv1_sub,
+    floating* dv2_sub,
     floating d_ap_init,
     floating dl_init,
     floating w_init,
+    Py_ssize_t prune,
     Py_ssize_t prune_dir,
-    Py_ssize_t n2,
-    floating* adm_0,
     Py_ssize_t* tree_0,
     Py_ssize_t* stk_node,
     floating* stk_dap,
     floating* stk_dl,
     floating* stk_w,
     floating* best_dl,
+    Py_ssize_t* best_prune,
     Py_ssize_t* best_dir,
     Py_ssize_t* best_reg,
 ) noexcept nogil:
-    """Evaluate balanced SPR regraft branches downward from internal node `start`.
+    """Evaluate balanced SPR regraft branches downward using L2-cached row buffers.
 
     Tracks ``4 * delta_L`` incrementally (omitting the constant 0.25 factor until final
-    selection) using an explicit stack to avoid recursion.
+    selection) using precomputed ``dv1_sub``/``dv2_sub`` and contiguous row buffers,
+    eliminating all condensed-matrix indexing inside the DFS loop.
 
     """
     cdef Py_ssize_t sp = 1
-    cdef Py_ssize_t v, c1, c2, off_v
-    cdef Py_ssize_t off_s0 = _adm_off(s0, n2)
-    cdef floating d_ap, dl, w, w_next
-    cdef floating d_p_c1, d_p_c2, d_c1_c2, d_v_c1, d_v_c2, d_s0_c1, d_s0_c2
-    cdef floating d_as, dl1, dl2
+    cdef Py_ssize_t v, c1, c2
+    cdef floating d_ap, dl, w, w_next, base
+    cdef floating d_p_c1, d_p_c2, dl1, dl2
     cdef floating half = <floating>0.5
 
     stk_node[0] = start
@@ -3665,29 +3749,23 @@ cdef inline void _bal_spr_down(
 
         c1 = tree_0[v * 4]
         c2 = tree_0[v * 4 + 1]
-        off_v = _adm_off(v, n2)
-
-        d_p_c1 = adm_0[_adm_idx(p, off_p, c1, n2)]
-        d_p_c2 = adm_0[_adm_idx(p, off_p, c2, n2)]
-        d_c1_c2 = _get_adm(adm_0, n2, c1, c2)
-        d_v_c1 = adm_0[_adm_idx(v, off_v, c1, n2)]
-        d_v_c2 = adm_0[_adm_idx(v, off_v, c2, n2)]
-        d_s0_c1 = adm_0[_adm_idx(s0, off_s0, c1, n2)]
-        d_s0_c2 = adm_0[_adm_idx(s0, off_s0, c2, n2)]
+        d_p_c1 = row_p[c1]
+        d_p_c2 = row_p[c2]
+        base = dl - d_ap
 
         # Step into left child c1 (side subtree c2).
-        d_as = d_v_c2 + w * (d_s0_c2 - d_p_c2)
-        dl1 = dl + (d_as + d_p_c1) - (d_ap + d_c1_c2)
+        dl1 = base + dv2_sub[v] + d_p_c1 + w * (row_s0[c2] - d_p_c2)
         if dl1 < best_dl[0]:
             best_dl[0] = dl1
+            best_prune[0] = prune
             best_dir[0] = prune_dir
             best_reg[0] = c1
 
         # Step into right child c2 (side subtree c1).
-        d_as = d_v_c1 + w * (d_s0_c1 - d_p_c1)
-        dl2 = dl + (d_as + d_p_c2) - (d_ap + d_c1_c2)
+        dl2 = base + dv1_sub[v] + d_p_c2 + w * (row_s0[c1] - d_p_c1)
         if dl2 < best_dl[0]:
             best_dl[0] = dl2
+            best_prune[0] = prune
             best_dir[0] = prune_dir
             best_reg[0] = c2
 
@@ -3707,24 +3785,102 @@ cdef inline void _bal_spr_down(
             sp += 1
 
 
+cdef inline void _bal_spr_spine(
+    Py_ssize_t prune,
+    Py_ssize_t par,
+    floating d_ap_init,
+    floating* row_p,
+    floating* row_s0,
+    floating* dv1_sub,
+    floating* dv2_sub,
+    Py_ssize_t n2,
+    floating* adm_0,
+    Py_ssize_t* tree_0,
+    Py_ssize_t* stk_node,
+    floating* stk_dap,
+    floating* stk_dl,
+    floating* stk_w,
+    floating* best_dl,
+    Py_ssize_t* best_prune,
+    Py_ssize_t* best_dir,
+    Py_ssize_t* best_reg,
+) noexcept nogil:
+    """Walk up the spine from ``par`` to root 0 for down-pruned subtree ``prune``."""
+    cdef Py_ssize_t prev = par, v, cousin, off_v
+    cdef floating d_ap = d_ap_init, dl = <floating>0.0, w = <floating>0.5
+    cdef floating half = <floating>0.5
+    cdef floating d_p_v, d_p_c, d_v_c, d_prev_v, d_prev_c, base, dl_c
+
+    while True:
+        v = tree_0[prev * 4 + 2]
+        cousin = tree_0[prev * 4 + 3]
+        off_v = _adm_off(v, n2)
+
+        d_p_v = row_p[v]
+        d_p_c = row_p[cousin]
+        d_v_c = adm_0[off_v + cousin]
+        d_prev_v = adm_0[off_v + prev]
+        d_prev_c = _get_adm(adm_0, n2, prev, cousin)
+        base = dl - d_ap - d_v_c
+
+        # Choice 1: turn into cousin branch (side subtree v^U).
+        dl_c = base + d_prev_v + d_p_c + w * (row_s0[v] - d_p_v)
+        if dl_c < best_dl[0]:
+            best_dl[0] = dl_c
+            best_prune[0] = prune
+            best_dir[0] = 0
+            best_reg[0] = cousin
+        if tree_0[cousin * 4]:
+            _bal_spr_down_row(
+                cousin, row_p, row_s0, dv1_sub, dv2_sub,
+                half * (d_ap + d_p_v), dl_c, half * w,
+                prune, 0, tree_0, stk_node, stk_dap, stk_dl, stk_w,
+                best_dl, best_prune, best_dir, best_reg,
+            )
+
+        # Choice 2: continue upward onto branch v (side subtree cousin^L).
+        dl = base + d_prev_c + d_p_v + w * (row_s0[cousin] - d_p_c)
+        if dl < best_dl[0]:
+            best_dl[0] = dl
+            best_prune[0] = prune
+            best_dir[0] = 0
+            best_reg[0] = v
+
+        if v == 0:
+            break
+        d_ap = half * (d_ap + d_p_c)
+        w = half * w
+        prev = v
+
+
 def _bal_spr_search(
     floating[::1] adm,
     Py_ssize_t[:, ::1] tree,
+    Py_ssize_t[::1] int_nodes,
+    floating[::1] dv1_sub,
+    floating[::1] dv2_sub,
+    floating[::1] row_0,
+    floating[:, ::1] rows_l,
+    floating[:, ::1] rows_r,
     Py_ssize_t[:, ::1] stk_nodes,
     floating[:, ::1] stk_daps,
     floating[:, ::1] stk_dls,
     floating[:, ::1] stk_ws,
     floating[::1] best_dls,
+    Py_ssize_t[::1] best_prunes,
     Py_ssize_t[::1] best_dirs,
     Py_ssize_t[::1] best_regs,
     bint parallel=False,
 ):
-    r"""Find the steepest-descent balanced SPR move across the entire tree.
+    r"""Find the steepest-descent balanced SPR move across a preorder-indexed tree.
 
-    Evaluates all directed SPR moves in O(n^2) time without materializing an O(n^2)
-    move-weight matrix. Each pruned node streams its own running best move using
-    per-thread stacks of size O(n), enabling race-free OpenMP parallelization with
-    deterministic tie-breaking.
+    Requires ``tree`` to be indexed in preorder (``order[i] == i``, so every ancestor
+    has a strictly smaller node index than its descendants and ``lft < rgt``). Groups
+    each internal parent ``par`` with its sibling pair ``(lft, rgt)`` to extract
+    ``adm[lft, :]`` and ``adm[rgt, :]`` once into L2-cached row buffers and reuses
+    node-local precomputed differences ``dv1_sub``/``dv2_sub``, reducing ``adm`` DRAM
+    reads from ~3.5 n^2 to ~1.0 n^2 while preserving exact mathematical equivalence
+    and bit-for-bit serial/parallel determinism.
 
     Returns
     -------
@@ -3741,142 +3897,138 @@ def _bal_spr_search(
     """
     cdef Py_ssize_t n = tree.shape[0]
     cdef Py_ssize_t n2 = 2 * n - 3
-    cdef Py_ssize_t p, tid, off_p, par, sib, off_s0, prev, v, cousin, off_v, lft, rgt
-    cdef Py_ssize_t loc_dir, loc_reg
-    cdef floating loc_dl, d_ap, dl, w, d_as, dl_c
-    cdef floating d_p_v, d_p_c, d_v_c, d_prev_v, d_prev_c, d_s0_v, d_s0_c
+    cdef Py_ssize_t i, idx, n_int = 0, par, lft, rgt, off_v, tid
+    cdef Py_ssize_t loc_p, loc_dir, loc_reg
+    cdef floating loc_dl, d_c1_c2
     cdef floating half = <floating>0.5
     cdef floating zero = <floating>0.0
 
     cdef floating* adm_0 = &adm[0]
     cdef Py_ssize_t* tree_0 = &tree[0, 0]
+    cdef Py_ssize_t* int_0 = &int_nodes[0]
+    cdef floating* dv1_0 = &dv1_sub[0]
+    cdef floating* dv2_0 = &dv2_sub[0]
+    cdef floating* r0_0 = &row_0[0]
+    cdef floating* rl_0 = &rows_l[0, 0]
+    cdef floating* rr_0 = &rows_r[0, 0]
     cdef Py_ssize_t* stk_n_0 = &stk_nodes[0, 0]
     cdef floating* stk_d_0 = &stk_daps[0, 0]
     cdef floating* stk_l_0 = &stk_dls[0, 0]
     cdef floating* stk_w_0 = &stk_ws[0, 0]
     cdef Py_ssize_t stk_stride = stk_nodes.shape[1]
+    cdef floating* row_l
+    cdef floating* row_r
+    cdef floating* row_par
     cdef Py_ssize_t* sn
     cdef floating* sd
     cdef floating* sl
     cdef floating* sw
 
-    for p in prange(
-        n,
+    # Copy root row `adm[0, 1..n-1]` so `par == 0` has a valid in-bounds row pointer.
+    memcpy(&r0_0[1], adm_0, (n - 1) * sizeof(floating))
+
+    # Precompute node-local `adm[v, c1] - adm[c1, c2]` and `adm[v, c2] - adm[c1, c2]`
+    # and collect all internal nodes in preorder (`v < c1 < c2`).
+    for i in range(n):
+        lft = tree_0[i * 4]
+        if lft:
+            rgt = tree_0[i * 4 + 1]
+            off_v = _adm_off(i, n2)
+            d_c1_c2 = adm_0[_adm_off(lft, n2) + rgt]
+            dv1_0[i] = adm_0[off_v + lft] - d_c1_c2
+            dv2_0[i] = adm_0[off_v + rgt] - d_c1_c2
+            int_0[n_int] = i
+            n_int += 1
+
+    # Each internal node `par` handles down-prune `lft`, down-prune `rgt`, and
+    # up-prune `par` using the shared extracted rows `row_l` and `row_r` (~2n work
+    # per internal node, providing uniform OpenMP load balance).
+    for idx in prange(
+        n_int,
         nogil=True,
         schedule="dynamic",
         chunksize=8,
         use_threads_if=parallel,
     ):
         tid = _get_thread_num() if parallel else 0
+        row_l = rl_0 + tid * stk_stride
+        row_r = rr_0 + tid * stk_stride
         sn = stk_n_0 + tid * stk_stride
         sd = stk_d_0 + tid * stk_stride
         sl = stk_l_0 + tid * stk_stride
         sw = stk_w_0 + tid * stk_stride
 
+        par = int_0[idx]
+        lft = tree_0[par * 4]
+        rgt = tree_0[par * 4 + 1]
+        _extract_two_rows(lft, rgt, n, adm_0, row_l, row_r)
+        row_par = r0_0 if par == 0 else adm_0 + _adm_off(par, n2)
+
         loc_dl = zero
+        loc_p = 0
         loc_dir = 0
         loc_reg = 0
-        off_p = _adm_off(p, n2)
 
-        # Part 1: Down-prune lower subtree p^L (all non-root nodes).
-        if p > 0:
-            par = tree_0[p * 4 + 2]
-            sib = tree_0[p * 4 + 3]
+        # 1. Down-prune `lft` (into `rgt` clade, then up spine from `par`).
+        if tree_0[rgt * 4]:
+            _bal_spr_down_row(
+                rgt, row_l, row_par, dv1_0, dv2_0,
+                row_par[lft], zero, half, lft, 0,
+                tree_0, sn, sd, sl, sw,
+                &loc_dl, &loc_p, &loc_dir, &loc_reg,
+            )
+        if par != 0:
+            _bal_spr_spine(
+                lft, par, row_l[rgt], row_l, row_r, dv1_0, dv2_0,
+                n2, adm_0, tree_0, sn, sd, sl, sw,
+                &loc_dl, &loc_p, &loc_dir, &loc_reg,
+            )
 
-            # 1a: Slide p^L downward into sibling clade.
-            if tree_0[sib * 4]:
-                _bal_spr_down(
-                    p, off_p, par, sib,
-                    adm_0[_adm_idx(p, off_p, par, n2)],
-                    zero, half, 0, n2, adm_0, tree_0,
-                    sn, sd, sl, sw,
-                    &loc_dl, &loc_dir, &loc_reg,
-                )
+        # 2. Down-prune `rgt` (into `lft` clade, then up spine from `par`).
+        if tree_0[lft * 4]:
+            _bal_spr_down_row(
+                lft, row_r, row_par, dv1_0, dv2_0,
+                row_par[rgt], zero, half, rgt, 0,
+                tree_0, sn, sd, sl, sw,
+                &loc_dl, &loc_p, &loc_dir, &loc_reg,
+            )
+        if par != 0:
+            _bal_spr_spine(
+                rgt, par, row_r[lft], row_r, row_l, dv1_0, dv2_0,
+                n2, adm_0, tree_0, sn, sd, sl, sw,
+                &loc_dl, &loc_p, &loc_dir, &loc_reg,
+            )
 
-            # 1b: Slide p^L upward along the spine toward root 0 and into cousins.
-            if par != 0:
-                off_s0 = _adm_off(sib, n2)
-                d_ap = adm_0[_adm_idx(p, off_p, sib, n2)]
-                dl = zero
-                w = half
-                prev = par
-                while True:
-                    v = tree_0[prev * 4 + 2]
-                    cousin = tree_0[prev * 4 + 3]
-                    off_v = _adm_off(v, n2)
+        # 3. Up-prune `par` (into `lft` and `rgt` clades; `par < c` for all c in clade).
+        if tree_0[lft * 4]:
+            _bal_spr_down_row(
+                lft, row_par, row_r, dv1_0, dv2_0,
+                row_par[rgt], zero, half, par, 1,
+                tree_0, sn, sd, sl, sw,
+                &loc_dl, &loc_p, &loc_dir, &loc_reg,
+            )
+        if tree_0[rgt * 4]:
+            _bal_spr_down_row(
+                rgt, row_par, row_l, dv1_0, dv2_0,
+                row_par[lft], zero, half, par, 1,
+                tree_0, sn, sd, sl, sw,
+                &loc_dl, &loc_p, &loc_dir, &loc_reg,
+            )
 
-                    d_p_v = adm_0[_adm_idx(p, off_p, v, n2)]
-                    d_p_c = adm_0[_adm_idx(p, off_p, cousin, n2)]
-                    d_v_c = adm_0[_adm_idx(v, off_v, cousin, n2)]
-                    d_prev_v = adm_0[_adm_idx(v, off_v, prev, n2)]
-                    d_prev_c = _get_adm(adm_0, n2, prev, cousin)
-                    d_s0_v = adm_0[_adm_idx(sib, off_s0, v, n2)]
-                    d_s0_c = adm_0[_adm_idx(sib, off_s0, cousin, n2)]
+        best_dls[idx] = loc_dl
+        best_prunes[idx] = loc_p
+        best_dirs[idx] = loc_dir
+        best_regs[idx] = loc_reg
 
-                    # Choice 1: turn into cousin branch (side subtree v^U).
-                    d_as = d_prev_v + w * (d_s0_v - d_p_v)
-                    dl_c = dl + (d_as + d_p_c) - (d_ap + d_v_c)
-                    if dl_c < loc_dl:
-                        loc_dl = dl_c
-                        loc_dir = 0
-                        loc_reg = cousin
-                    if tree_0[cousin * 4]:
-                        _bal_spr_down(
-                            p, off_p, sib, cousin,
-                            half * (d_ap + d_p_v),
-                            dl_c, half * w, 0, n2, adm_0, tree_0,
-                            sn, sd, sl, sw,
-                            &loc_dl, &loc_dir, &loc_reg,
-                        )
-
-                    # Choice 2: continue upward onto branch v (side subtree cousin^L).
-                    d_as = d_prev_c + w * (d_s0_c - d_p_c)
-                    dl = dl + (d_as + d_p_v) - (d_ap + d_v_c)
-                    if dl < loc_dl:
-                        loc_dl = dl
-                        loc_dir = 0
-                        loc_reg = v
-
-                    if v == 0:
-                        break
-                    d_ap = half * (d_ap + d_p_c)
-                    w = half * w
-                    prev = v
-
-        # Part 2: Up-prune upper subtree p^U (all internal nodes, including root 0).
-        lft = tree_0[p * 4]
-        if lft:
-            rgt = tree_0[p * 4 + 1]
-            if tree_0[lft * 4]:
-                _bal_spr_down(
-                    p, off_p, rgt, lft,
-                    adm_0[_adm_idx(p, off_p, rgt, n2)],
-                    zero, half, 1, n2, adm_0, tree_0,
-                    sn, sd, sl, sw,
-                    &loc_dl, &loc_dir, &loc_reg,
-                )
-            if tree_0[rgt * 4]:
-                _bal_spr_down(
-                    p, off_p, lft, rgt,
-                    adm_0[_adm_idx(p, off_p, lft, n2)],
-                    zero, half, 1, n2, adm_0, tree_0,
-                    sn, sd, sl, sw,
-                    &loc_dl, &loc_dir, &loc_reg,
-                )
-
-        best_dls[p] = loc_dl
-        best_dirs[p] = loc_dir
-        best_regs[p] = loc_reg
-
-    # Deterministic reduction across all pruned nodes (lowest node index breaks ties).
+    # Deterministic reduction across internal nodes (lowest parent index breaks ties).
     cdef floating g_dl = zero
     cdef Py_ssize_t g_p = 0, g_dir = 0, g_reg = 0
-    for p in range(n):
-        if best_dls[p] < g_dl:
-            g_dl = best_dls[p]
-            g_p = p
-            g_dir = best_dirs[p]
-            g_reg = best_regs[p]
+    for idx in range(n_int):
+        if best_dls[idx] < g_dl:
+            g_dl = best_dls[idx]
+            g_p = best_prunes[idx]
+            g_dir = best_dirs[idx]
+            g_reg = best_regs[idx]
 
     return <floating>0.25 * g_dl, g_p, g_dir, g_reg
 
@@ -3911,92 +4063,98 @@ cdef inline floating _ols_spr_step(
     )
 
 
-cdef inline void _ols_spr_down(
-    Py_ssize_t p,
-    Py_ssize_t off_p,
+cdef inline void _ols_spr_down_row(
     Py_ssize_t n_p,
     Py_ssize_t start,
-    floating d_ap_init,
+    floating* row_p,
+    floating* dc12,
+    floating* na_dv1,
+    floating* na_dv2,
+    double* inv_den,
+    floating sap_init,
     floating dl_init,
     Py_ssize_t prune_dir,
     Py_ssize_t m,
-    Py_ssize_t n2,
-    floating* adm_0,
     Py_ssize_t* tree_0,
     Py_ssize_t* tacts_0,
     Py_ssize_t* stk_node,
-    floating* stk_dap,
+    floating* stk_sap,
     floating* stk_dl,
     floating* best_dl,
     Py_ssize_t* best_dir,
     Py_ssize_t* best_reg,
 ) noexcept nogil:
-    """Evaluate OLS SPR regraft branches downward from internal node `start`.
+    """Evaluate OLS SPR regraft branches downward using L2-cached row buffers.
 
-    Tracks ``2 * delta_L`` incrementally (omitting the constant 0.5 factor until final
-    selection) using an explicit stack to avoid recursion.
+    Carries ``sap = n_as * d_ap`` on the stack to avoid child-push divisions, reuses
+    ``inv_nas = 1 / n_as``, precomputed ``dc12``/``na_dv1``/``na_dv2``/``inv_den``,
+    and the identity ``lam2 = 1 - lam1``, cutting 8 divisions to 3 per internal node.
 
     """
     cdef Py_ssize_t sp = 1
-    cdef Py_ssize_t v, c1, c2, off_v, n_c1, n_c2, n_a_orig, n_as
-    cdef floating d_ap, dl
-    cdef floating d_p_c1, d_p_c2, d_c1_c2, d_v_c1, d_v_c2
-    cdef floating d_as_c1, d_as_c2, dl1, dl2
+    cdef Py_ssize_t v, c1, c2, n_c1, n_c2, n_as
+    cdef double num1, num2
+    cdef floating sap, dl, inv_nas, d_ap, d_p_c1, d_p_c2, d_as_c1, d_as_c2
+    cdef floating s0, s1, s2, lam1, lam2, lamp1, lamp2, dl1, dl2
+    cdef floating one = <floating>1.0
 
     stk_node[0] = start
-    stk_dap[0] = d_ap_init
+    stk_sap[0] = sap_init
     stk_dl[0] = dl_init
 
     while sp:
         sp -= 1
         v = stk_node[sp]
-        d_ap = stk_dap[sp]
+        sap = stk_sap[sp]
         dl = stk_dl[sp]
 
         c1 = tree_0[v * 4]
         c2 = tree_0[v * 4 + 1]
-        off_v = _adm_off(v, n2)
         n_c1 = tacts_0[c1]
         n_c2 = tacts_0[c2]
-        n_a_orig = m - tacts_0[v]
-        n_as = n_a_orig - n_p
+        n_as = m - tacts_0[v] - n_p
+        inv_nas = <floating>(1.0 / <double>n_as)
 
-        d_p_c1 = adm_0[_adm_idx(p, off_p, c1, n2)]
-        d_p_c2 = adm_0[_adm_idx(p, off_p, c2, n2)]
-        d_c1_c2 = _get_adm(adm_0, n2, c1, c2)
-        d_v_c1 = adm_0[_adm_idx(v, off_v, c1, n2)]
-        d_v_c2 = adm_0[_adm_idx(v, off_v, c2, n2)]
+        d_ap = sap * inv_nas
+        d_p_c1 = row_p[c1]
+        d_p_c2 = row_p[c2]
+        d_as_c1 = (na_dv1[v] - n_p * d_p_c1) * inv_nas
+        d_as_c2 = (na_dv2[v] - n_p * d_p_c2) * inv_nas
 
-        d_as_c1 = (n_a_orig * d_v_c1 - n_p * d_p_c1) / n_as
-        d_as_c2 = (n_a_orig * d_v_c2 - n_p * d_p_c2) / n_as
+        s0 = d_ap + dc12[v]
+        s1 = d_as_c2 + d_p_c1
+        s2 = d_as_c1 + d_p_c2
+
+        num1 = <double>(n_as * n_c1 + n_p * n_c2)
+        num2 = <double>(n_as * n_c2 + n_p * n_c1)
+        lam1 = <floating>(num1 * inv_den[v])
+        lam2 = one - lam1
+        lamp1 = <floating>(num1 / <double>((n_as + n_c2) * (n_p + n_c1)))
+        lamp2 = <floating>(num2 / <double>((n_as + n_c1) * (n_p + n_c2)))
 
         # Step into left child c1 (side subtree c2).
-        dl1 = dl + _ols_spr_step(
-            n_as, n_p, n_c2, n_c1, d_ap, d_c1_c2, d_as_c2, d_p_c1, d_as_c1, d_p_c2
-        )
+        dl1 = dl + (lamp1 - one) * s0 - (lam1 - one) * s1 + (lam1 - lamp1) * s2
         if dl1 < best_dl[0]:
             best_dl[0] = dl1
             best_dir[0] = prune_dir
             best_reg[0] = c1
 
         # Step into right child c2 (side subtree c1).
-        dl2 = dl + _ols_spr_step(
-            n_as, n_p, n_c1, n_c2, d_ap, d_c1_c2, d_as_c1, d_p_c2, d_as_c2, d_p_c1
-        )
+        dl2 = dl + (lamp2 - one) * s0 - (lam2 - one) * s2 + (lam2 - lamp2) * s1
         if dl2 < best_dl[0]:
             best_dl[0] = dl2
             best_dir[0] = prune_dir
             best_reg[0] = c2
 
-        # Push internal children (right first so left is visited first).
+        # Push internal children (right first so left is visited first; 0 divisions).
         if tree_0[c2 * 4]:
             stk_node[sp] = c2
-            stk_dap[sp] = (n_as * d_ap + n_c1 * d_p_c1) / (n_as + n_c1)
+            stk_sap[sp] = sap + n_c1 * d_p_c1
             stk_dl[sp] = dl2
             sp += 1
         if tree_0[c1 * 4]:
             stk_node[sp] = c1
-            stk_dap[sp] = (n_as * d_ap + n_c2 * d_p_c2) / (n_as + n_c2)
+            stk_sap[sp] = sap + n_c2 * d_p_c2
             stk_dl[sp] = dl1
             sp += 1
 
@@ -4005,8 +4163,13 @@ def _ols_spr_search(
     floating[::1] adm,
     Py_ssize_t[:, ::1] tree,
     Py_ssize_t[::1] tacts,
+    floating[::1] dc12,
+    floating[::1] na_dv1,
+    floating[::1] na_dv2,
+    double[::1] inv_den,
+    floating[:, ::1] rows_p,
     Py_ssize_t[:, ::1] stk_nodes,
-    floating[:, ::1] stk_daps,
+    floating[:, ::1] stk_saps,
     floating[:, ::1] stk_dls,
     floating[::1] best_dls,
     Py_ssize_t[::1] best_dirs,
@@ -4015,9 +4178,9 @@ def _ols_spr_search(
 ):
     r"""Find the steepest-descent OLS SPR move across the entire tree.
 
-    OLS counterpart of :func:`_bal_spr_search`, evaluating all directed SPR moves in
-    O(n^2) time and O(T * n) extra scratch memory via exact taxon-count subtraction and
-    telescoping OLS NNI steps (Desper & Gascuel 2002, Eq. 9).
+    OLS counterpart of :func:`_bal_spr_search`, using node-local precomputed
+    ``dc12``/``na_dv1``/``na_dv2``/``inv_den``, L2-cached per-node row extraction,
+    and algebraic division reduction in :func:`_ols_spr_down_row`.
 
     Returns
     -------
@@ -4035,23 +4198,41 @@ def _ols_spr_search(
     cdef Py_ssize_t m = tacts[0] + 1
     cdef Py_ssize_t n = tree.shape[0]
     cdef Py_ssize_t n2 = 2 * n - 3
-    cdef Py_ssize_t p, tid, off_p, par, sib, prev, v, cousin, off_v, lft, rgt
+    cdef Py_ssize_t i, p, tid, par, sib, prev, v, cousin, off_v, lft, rgt
     cdef Py_ssize_t n_p, n_a_orig, n_as, n_v, n_c
     cdef Py_ssize_t loc_dir, loc_reg
-    cdef floating loc_dl, d_ap, dl, dl_c
+    cdef floating loc_dl, sap, d_ap, dl, dl_c, inv_nas
     cdef floating d_p_v, d_p_c, d_v_c, d_prev_v, d_prev_c, d_as_v, d_as_c
     cdef floating zero = <floating>0.0
 
     cdef floating* adm_0 = &adm[0]
     cdef Py_ssize_t* tree_0 = &tree[0, 0]
     cdef Py_ssize_t* tacts_0 = &tacts[0]
+    cdef floating* dc12_0 = &dc12[0]
+    cdef floating* nadv1_0 = &na_dv1[0]
+    cdef floating* nadv2_0 = &na_dv2[0]
+    cdef double* iden_0 = &inv_den[0]
+    cdef floating* rp_0 = &rows_p[0, 0]
     cdef Py_ssize_t* stk_n_0 = &stk_nodes[0, 0]
-    cdef floating* stk_d_0 = &stk_daps[0, 0]
+    cdef floating* stk_s_0 = &stk_saps[0, 0]
     cdef floating* stk_l_0 = &stk_dls[0, 0]
     cdef Py_ssize_t stk_stride = stk_nodes.shape[1]
+    cdef floating* row_p
     cdef Py_ssize_t* sn
-    cdef floating* sd
+    cdef floating* ss
     cdef floating* sl
+
+    # Precompute node-local quantities for all internal nodes in O(n).
+    for i in range(n):
+        lft = tree_0[i * 4]
+        if lft:
+            rgt = tree_0[i * 4 + 1]
+            off_v = _adm_off(i, n2)
+            n_a_orig = m - tacts_0[i]
+            dc12_0[i] = _get_adm(adm_0, n2, lft, rgt)
+            nadv1_0[i] = n_a_orig * adm_0[_adm_idx(i, off_v, lft, n2)]
+            nadv2_0[i] = n_a_orig * adm_0[_adm_idx(i, off_v, rgt, n2)]
+            iden_0[i] = 1.0 / <double>(n_a_orig * tacts_0[i])
 
     for p in prange(
         n,
@@ -4061,14 +4242,16 @@ def _ols_spr_search(
         use_threads_if=parallel,
     ):
         tid = _get_thread_num() if parallel else 0
+        row_p = rp_0 + tid * stk_stride
         sn = stk_n_0 + tid * stk_stride
-        sd = stk_d_0 + tid * stk_stride
+        ss = stk_s_0 + tid * stk_stride
         sl = stk_l_0 + tid * stk_stride
+
+        _extract_one_row(p, n, adm_0, row_p)
 
         loc_dl = zero
         loc_dir = 0
         loc_reg = 0
-        off_p = _adm_off(p, n2)
 
         # Part 1: Down-prune lower subtree p^L (all non-root nodes).
         if p > 0:
@@ -4078,17 +4261,16 @@ def _ols_spr_search(
 
             # 1a: Slide p^L downward into sibling clade.
             if tree_0[sib * 4]:
-                _ols_spr_down(
-                    p, off_p, n_p, sib,
-                    adm_0[_adm_idx(p, off_p, par, n2)],
-                    zero, 0, m, n2, adm_0, tree_0, tacts_0,
-                    sn, sd, sl,
+                _ols_spr_down_row(
+                    n_p, sib, row_p, dc12_0, nadv1_0, nadv2_0, iden_0,
+                    (m - tacts_0[par]) * row_p[par],
+                    zero, 0, m, tree_0, tacts_0, sn, ss, sl,
                     &loc_dl, &loc_dir, &loc_reg,
                 )
 
             # 1b: Slide p^L upward along the spine toward root 0 and into cousins.
             if par != 0:
-                d_ap = adm_0[_adm_idx(p, off_p, sib, n2)]
+                sap = tacts_0[sib] * row_p[sib]
                 dl = zero
                 prev = par
                 while True:
@@ -4100,15 +4282,17 @@ def _ols_spr_search(
                     n_as = n_a_orig - n_p
                     n_v = m - tacts_0[v]
                     n_c = tacts_0[cousin]
+                    inv_nas = <floating>(1.0 / <double>n_as)
+                    d_ap = sap * inv_nas
 
-                    d_p_v = adm_0[_adm_idx(p, off_p, v, n2)]
-                    d_p_c = adm_0[_adm_idx(p, off_p, cousin, n2)]
+                    d_p_v = row_p[v]
+                    d_p_c = row_p[cousin]
                     d_v_c = adm_0[_adm_idx(v, off_v, cousin, n2)]
                     d_prev_v = adm_0[_adm_idx(v, off_v, prev, n2)]
                     d_prev_c = _get_adm(adm_0, n2, prev, cousin)
 
-                    d_as_v = (n_a_orig * d_prev_v - n_p * d_p_v) / n_as
-                    d_as_c = (n_a_orig * d_prev_c - n_p * d_p_c) / n_as
+                    d_as_v = (n_a_orig * d_prev_v - n_p * d_p_v) * inv_nas
+                    d_as_c = (n_a_orig * d_prev_c - n_p * d_p_c) * inv_nas
 
                     # Choice 1: turn into cousin branch (side subtree v^U).
                     dl_c = dl + _ols_spr_step(
@@ -4119,11 +4303,10 @@ def _ols_spr_search(
                         loc_dir = 0
                         loc_reg = cousin
                     if tree_0[cousin * 4]:
-                        _ols_spr_down(
-                            p, off_p, n_p, cousin,
-                            (n_as * d_ap + n_v * d_p_v) / (n_as + n_v),
-                            dl_c, 0, m, n2, adm_0, tree_0, tacts_0,
-                            sn, sd, sl,
+                        _ols_spr_down_row(
+                            n_p, cousin, row_p, dc12_0, nadv1_0, nadv2_0, iden_0,
+                            sap + n_v * d_p_v,
+                            dl_c, 0, m, tree_0, tacts_0, sn, ss, sl,
                             &loc_dl, &loc_dir, &loc_reg,
                         )
 
@@ -4138,7 +4321,7 @@ def _ols_spr_search(
 
                     if v == 0:
                         break
-                    d_ap = (n_as * d_ap + n_c * d_p_c) / (n_as + n_c)
+                    sap = sap + n_c * d_p_c
                     prev = v
 
         # Part 2: Up-prune upper subtree p^U (all internal nodes, including root 0).
@@ -4147,19 +4330,17 @@ def _ols_spr_search(
             n_p = m - tacts_0[p]
             rgt = tree_0[p * 4 + 1]
             if tree_0[lft * 4]:
-                _ols_spr_down(
-                    p, off_p, n_p, lft,
-                    adm_0[_adm_idx(p, off_p, rgt, n2)],
-                    zero, 1, m, n2, adm_0, tree_0, tacts_0,
-                    sn, sd, sl,
+                _ols_spr_down_row(
+                    n_p, lft, row_p, dc12_0, nadv1_0, nadv2_0, iden_0,
+                    tacts_0[rgt] * row_p[rgt],
+                    zero, 1, m, tree_0, tacts_0, sn, ss, sl,
                     &loc_dl, &loc_dir, &loc_reg,
                 )
             if tree_0[rgt * 4]:
-                _ols_spr_down(
-                    p, off_p, n_p, rgt,
-                    adm_0[_adm_idx(p, off_p, lft, n2)],
-                    zero, 1, m, n2, adm_0, tree_0, tacts_0,
-                    sn, sd, sl,
+                _ols_spr_down_row(
+                    n_p, rgt, row_p, dc12_0, nadv1_0, nadv2_0, iden_0,
+                    tacts_0[lft] * row_p[lft],
+                    zero, 1, m, tree_0, tacts_0, sn, ss, sl,
                     &loc_dl, &loc_dir, &loc_reg,
                 )
 
