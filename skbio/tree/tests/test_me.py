@@ -19,6 +19,8 @@ from skbio.tree._me import (
     gme,
     bme,
     nni,
+    _prepare_dm,
+    _parse_parallel,
     _cond_n,
     _to_treenode,
     _from_treenode,
@@ -432,15 +434,18 @@ class MeTests(TestCase):
     def test_gme_real(self):
         """Test on a real dataset with 100 taxa."""
         dm = DistanceMatrix.read(get_data_path("mp100.phy"))
-        obs = gme(dm, neg_as_zero=False)
+        obs = gme(dm, neg_as_zero=False, parallel=False)
         exp = TreeNode.read(get_data_path("mp100.gme.nwk"))
         self.assertEqual(obs.compare_rfd(exp), 0.0)
         self.assertAlmostEqual(obs.compare_cophenet(exp), 0.0)
 
-        # parallel mode matches serial mode
+        # parallel mode matches serial mode bit-for-bit (float64 and float32)
         obs_p = gme(dm, neg_as_zero=False, parallel=10)
-        self.assertEqual(obs_p.compare_rfd(exp), 0.0)
-        self.assertAlmostEqual(obs_p.compare_cophenet(exp), 0.0)
+        self.assertEqual(str(obs_p), str(obs))
+        dm32 = DistanceMatrix(dm.data.astype("float32"), dm.ids)
+        obs32_s = gme(dm32, neg_as_zero=False, parallel=False)
+        obs32_p = gme(dm32, neg_as_zero=False, parallel=10)
+        self.assertEqual(str(obs32_p), str(obs32_s))
 
     def test_bme(self):
         """The entire tree building workflow."""
@@ -592,14 +597,28 @@ class MeTests(TestCase):
         for taxon in ("b", "c", "d"):
             self.assertEqual(obs.find(taxon).length, 0)
 
-        # 3-taxon tree (0 internal branches)
-        dm3 = DistanceMatrix([[0, 3, 4], [3, 0, 5], [4, 5, 0]], ["a", "b", "c"])
-        tree3 = TreeNode.read(["(a,b,c);"])
+        # 3-taxon trees (unrooted and rooted, across taxon orderings)
+        base_d = {"a": 1.0, "b": 2.0, "c": 3.0}
+        for ids in (["a", "b", "c"], ["b", "a", "c"], ["c", "a", "b"]):
+            mat = [[0 if i == j else base_d[i] + base_d[j] for j in ids] for i in ids]
+            dm3 = DistanceMatrix(mat, ids)
+            for nwk in ("(a,b,c);", "(a,(b,c));", "(b,(a,c));"):
+                tree3 = TreeNode.read([nwk])
+                for balanced in True, False:
+                    obs = nni(tree3, dm3, balanced=balanced)
+                    for t, exp_len in base_d.items():
+                        self.assertAlmostEqual(obs.find(t).length, exp_len)
+
+        # rooted 5-taxon tree where taxa[0] is attached directly to the binary root
+        dm = DistanceMatrix(self.dm1, self.taxa1)
+        tree_rooted = TreeNode.read(["(a,((b,e),(c,d)));"])
+        exp = TreeNode.read([self.nwk1])
+        exp.append(TreeNode(exp.name, exp.length))
+        exp.name, exp.length = None, None
         for balanced in True, False:
-            obs = nni(tree3, dm3, balanced=balanced)
-            self.assertAlmostEqual(obs.find("a").length, 1.0)
-            self.assertAlmostEqual(obs.find("b").length, 2.0)
-            self.assertAlmostEqual(obs.find("c").length, 3.0)
+            obs = nni(tree_rooted, dm, balanced=balanced)
+            self.assertEqual(obs.compare_rfd(exp), 0)
+            self.assertAlmostEqual(obs.compare_cophenet(exp, ignore_self=True), 0)
 
     def test_nni_condensed(self):
         """The entire tree rearrangement workflow."""
@@ -1164,6 +1183,124 @@ class MeTests(TestCase):
                 clades, chunks, roots, skel, iroo, nchu, iskel,
             )
             npt.assert_array_equal(obs_p, obs)
+
+    def test_avgdist_matrix_p_large(self):
+        """Exercise inner >=512 prange loops in parallel matrix builders."""
+        def _bal_sub(tip_ids):
+            if len(tip_ids) == 1:
+                return TreeNode(tip_ids[0])
+            mid = len(tip_ids) // 2
+            node = TreeNode()
+            node.extend([_bal_sub(tip_ids[:mid]), _bal_sub(tip_ids[mid:])])
+            return node
+
+        # Root taxon t0 with two 257-tip clades (513 nodes each >= _PAR_MIN_SPAN=512).
+        m = 515
+        taxa = [f"t{i}" for i in range(m)]
+        root = TreeNode()
+        root.extend([
+            TreeNode(taxa[0]),
+            _bal_sub(taxa[1:258]),
+            _bal_sub(taxa[258:]),
+        ])
+        tree = _root_from_treenode(root, taxa)
+        n = tree.shape[0]
+        order = np.arange(n, dtype=int)
+        index = np.arange(n, dtype=int)
+        tacts = np.empty(n, dtype=int)
+        sizes = np.empty(n, dtype=int)
+        _calc_tacts(n, tree, order, tacts)
+        _calc_sizes(n, tree, order, sizes)
+
+        rng = np.random.default_rng(0)
+        mat = rng.random((m, m))
+        dm = np.ascontiguousarray(mat + mat.T)
+        np.fill_diagonal(dm, 0.0)
+
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        roots = np.empty(n, dtype=int)
+        skel = np.empty(n, dtype=int)
+
+        # OLS: enc=4 puts both 513-node child clades in skeleton & upper roots
+        _avgdist_matrix(exp := np.full(_cond_n(n), np.nan), dm, tree, order, tacts)
+        iroo, nchu, iskel = _clade_chunk(
+            n, order, tacts, 4, clades, chunks, roots, skel, True
+        )
+        obs = np.full(_cond_n(n), np.nan)
+        _avgdist_matrix_p(
+            obs, dm, tree, order, index, tacts,
+            clades, chunks, roots, skel, iroo, nchu, iskel,
+        )
+        npt.assert_array_equal(obs, exp)
+
+        # Balanced: same tree and chunking
+        _bal_avgdist_matrix(exp := np.full(_cond_n(n), np.nan), dm, tree, order, sizes)
+        iroo, nchu, iskel = _clade_chunk(
+            n, order, sizes, 4, clades, chunks, roots, skel
+        )
+        obs = np.full(_cond_n(n), np.nan)
+        _bal_avgdist_matrix_p(
+            obs, dm, tree, order, index, sizes,
+            clades, chunks, roots, skel, iroo, nchu, iskel,
+        )
+        npt.assert_array_equal(obs, exp)
+
+    def test_parallel_params_and_dm(self):
+        """Validate parallel/factor normalization, guards, and zero-copy dm."""
+        # _prepare_dm: Fortran-contiguous uses zero-copy transpose view
+        dm_f = DistanceMatrix(np.asfortranarray(self.dm2), self.taxa2)
+        arr_f = _prepare_dm(dm_f)
+        self.assertTrue(arr_f.flags.c_contiguous)
+        self.assertTrue(np.shares_memory(arr_f, dm_f.data))
+        npt.assert_array_equal(arr_f, self.dm2)
+
+        # arbitrary strided slice falls back to a C-contiguous copy
+        big = np.zeros((2 * len(self.taxa2), 2 * len(self.taxa2)), dtype=float)
+        big[::2, ::2] = self.dm2
+        dm_s = DistanceMatrix(big[::2, ::2], self.taxa2)
+        arr_s = _prepare_dm(dm_s)
+        self.assertTrue(arr_s.flags.c_contiguous)
+        npt.assert_array_equal(arr_s, self.dm2)
+
+        # _parse_parallel normalizes NumPy fixed-width scalars to plain Python ints
+        _, par, fac = _parse_parallel(np.int8(100), np.uint8(16))
+        self.assertIs(type(par), int)
+        self.assertIs(type(fac), int)
+        self.assertEqual((par, fac), (100, 16))
+        self.assertEqual(_parse_parallel(True, 4)[1], 1)
+        self.assertEqual(_parse_parallel(False, 4)[1], 0)
+
+        with self.assertRaises(ValueError):
+            _parse_parallel(10, 0)
+        with self.assertRaises(ValueError):
+            _parse_parallel(10, -2)
+        with self.assertRaises(ValueError):
+            _parse_parallel(-1, 4)
+
+        # Public API rejects factor=0 and handles NumPy fixed-width scalars safely
+        dm = DistanceMatrix(self.dm2, self.taxa2)
+        t_init = gme(dm)
+        for fn in (
+            lambda **kw: gme(dm, **kw),
+            lambda **kw: bme(dm, **kw),
+            lambda **kw: nni(t_init, dm, balanced=False, **kw),
+            lambda **kw: nni(t_init, dm, balanced=True, **kw),
+        ):
+            with self.assertRaises(ValueError):
+                fn(parallel=True, factor=0)
+            fn(parallel=np.int8(4), factor=np.uint8(4))
+
+        # Direct Cython chunking guards against enc <= 0
+        n = self.tree2.shape[0]
+        buf = np.empty(n + 1, dtype=int)
+        with self.assertRaises(ValueError):
+            _clade_chunk(n, self.preodr2, self.sizes2, 0, buf, buf, buf)
+        with self.assertRaises(ValueError):
+            _bal_avgdist_chunk(
+                n, 1, self.preodr2, self.sizes2, self.sizes2,
+                buf, buf, buf, 0, buf, buf,
+            )
 
     def test_avgdist_taxon_naive(self):
         """Calculate taxon-to-subtree average distances using a naive method."""

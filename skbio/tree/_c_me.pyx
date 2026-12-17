@@ -734,8 +734,11 @@ def _clade_chunk(
         Number of entries written to `skel` (0 if ``skel is None``).
 
     """
+    if enc <= 0:
+        raise ValueError("The number of chunks must be positive.")
+
     # chunk capacity and remaining space of current chunk
-    cdef Py_ssize_t capacity = max(1, (n + enc - 1) // enc)
+    cdef Py_ssize_t capacity = 1 + (n - 1) // enc
     cdef Py_ssize_t space = capacity
 
     cdef Py_ssize_t i = 1      # current node index in preorder
@@ -2387,9 +2390,13 @@ def _bal_avgdist_chunk(
     # workload (number of operations) per node and per clade (subtree)
     cdef Py_ssize_t node_ops, tree_ops
 
+    if enc <= 0:
+        raise ValueError("The number of chunks must be positive.")
+
     # Calculate chunk capacity. Total workload of the tree is `oops[0]`. A ceiling
     # division is performed to divide it into `enc` number of chunks.
-    cdef Py_ssize_t capacity = max(1, (oops[0] + enc - 1) // enc)
+    cdef Py_ssize_t total = oops[0]
+    cdef Py_ssize_t capacity = 1 + (total - 1) // enc if total > 0 else 1
 
     ### Initialization: Create the first chunk, and put the first node (root) in it.
     # chunks[0] = 0                # current chunk index (done already)

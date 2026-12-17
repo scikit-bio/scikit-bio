@@ -114,6 +114,7 @@ both top-down and bottom-up traversal.
 """
 
 from heapq import heapify, heappop
+import operator
 
 import numpy as np
 
@@ -173,9 +174,10 @@ def gme(dm, neg_as_zero=True, **kwargs):
     Parameters
     ----------
     dm : DistanceMatrix
-        Input distance matrix containing distances between taxa. If ``dm`` is stored
-        in condensed form or is not C-contiguous, a redundant C-contiguous copy is
-        created automatically.
+        Input distance matrix containing distances between taxa. If ``dm`` is
+        Fortran-contiguous, its transpose is used as a zero-copy C-contiguous view. If
+        ``dm`` is stored in condensed form or has non-contiguous strides, a redundant
+        C-contiguous copy is created automatically.
     neg_as_zero : bool, optional
         If True (default), convert negative branch lengths into zeros.
 
@@ -224,8 +226,8 @@ def gme(dm, neg_as_zero=True, **kwargs):
     **Parallelization**
 
     This function utilizes parallelization to improve efficiency. By default, it starts
-    to parallelize when the tree has grown to 500 taxa, a threshold that can be
-    modified by setting the hidden parameter ``parallel`` (e.g., ``parallel=100``).
+    to parallelize when the tree has grown to 4,000 taxa, a threshold that can be
+    modified by setting the hidden parameter ``parallel`` (e.g., ``parallel=1000``).
     Setting it to ``True`` always enables parallelization regardless of tree size.
     Setting it to ``False`` disables parallelization completely. See also
     `this section <https://scikit.bio/install.html#parallelization>`_ on how to specify
@@ -292,9 +294,7 @@ def gme(dm, neg_as_zero=True, **kwargs):
     _validate_dm(dm)
 
     # ensure redundant, C-contiguous array for Cython kernels
-    if dm._flags["CONDENSED"]:
-        dm = DistanceMatrix(dm)
-    data = np.ascontiguousarray(dm.data)
+    data = _prepare_dm(dm)
 
     # reconstruct tree topology and branch lengths using GME
     tree, lens = _gme(data, **kwargs)
@@ -321,9 +321,10 @@ def bme(dm, neg_as_zero=True, **kwargs):
     Parameters
     ----------
     dm : DistanceMatrix
-        Input distance matrix containing distances between taxa. If ``dm`` is stored
-        in condensed form or is not C-contiguous, a redundant C-contiguous copy is
-        created automatically.
+        Input distance matrix containing distances between taxa. If ``dm`` is
+        Fortran-contiguous, its transpose is used as a zero-copy C-contiguous view. If
+        ``dm`` is stored in condensed form or has non-contiguous strides, a redundant
+        C-contiguous copy is created automatically.
     neg_as_zero : bool, optional
         If True (default), convert negative branch lengths into zeros.
 
@@ -442,9 +443,7 @@ def bme(dm, neg_as_zero=True, **kwargs):
     _validate_dm(dm)
 
     # ensure redundant, C-contiguous array for Cython kernels
-    if dm._flags["CONDENSED"]:
-        dm = DistanceMatrix(dm)
-    data = np.ascontiguousarray(dm.data)
+    data = _prepare_dm(dm)
 
     # reconstruct tree topology and branch lengths using BME
     tree, lens = _bme(data, **kwargs)
@@ -472,9 +471,10 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
     tree : TreeNode
         Input phylogenetic tree to be rearranged.
     dm : DistanceMatrix
-        Input distance matrix containing distances between taxa. If ``dm`` is stored
-        in condensed form or is not C-contiguous, a redundant C-contiguous copy is
-        created automatically.
+        Input distance matrix containing distances between taxa. If ``dm`` is
+        Fortran-contiguous, its transpose is used as a zero-copy C-contiguous view. If
+        ``dm`` is stored in condensed form or has non-contiguous strides, a redundant
+        C-contiguous copy is created automatically.
     balanced : bool, optional
         Use the OLS framework (False) or the balanced framework (True, default).
     neg_as_zero : bool, optional
@@ -611,9 +611,7 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
     _validate_dm_and_tree(dm, tree)
 
     # ensure redundant, C-contiguous array for Cython kernels
-    if dm._flags["CONDENSED"]:
-        dm = DistanceMatrix(dm)
-    data = np.ascontiguousarray(dm.data)
+    data = _prepare_dm(dm)
 
     # generate tree array
     taxa = dm.ids
@@ -634,7 +632,7 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
     return _to_treenode(tree, taxa, lens, unroot=True)
 
 
-def _gme(dm, parallel=500, factor=4):
+def _gme(dm, parallel=4000, factor=4):
     r"""Perform greedy minimum evolution (GME) for phylogenetic reconstruction.
 
     Parameters
@@ -643,7 +641,7 @@ def _gme(dm, parallel=500, factor=4):
         Input distance matrix containing distances between taxa.
     parallel : bool or int
         Whether to parallelize (bool) and from how many taxa in the tree to start
-        parallelization (int, default: 500).
+        parallelization (int, default: 4000).
     factor : int
         During parallelization, the program will try to partition the tree into chunks
         of available thread count multiplied by this number. Default is 4.
@@ -722,7 +720,7 @@ def _gme(dm, parallel=500, factor=4):
     n = 2 * m - 3
 
     # Crossover point between serial and parallel phases.
-    threads = _get_num_threads()
+    threads, parallel, factor = _parse_parallel(parallel, factor)
     if threads <= 1 or not parallel:
         par_th = m
     else:
@@ -888,8 +886,8 @@ def _bme(dm, parallel=500, factor=10):
     # The default setting parallel=500 translates into: Enter phase 2 when the tree
     # has grown to 500 taxa (997 nodes). Enter phase 3 when tree has 2,000 taxa.
 
-    # Number of threads available to OpenMP.
-    threads = _get_num_threads()
+    # Number of threads available to OpenMP and validated parallel parameters.
+    threads, parallel, factor = _parse_parallel(parallel, factor)
 
     # Crossover point between serial and parallel phases. When the tree has grown to
     # this number of taxa, parallelization becomes worth and is performed afterwards.
@@ -1196,7 +1194,7 @@ def _fastnni(dm, tree, order, lens, parallel=500, factor=4):
     m = dm.shape[0]
     n = tree.shape[0]
 
-    threads = _get_num_threads()
+    threads, parallel, factor = _parse_parallel(parallel, factor)
     use_par = bool(parallel) and threads > 1 and m >= parallel
 
     # preorder index
@@ -1305,7 +1303,7 @@ def _bnni(dm, tree, order, lens, parallel=500, factor=4):
     m = dm.shape[0]
     n = tree.shape[0]
 
-    threads = _get_num_threads()
+    threads, parallel, factor = _parse_parallel(parallel, factor)
     use_par = bool(parallel) and threads > 1 and m >= parallel
 
     # preorder index
@@ -1394,6 +1392,37 @@ def _bnni(dm, tree, order, lens, parallel=500, factor=4):
 
     # Calculate branch lengths using a balanced framework.
     _bal_lengths(lens, adm, tree)
+
+
+def _prepare_dm(dm):
+    """Return a redundant, C-contiguous view or copy of a DistanceMatrix."""
+    if dm._flags["CONDENSED"]:
+        dm = DistanceMatrix(dm)
+    data = dm.data
+    if not data.flags.c_contiguous:
+        # DistanceMatrix is symmetric, so a Fortran-contiguous array can be transposed
+        # zero-copy into a C-contiguous view; arbitrary strided views fall back to copy.
+        if data.flags.f_contiguous:
+            data = data.T
+        else:
+            data = np.ascontiguousarray(data)
+    return data
+
+
+def _parse_parallel(parallel, factor):
+    """Validate and normalize parallelization parameters to Python ints."""
+    if isinstance(parallel, bool):
+        par = 1 if parallel else 0
+    else:
+        par = operator.index(parallel)
+        if par < 0:
+            raise ValueError("`parallel` must be non-negative.")
+
+    fac = operator.index(factor)
+    if fac <= 0:
+        raise ValueError("`factor` must be a positive integer.")
+
+    return _get_num_threads(), par, fac
 
 
 def _cond_n(n):
@@ -1648,10 +1677,11 @@ def _root_from_treenode(obj, taxa):
             # other   prev      other
             else:
                 _from_treenode(other, taxmap, tree, pos)
-                tree[pos, 2] = prev_pos
-                tree[prev_pos, 1] = pos
-                tree[sib_pos, 3] = pos
-                tree[pos, 3] = sib_pos
+                if pos:
+                    tree[pos, 2] = prev_pos
+                    tree[prev_pos, 1] = pos
+                    tree[sib_pos, 3] = pos
+                    tree[pos, 3] = sib_pos
                 break
 
         elif n_sibs == 2:
