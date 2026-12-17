@@ -167,6 +167,9 @@ def gme(dm, neg_as_zero=True, **kwargs):
     .. versionchanged:: 0.6.3
         Computational efficiency significantly improved.
 
+    .. versionchanged:: 0.7.5
+        Computational efficiency improved. Parallelization is enabled by default.
+
     Parameters
     ----------
     dm : DistanceMatrix
@@ -211,12 +214,30 @@ def gme(dm, neg_as_zero=True, **kwargs):
 
     .. note::
         This function was implemented following the original paper [1]_. It is not
-        guaranteed that it will precisely mirror FastME's output. Although in practices
+        guaranteed that it will precisely mirror FastME's output. Although in practice
         it usually generates identical or equally optimal phylogenetic trees as FastME
         does.
 
     A similar but less scalable algorithm using the balanced instead of OLS framework
     is provided in :func:`bme`.
+
+    **Parallelization**
+
+    This function utilizes parallelization to improve efficiency. By default, it starts
+    to parallelize when the tree has grown to 500 taxa, a threshold that can be
+    modified by setting the hidden parameter ``parallel`` (e.g., ``parallel=100``).
+    Setting it to ``True`` always enables parallelization regardless of tree size.
+    Setting it to ``False`` disables parallelization completely. See also
+    `this section <https://scikit.bio/install.html#parallelization>`_ on how to specify
+    the number of threads to use for parallelization.
+
+    **Floating-point precision**
+
+    This algorithm natively supports float32 and float64 calculations without casting.
+    The former has lower memory cost and faster runtime compared to the latter, at the
+    cost of reduced precision. To control the floating-point precision, supply a
+    distance matrix of the desired type (e.g.,
+    ``gme(DistanceMatrix.read(file, dtype='float32'))``).
 
     References
     ----------
@@ -251,7 +272,7 @@ def gme(dm, neg_as_zero=True, **kwargs):
     ...                      [0.55,  0.55,  0.54,  0.62,  0]],
     ...                     ['human','monkey','pig','rat','chicken'])
 
-    Perform Greedy Minimum Evoltuion (GME) and construct the minimum evolution tree
+    Perform Greedy Minimum Evolution (GME) and construct the minimum evolution tree
     representing the relationship between those taxa. This is returned as a TreeNode
     object.
 
@@ -292,6 +313,10 @@ def bme(dm, neg_as_zero=True, **kwargs):
     .. versionchanged:: 0.7.3
         Computational efficiency significantly improved. Parallelization is enabled by
         default.
+
+    .. versionchanged:: 0.7.5
+        Memory usage halved via condensed average distance matrix and computational
+        efficiency further improved.
 
     Parameters
     ----------
@@ -339,14 +364,14 @@ def bme(dm, neg_as_zero=True, **kwargs):
 
     .. note::
         This function was implemented following the original paper [1]_. It is not
-        guaranteed that it will precisely mirror FastME's output. Although in practices
+        guaranteed that it will precisely mirror FastME's output. Although in practice
         it usually generates identical or equally optimal phylogenetic trees as FastME
         does.
 
     BME generates an unrooted tree with variable tip heights and potentially some
     negative branch lengths. The first taxon in the distance matrix is always placed as
     a child of the root node. See the notes of :func:`nj` for how to deal with unrooted
-    trees and negative branch lengths..
+    trees and negative branch lengths.
 
     A BME-generated tree may be further improved by executing the BNNI algorithm
     implemented in :func:`nni` (with ``balanced=True``).
@@ -397,7 +422,7 @@ def bme(dm, neg_as_zero=True, **kwargs):
     ...                      [0.55,  0.55,  0.54,  0.62,  0]],
     ...                     ['human','monkey','pig','rat','chicken'])
 
-    Perform Balanced Minimum Evoltuion (BME) and construct the minimum evolution tree
+    Perform Balanced Minimum Evolution (BME) and construct the minimum evolution tree
     representing the relationship between those taxa. This is returned as a TreeNode
     object.
 
@@ -438,6 +463,10 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
     .. versionchanged:: 0.6.3
         Computational efficiency significantly improved.
 
+    .. versionchanged:: 0.7.5
+        Memory usage halved via condensed average distance matrix, computational
+        efficiency significantly improved, and parallelization enabled by default.
+
     Parameters
     ----------
     tree : TreeNode
@@ -474,7 +503,7 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
         The FastNNI and BNNI algorithms are mathematically equivalent to the "NNI_OLS"
         and "NNI_BalME" methods provided by the FastME program [2]_, respectively. This
         function was implemented following the original paper [1]_, and there is no
-        guarantee that it will precisely mirror FastME's output. Although in practices
+        guarantee that it will precisely mirror FastME's output. Although in practice
         it usually generates identical or equally optimal trees as FastME does.
 
     The set of taxa in the tree (accessible via :meth:`~TreeNode.subset`) must match
@@ -498,6 +527,24 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
     a child of the root node. Branch lengths are assigned according to the framework of
     choice. See also :func:`nj` regarding rooting an unrooted tree and dealing with
     potential negative branch lengths.
+
+    **Parallelization**
+
+    This function utilizes parallelization to improve efficiency. By default, it runs
+    in parallel when the input tree has at least 500 taxa, a threshold that can be
+    modified by setting the hidden parameter ``parallel`` (e.g., ``parallel=100``).
+    Setting it to ``True`` always enables parallelization regardless of tree size.
+    Setting it to ``False`` disables parallelization completely. See also
+    `this section <https://scikit.bio/install.html#parallelization>`_ on how to specify
+    the number of threads to use for parallelization.
+
+    **Floating-point precision**
+
+    This algorithm natively supports float32 and float64 calculations without casting.
+    The former has half memory cost and faster runtime compared to the latter, at the
+    cost of reduced precision. To control the floating-point precision, supply a
+    distance matrix of the desired type (e.g.,
+    ``nni(tree, DistanceMatrix.read(file, dtype='float32'))``).
 
     References
     ----------
@@ -538,7 +585,7 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
              |
               \-pig
 
-    Perform nearest neighbor interchange (NNI). This will rearrange tree topolgy to
+    Perform nearest neighbor interchange (NNI). This will rearrange tree topology to
     better approach the minimum evolution criterion.
 
     >>> tree = nni(tree, dm)
@@ -808,7 +855,8 @@ def _bme(dm, parallel=500, factor=10):
     1. Serial processing for small trees.
     2. Parallelize the update of average distances between pairs of subtrees, which
        involve nested iterations and is the dominant part of the algorithm.
-    3. Also parallelize flat iterations (e.g., calculating branch lengths).
+    3. Also parallelize flat iterations (taxon distances, branch search, and flat
+       updates).
 
     """
     dtype = dm.dtype
@@ -948,119 +996,121 @@ def _bme(dm, parallel=500, factor=10):
 
     ### Phase 2: Parallel (nested only) ###
 
-    # Expected number of chunks into which tree nodes will be evenly divided. Per-chunk
-    # capacity = total number of nodes / this number. The actual chunk count usually
-    # exceeds this number.
-    enc = threads * factor
+    if nest_th < m:
+        # Expected number of chunks into which tree nodes will be evenly divided.
+        # Per-chunk capacity = total number of nodes / this number. The actual chunk
+        # count usually exceeds this number.
+        enc = threads * factor
 
-    # number of ancestor-descendant pairs (i.e., sum of depths) within each clade
-    pairs = np.empty(N, dtype=int)
-    _calc_pairs(n, tree, order, sizes, pairs)
+        # number of ancestor-descendant pairs (i.e., sum of depths) within each clade
+        pairs = np.empty(N, dtype=int)
+        _calc_pairs(n, tree, order, sizes, pairs)
 
-    # segment bounds (nodes within each segment has the same level)
-    segs = np.empty(N + 1, dtype=int)
+        # segment bounds (nodes within each segment has the same level)
+        segs = np.empty(N + 1, dtype=int)
 
-    # level (number of branches ascending from target's parent) of each segment
-    lvls = np.empty(N, dtype=int)
+        # level (number of branches ascending from target's parent) of each segment
+        lvls = np.empty(N, dtype=int)
 
-    # workload of clade under each segment start
-    oops = np.empty(N, dtype=int)
+        # workload of clade under each segment start
+        oops = np.empty(N, dtype=int)
 
-    # chunk bounds in preorder
-    # NOTE: The maximum number of chunks is n (i.e., one node per chunk), therefore
-    # n + 1 boundaries are needed. The first bound must be 0.
-    chunks = np.empty(N + 1, dtype=int)
-    chunks[0] = 0
+        # chunk bounds in preorder
+        # NOTE: The maximum number of chunks is n (i.e., one node per chunk), therefore
+        # n + 1 boundaries are needed. The first bound must be 0.
+        chunks = np.empty(N + 1, dtype=int)
+        chunks[0] = 0
 
-    # segment index at the beginning of each chunk
-    chusegs = np.empty(N, dtype=int)
-    chusegs[0] = 0
+        # segment index at the beginning of each chunk
+        chusegs = np.empty(N, dtype=int)
+        chusegs[0] = 0
 
-    args3 = (ancs, ancx, segs, lvls)
+        args3 = (ancs, ancx, segs, lvls)
 
-    for k in range(nest_th, flat_th):
-        _bal_avgdist_taxon(n, k, dm, adk, tree, order)
-        itag = _bal_min_branch(n, lens, *args1, order)
-        tag = order[itag]
-        size = sizes[tag]
+        for k in range(nest_th, flat_th):
+            _bal_avgdist_taxon(n, k, dm, adk, tree, order)
+            itag = _bal_min_branch(n, lens, *args1, order)
+            tag = order[itag]
+            size = sizes[tag]
 
-        # Get the depth of target, which equals to the number of ancestors of it.
-        deep = deeps[tag]
+            # Get the depth of target, which equals to the number of ancestors of it.
+            deep = deeps[tag]
 
-        # Navigate the tree from target upward to root to identify the "spine", to
-        # calculate special values and intermediates
-        _bal_insert_plan(n, itag, *args1, *args2, pairs, diffs, *args3, oops, True)
+            # Navigate the tree from target upward to root to identify the "spine", to
+            # calculate special values and intermediates
+            _bal_insert_plan(n, itag, *args1, *args2, pairs, diffs, *args3, oops, True)
 
-        # Distribute nodes into chunks such that they have roughly even workloads.
-        nc = _bal_avgdist_chunk(
-            n, itag, order, sizes, pairs, segs, lvls, oops, enc, chunks, chusegs
-        )
-        _bal_update_spine(tag, deep, sizes, pairs, ancs)
-        lvls[deep] = -1  # do this for target clade
+            # Distribute nodes into chunks such that they have roughly even workloads.
+            nc = _bal_avgdist_chunk(
+                n, itag, order, sizes, pairs, segs, lvls, oops, enc, chunks, chusegs
+            )
+            _bal_update_spine(tag, deep, sizes, pairs, ancs)
+            lvls[deep] = -1  # do this for target clade
 
-        # Update balanced average distance matrix through parallelization.
-        _bal_avgdist_nest(
-            itag, deep, adm, *args2, diffs, npots, *args3, nc, chunks, chusegs
-        )
+            # Update balanced average distance matrix through parallelization.
+            _bal_avgdist_nest(
+                itag, deep, adm, *args2, diffs, npots, *args3, nc, chunks, chusegs
+            )
 
-        _insert_taxon(k, itag, size, tree, order)
-        n += 2
+            _insert_taxon(k, itag, size, tree, order)
+            n += 2
 
     ### Phase 3: Parallel (nested and flat) ###
 
-    # index of node with minimum length change within each clade
-    roots = np.empty(N, dtype=int)
-    roots[0] = 0
+    if flat_th < m:
+        # index of node with minimum length change within each clade
+        roots = np.empty(N, dtype=int)
+        roots[0] = 0
 
-    # minimum length change within each clade.
-    rlens = np.empty(N, dtype=dtype)
-    rlens[0] = 0
+        # minimum length change within each clade.
+        rlens = np.empty(N, dtype=dtype)
+        rlens[0] = 0
 
-    # index of root that marks each clade
-    clades = np.empty(N, dtype=int)
+        # index of root that marks each clade
+        clades = np.empty(N, dtype=int)
 
-    # skeleton (upper tree) node IDs above parallel clades
-    skel = np.empty(N, dtype=int)
+        # skeleton (upper tree) node IDs above parallel clades
+        skel = np.empty(N, dtype=int)
 
-    for k in range(flat_th, m):
-        # Partition tree into balanced clade chunks shared by taxon distance and
-        # branch search.
-        iroo, nchu, iskel = _clade_chunk(
-            n, order, sizes, enc, clades, chunks, roots, skel
-        )
-        _bal_avgdist_taxon_p(
-            k, dm, adk, tree, order, sizes,
-            clades, chunks, roots, skel, nchu, iskel,
-        )
+        for k in range(flat_th, m):
+            # Partition tree into balanced clade chunks shared by taxon distance and
+            # branch search.
+            iroo, nchu, iskel = _clade_chunk(
+                n, order, sizes, enc, clades, chunks, roots, skel
+            )
+            _bal_avgdist_taxon_p(
+                k, dm, adk, tree, order, sizes,
+                clades, chunks, roots, skel, nchu, iskel,
+            )
 
-        # Find the branch with minimum length change (parallel, fusing `adku`).
-        itag = _bal_min_branch_p(
-            lens, *args1, order, sizes, clades, chunks, roots, rlens, iroo, nchu
-        )
-        tag = order[itag]
-        size = sizes[tag]
-        deep = deeps[tag]
+            # Find the branch with minimum length change (parallel, fusing `adku`).
+            itag = _bal_min_branch_p(
+                lens, *args1, order, sizes, clades, chunks, roots, rlens, iroo, nchu
+            )
+            tag = order[itag]
+            size = sizes[tag]
+            deep = deeps[tag]
 
-        # Navigate the tree from target upward to root to identify the "spine", to
-        # calculate special values and intermediates
-        _bal_insert_plan(n, itag, *args1, *args2, pairs, diffs, *args3, oops, False)
+            # Navigate the tree from target upward to root to identify the "spine", to
+            # calculate special values and intermediates
+            _bal_insert_plan(n, itag, *args1, *args2, pairs, diffs, *args3, oops, False)
 
-        # Distribute nodes into chunks such that they have roughly even workloads.
-        nc = _bal_avgdist_chunk(
-            n, itag, order, sizes, pairs, segs, lvls, oops, enc, chunks, chusegs
-        )
-        _bal_update_spine(tag, deep, sizes, pairs, ancs)
-        lvls[deep] = -1
+            # Distribute nodes into chunks such that they have roughly even workloads.
+            nc = _bal_avgdist_chunk(
+                n, itag, order, sizes, pairs, segs, lvls, oops, enc, chunks, chusegs
+            )
+            _bal_update_spine(tag, deep, sizes, pairs, ancs)
+            lvls[deep] = -1
 
-        # Update balanced average distance matrix through parallelization (both flat
-        # and nested).
-        _bal_avgdist_flat(n, itag, size, order, adm, adk, diffs, deeps)
-        _bal_avgdist_nest(
-            itag, deep, adm, *args2, diffs, npots, *args3, nc, chunks, chusegs
-        )
+            # Update balanced average distance matrix through parallelization (both flat
+            # and nested).
+            _bal_avgdist_flat(n, itag, size, order, adm, adk, diffs, deeps)
+            _bal_avgdist_nest(
+                itag, deep, adm, *args2, diffs, npots, *args3, nc, chunks, chusegs
+            )
 
-        _insert_taxon(k, itag, size, tree, order)
-        n += 2
+            _insert_taxon(k, itag, size, tree, order)
+            n += 2
 
     ### Calculate branch lengths. ###
 
@@ -1075,6 +1125,25 @@ def _fastnni(dm, tree, order, lens, parallel=500, factor=4):
     To improve the tree under the minimum evolution (ME) criterion using an OLS
     framework on a distance matrix between taxa.
 
+    Parameters
+    ----------
+    dm : ndarray of float of shape (m, m)
+        Input distance matrix containing distances between taxa.
+    tree : ndarray of int of shape (2m - 3, 4)
+        Input tree topology array, modified in place.
+    order : ndarray of int of shape (2m - 3,)
+        Preorder traversal array, modified in place.
+    lens : ndarray of float of shape (2m - 3,)
+        Output array for estimated branch lengths.
+    parallel : bool or int
+        Whether to parallelize (bool) and minimum taxon count to enable
+        parallelization (int, default: 500).
+    factor : int
+        During parallel matrix initialization, partition the tree into chunks of
+        available thread count multiplied by this number (default: 4).
+
+    Notes
+    -----
     This algorithm was implemented following Section 2.2 and Appendix 4 of Desper and
     Gascuel (2002). Basically, it creates a full average distance matrix between all
     pairs of subtrees, evaluates all possible swaps, then iteratively performs swaps
@@ -1199,6 +1268,25 @@ def _bnni(dm, tree, order, lens, parallel=500, factor=4):
     To improve the tree under the balanced minimum evolution (BME) criterion given a
     distance matrix between taxa.
 
+    Parameters
+    ----------
+    dm : ndarray of float of shape (m, m)
+        Input distance matrix containing distances between taxa.
+    tree : ndarray of int of shape (2m - 3, 4)
+        Input tree topology array, modified in place.
+    order : ndarray of int of shape (2m - 3,)
+        Preorder traversal array, modified in place.
+    lens : ndarray of float of shape (2m - 3,)
+        Output array for estimated branch lengths.
+    parallel : bool or int
+        Whether to parallelize (bool) and minimum taxon count to enable
+        parallelization (int, default: 500).
+    factor : int
+        During parallel matrix initialization, partition the tree into chunks of
+        available thread count multiplied by this number (default: 4).
+
+    Notes
+    -----
     Implemented according to Section 3.2 and Appendix 5 of Desper and Gascuel (2002).
     Basically, BNNI is similar to FastNNI (see `_fastnni`), but it needs to update
     more than the four corner branches after each swap, as balanced average distances
@@ -1271,7 +1359,7 @@ def _bnni(dm, tree, order, lens, parallel=500, factor=4):
     lvls = np.empty(n, dtype=int)
 
     # Iteratively swap branches until there is no more beneficial swap.
-    while True:
+    while nb:
         # Calculate length reductions of all possible swaps.
         _bal_all_swaps(gains, sides, nodes, adm, tree, use_par)
 
@@ -1366,7 +1454,7 @@ def _from_treenode(obj, taxmap, tree, pos=0):
 
     Parameters
     ----------
-    tree : TreeNode
+    obj : TreeNode
         Input tree. It must be strictly bifurcating.
     taxmap : dict of str : int
         Mapping of taxon names to indices.
@@ -1450,7 +1538,7 @@ def _root_from_treenode(obj, taxa):
 
     Parameters
     ----------
-    tree : TreeNode
+    obj : TreeNode
         Input tree. It must be strictly bifurcating.
     taxa : list of str
         Taxon names in order (usually as in a distance matrix).

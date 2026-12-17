@@ -10,9 +10,7 @@
 
 from cython cimport floating
 from cython.parallel cimport prange
-# from openmp cimport omp_get_max_threads
 from libc.string cimport memcpy, memmove
-# from libc.math cimport ldexp, ldexpf
 from heapq import heappush
 
 
@@ -82,21 +80,6 @@ cdef inline floating _get_adm(
     return adm[_adm_off(b, n2) + a]
 
 
-# cdef inline floating xldexp(floating x, int exp) noexcept nogil:
-#     """Calculate power of 2.
-
-#     This function is not used because tests found it is slower than pre-calculating
-#     all possible powers of 2 (`npots`) and lookup.
-
-#     Additionally, there is a bit hacking method to make this calculation even faster.
-
-#     """
-#     if floating is float:
-#         return ldexpf(x, exp)
-#     else:
-#         return ldexp(x, exp)
-
-
 def _preorder(
     Py_ssize_t[::1] order,
     Py_ssize_t[:, ::1] tree,
@@ -123,7 +106,6 @@ def _preorder(
         stack_i -= 1
         curr = stack[stack_i]
         order[order_i] = curr
-        # index[curr] = order_i  # preorder index
         order_i += 1
         # append children to stack, right first such that left is processed first
         left = tree[curr, 0]
@@ -162,7 +144,6 @@ def _postorder(
                 curr = right  # go to right child
             else:
                 order[order_i] = last
-                # index[last] = order_i  # postorder index
                 order_i += 1
                 prev = last
                 stack_i -= 1
@@ -281,9 +262,8 @@ def _avgdist_matrix(
 ):
     r"""Calculate a matrix of average distances between all pairs of subtrees.
 
-    This function will update `adm`, a 1-D condensed float array of length
-    ``n * (n - 1) // 2`` storing pairwise distances between all nodes (tips, internal
-    nodes and the root) in the tree.
+    Updates `adm` in place with pairwise distances between all subtrees in the tree
+    (see :mod:`skbio.tree._me` for the layout of `adm`).
 
     Implemented according to Appendix 4 of Desper and Gascuel (2002). Basically, this
     algorithm traverses the tree and calculates the average distance between each pair
@@ -816,6 +796,24 @@ def _clade_chunk(
     return iroo, nchu, iskel
 
 
+cdef inline void _ols_adkl_node(
+    Py_ssize_t node,
+    floating* dm_k,
+    floating* adkl,
+    Py_ssize_t* tree_0,
+    Py_ssize_t* tacts_0,
+) noexcept nogil:
+    """Compute OLS lower-subtree distance from a new taxon to `node`."""
+    cdef Py_ssize_t left = tree_0[node * 4]
+    cdef Py_ssize_t right = tree_0[node * 4 + 1]
+    if left == 0:
+        adkl[node] = dm_k[right]
+    else:
+        adkl[node] = (
+            tacts_0[left] * adkl[left] + tacts_0[right] * adkl[right]
+        ) / tacts_0[node]
+
+
 def _avgdist_taxon(
     floating[:, ::1] adk,
     Py_ssize_t taxon,
@@ -836,26 +834,17 @@ def _avgdist_taxon(
 
     """
     cdef Py_ssize_t i
-    cdef Py_ssize_t node, left, right
-
-    # total numbers of taxa and nodes in the tree
     cdef Py_ssize_t m = tacts[0] + 1
     cdef Py_ssize_t n = 2 * m - 3
 
-    # pointer to taxon row in the distance matrix
     cdef floating* dm_k = &dm[taxon, 0]
     cdef floating* adkl = &adk[0, 0]
+    cdef Py_ssize_t* tree_0 = &tree[0, 0]
+    cdef Py_ssize_t* tacts_0 = &tacts[0]
 
     # Calculate the distance between taxon and the lower subtree of each node.
     for i in range(n - 1, -1, -1):
-        node = order[i]
-        left, right = tree[node, 0], tree[node, 1]
-        if left == 0:
-            adkl[node] = dm_k[right]
-        else:
-            adkl[node] = (
-                tacts[left] * adkl[left] + tacts[right] * adkl[right]
-            ) / tacts[node]
+        _ols_adkl_node(order[i], dm_k, adkl, tree_0, tacts_0)
 
     # Assign upper distance of root.
     adk[1, 0] = dm_k[0]
@@ -882,36 +871,37 @@ def _avgdist_taxon_p(
     is C-contiguous.
 
     """
-    cdef Py_ssize_t ichu, icla, k, j, node, left, right, csize
+    cdef Py_ssize_t ichu, icla, k, j
     cdef floating* dm_k = &dm[taxon, 0]
     cdef floating* adkl = &adk[0, 0]
+    cdef Py_ssize_t* tree_0 = &tree[0, 0]
+    cdef Py_ssize_t* tacts_0 = &tacts[0]
 
     for ichu in prange(nchu, nogil=True, schedule="dynamic"):
         for icla in range(chunks[ichu], chunks[ichu + 1]):
             k = roots[clades[icla]]
-            node = order[k]
-            csize = tacts[node] * 2 - 1
-            for j in range(k + csize - 1, k - 1, -1):
-                node = order[j]
-                left, right = tree[node, 0], tree[node, 1]
-                if left == 0:
-                    adkl[node] = dm_k[right]
-                else:
-                    adkl[node] = (
-                        tacts[left] * adkl[left] + tacts[right] * adkl[right]
-                    ) / tacts[node]
+            for j in range(k + tacts[order[k]] * 2 - 2, k - 1, -1):
+                _ols_adkl_node(order[j], dm_k, adkl, tree_0, tacts_0)
 
     for j in range(iskel - 1, -1, -1):
-        node = skel[j]
-        left, right = tree[node, 0], tree[node, 1]
-        if left == 0:
-            adkl[node] = dm_k[right]
-        else:
-            adkl[node] = (
-                tacts[left] * adkl[left] + tacts[right] * adkl[right]
-            ) / tacts[node]
+        _ols_adkl_node(skel[j], dm_k, adkl, tree_0, tacts_0)
 
     adk[1, 0] = dm_k[0]
+
+
+cdef inline void _bal_adkl_node(
+    Py_ssize_t node,
+    floating* dm_k,
+    floating* adkl,
+    Py_ssize_t* tree_0,
+) noexcept nogil:
+    """Compute balanced lower-subtree distance from a new taxon to `node`."""
+    cdef Py_ssize_t left = tree_0[node * 4]
+    cdef Py_ssize_t right = tree_0[node * 4 + 1]
+    if left == 0:
+        adkl[node] = dm_k[right]
+    else:
+        adkl[node] = <floating>0.5 * (adkl[left] + adkl[right])
 
 
 def _bal_avgdist_taxon(
@@ -932,22 +922,16 @@ def _bal_avgdist_taxon(
 
     """
     cdef Py_ssize_t i
-    cdef Py_ssize_t node, left, right
     cdef floating* dm_k = &dm[k, 0]
     cdef floating* adkl = &adk[0, 0]
+    cdef Py_ssize_t* tree_0 = &tree[0, 0]
 
     # Calculate distances to lower subtrees in reversed preorder (bottom-up).
     # This modifies the original algorithm, which is postorder. Both postorder and
     # reversed preorder guarantee that a node is visited after both of its children
     # have been visited.
     for i in range(n - 1, -1, -1):
-        node = order[i]
-        left, right = tree[node, 0], tree[node, 1]
-        if left == 0:
-            adkl[node] = dm_k[right]  # tip: adopt from `dm`
-        else:
-            # internal: mean of children
-            adkl[node] = <floating>0.5 * (adkl[left] + adkl[right])
+        _bal_adkl_node(order[i], dm_k, adkl, tree_0)
 
     # distance to root (upper subtree of taxon 0)
     adk[1, 0] = dm_k[0]
@@ -974,30 +958,19 @@ def _bal_avgdist_taxon_p(
     Assumes `dm` is C-contiguous.
 
     """
-    cdef Py_ssize_t ichu, icla, r, j, node, left, right, csize
+    cdef Py_ssize_t ichu, icla, r, j
     cdef floating* dm_k = &dm[k, 0]
     cdef floating* adkl = &adk[0, 0]
+    cdef Py_ssize_t* tree_0 = &tree[0, 0]
 
     for ichu in prange(nchu, nogil=True, schedule="dynamic"):
         for icla in range(chunks[ichu], chunks[ichu + 1]):
             r = roots[clades[icla]]
-            node = order[r]
-            csize = sizes[node]
-            for j in range(r + csize - 1, r - 1, -1):
-                node = order[j]
-                left, right = tree[node, 0], tree[node, 1]
-                if left == 0:
-                    adkl[node] = dm_k[right]
-                else:
-                    adkl[node] = <floating>0.5 * (adkl[left] + adkl[right])
+            for j in range(r + sizes[order[r]] - 1, r - 1, -1):
+                _bal_adkl_node(order[j], dm_k, adkl, tree_0)
 
     for j in range(iskel - 1, -1, -1):
-        node = skel[j]
-        left, right = tree[node, 0], tree[node, 1]
-        if left == 0:
-            adkl[node] = dm_k[right]
-        else:
-            adkl[node] = <floating>0.5 * (adkl[left] + adkl[right])
+        _bal_adkl_node(skel[j], dm_k, adkl, tree_0)
 
     adk[1, 0] = dm_k[0]
 
@@ -1436,46 +1409,6 @@ def _bal_min_branch(
             min_len, min_i = length, i
 
     return min_i
-
-
-# def _bal_min_branch2(
-#     Py_ssize_t n,
-#     floating[::1] lens,
-#     floating[:, ::1] adm,
-#     floating[:, ::1] adk,
-#     Py_ssize_t[:, ::1] tree,
-#     Py_ssize_t[::1] order,
-#     Py_ssize_t[::1] sizes,
-# ):
-#     """Find the branch with the minimum length change after inserting a new taxon.
-
-#     This is an alternative version that is faster, but it doesn't maintain strict
-#     preorder. Result may be different.
-
-#     """
-#     cdef Py_ssize_t i, node, left, right
-#     cdef floating L_intm, L_left, L_right
-
-#     cdef floating* adkl = &adk[0, 0]
-#     cdef floating* adku = &adk[1, 0]
-
-#     cdef Py_ssize_t min_i = 0
-#     cdef floating min_len = 0
-
-#     for i in range(n):
-#         node = order[i]
-#         if left := tree[node, 0]:
-#             right = tree[node, 1]
-#             L_intm = lens[node] - adm[left, right] - adku[node]
-#             lens[left] = L_left = L_intm + adm[node, right] + adkl[left]
-#             lens[right] = L_right = L_intm + adm[node, left] + adkl[right]
-#             if L_left <= L_right:
-#                 if L_left < min_len:
-#                     min_len, min_i = L_left, i + 1
-#             elif L_right < min_len:
-#                 min_len, min_i = L_right, i + sizes[left] + 1
-
-#     return min_i
 
 
 def _bal_min_branch_p(
@@ -2823,26 +2756,8 @@ def _insert_taxon(
 
         # preorder
         memmove(&preodr[2], &preodr[1], <size_t>((n - 1) * intsize))
-        # the above line can be replaced with (but slower):
-        # for i in range(1, n):
-        #     preodr[i + 1] = preodr[i]
-
-        # if both preodr and preidx are involved:
-        # for i in range(n - 1, 0, -1):
-        #     preidx[i] += 1
-        #     preodr[i + 1] = preodr[i]
-
         preodr[1] = lnk
         preodr[n + 1] = kay
-        # preidx[lnk] = 1
-        # preidx[kay] = n + 1
-
-        # postorder
-        # posodr[n - 1] = link
-        # posodr[n] = kay
-        # posodr[n + 1] = 0
-        # posidx[lnk] = n - 1
-        # posidx[kay] = n
 
     # Regular case (any other branch): The link becomes the parent of the target node,
     # and child of its original parent. Taxon k becomes the sibling
@@ -2878,43 +2793,11 @@ def _insert_taxon(
         memmove(&preodr[iaft + 2], &preodr[iaft], <size_t>(
             (n - iaft) * intsize
         ))
-        # or:
-        # for i in range(iaft, n):
-        #     preodr[i + 2] = preodr[i]
-        # or:
-        # for i in range(n - 1, iaft - 1, -1):
-        #     k = preodr[i]
-        #     preidx[k] += 2
-        #     preodr[i + 2] = k
-
         preodr[iaft + 1] = kay
-        # preidx[kay] = iaft + 1
-
         memmove(&preodr[itag + 1], &preodr[itag], <size_t>(
             (iaft - itag) * intsize
         ))
-        # or:
-        # for i in range(itag, iaft):
-        #     preodr[i + 1] = preodr[i]
-        # or:
-        # for i in range(iaft - 1, itag - 1, -1):
-        #     k = order[i]
-        #     preidx[k] += 1
-        #     preodr[i + 1] = k
-
         preodr[itag] = lnk
-        # preidx[lnk] = itag
-
-        # postorder shift: all nodes after clade +2, tip and link inserted after clade
-        # post_i = posidx[tag]
-        # posidx[lnk] = post_i + 2
-        # posidx[kay] = post_i + 1
-        # for i in range(n - 1, post_i, -1):
-        #     k = posodr[i]
-        #     posidx[k] += 2
-        #     posodr[i + 2] = k
-        # posodr[post_i + 2] = lnk
-        # posodr[post_i + 1] = kay
 
 
 def _swap_branches(
@@ -3012,33 +2895,28 @@ def _swap_branches(
         s_shift = -(c_size + m)
         o_shift = 0 if side else s_size - c_size
 
-    cdef Py_ssize_t* odr = &order[0]
-    cdef Py_ssize_t* idx = &index[0]
-    cdef Py_ssize_t* dps
-
     # update depths and preorder indices before reordering `order`
     if deeps is not None:
-        dps = &deeps[0]
         for i in range(c_start, c_start + c_size):
-            node = odr[i]
-            dps[node] -= 1
-            idx[node] += c_shift
+            node = order[i]
+            deeps[node] -= 1
+            index[node] += c_shift
         for i in range(s_start, s_start + s_size):
-            node = odr[i]
-            dps[node] += 1
-            idx[node] += s_shift
+            node = order[i]
+            deeps[node] += 1
+            index[node] += s_shift
     else:
         for i in range(c_start, c_start + c_size):
-            idx[odr[i]] += c_shift
+            index[order[i]] += c_shift
         for i in range(s_start, s_start + s_size):
-            idx[odr[i]] += s_shift
+            index[order[i]] += s_shift
 
     if o_shift:
         for i in range(o_start, o_start + o_size):
-            idx[odr[i]] += o_shift
+            index[order[i]] += o_shift
 
     # reorder `order`: [A (len a) | M (len m) | B (len b)] -> [B | M | A]
-    cdef Py_ssize_t* p = odr + start
+    cdef Py_ssize_t* p = &order[start]
     cdef Py_ssize_t* stk = &stack[0]
     cdef size_t intsize = sizeof(Py_ssize_t)
 
@@ -3076,11 +2954,8 @@ def _avgdist_swap(
 ):
     r"""Update average distance matrix after branch swapping.
 
-    This function will update `adm`, a 1-D float array of length ``n * (n - 1) // 2``
-    representing pairwise distances between all subtrees in the tree.
-
-    It assumes that one child of the target node on a certain side (left: 0, right: 1)
-    exchanges position with the sibling of the target:
+    Updates `adm` in place after swapping a child of `target` on `side` (0: left,
+    1: right) with the sibling of `target`:
 
                  |                         |
                parent                    parent
@@ -3178,6 +3053,10 @@ def _bal_avgdist_swap(
 
     This function resembles :func:`_avgdist_swap`, but it uses a balanced framework.
     Specifically, it follows Eq. 18 and Appendix 5.3 of Desper and Gascuel (2002).
+    Pre-allocated scratch buffers `stack`, `ancx`, and `lvls` hold spine ancestors,
+    their row offsets in `adm`, and per-node clade tags, respectively. When
+    ``parallel=True``, all four update passes run in parallel via OpenMP with
+    bit-for-bit identical output.
 
     This function is the dominant term of the entire BNNI algorithm.
 
@@ -3553,8 +3432,8 @@ def _bal_all_swaps(
 
     Factor 0.25 (/4) is omitted in the calculation.
 
-    `lens` should be initiated with zeros, because root and tips are assigned zeros
-    automatically and are skipped during the iteration.
+    `nodes` contains the indices of internal nodes (excluding root and tips);
+    corresponding gains and swap sides are written to `gains` and `sides`.
 
     """
     cdef Py_ssize_t branch, node, left, right, parent, sibling

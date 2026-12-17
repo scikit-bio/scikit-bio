@@ -523,6 +523,12 @@ class MeTests(TestCase):
         obs = bme(dm, neg_as_zero=False, parallel=15)
         self.assertAlmostEqual(obs.compare_cophenet(exp), 0.0)
 
+        # float32 + phase 3 parallel matches serial bit-for-bit
+        dm32 = DistanceMatrix(dm.data.astype("float32"), dm.ids)
+        obs32_s = bme(dm32, neg_as_zero=False, parallel=False)
+        obs32_p = bme(dm32, neg_as_zero=False, parallel=15)
+        self.assertEqual(str(obs32_s), str(obs32_p))
+
     def test_nni(self):
         """The entire tree rearrangement workflow."""
         # Test if NNI can convert an incorrect tree into the groud truth tree.
@@ -586,6 +592,15 @@ class MeTests(TestCase):
         for taxon in ("b", "c", "d"):
             self.assertEqual(obs.find(taxon).length, 0)
 
+        # 3-taxon tree (0 internal branches)
+        dm3 = DistanceMatrix([[0, 3, 4], [3, 0, 5], [4, 5, 0]], ["a", "b", "c"])
+        tree3 = TreeNode.read(["(a,b,c);"])
+        for balanced in True, False:
+            obs = nni(tree3, dm3, balanced=balanced)
+            self.assertAlmostEqual(obs.find("a").length, 1.0)
+            self.assertAlmostEqual(obs.find("b").length, 2.0)
+            self.assertAlmostEqual(obs.find("c").length, 3.0)
+
     def test_nni_condensed(self):
         """The entire tree rearrangement workflow."""
         # Test if NNI can convert an incorrect tree into the groud truth tree.
@@ -645,23 +660,38 @@ class MeTests(TestCase):
 
     def test_nni_real(self):
         """Test on a real dataset with 100 taxa."""
+        dm = DistanceMatrix.read(get_data_path("mp100.phy"))
+        dm32 = DistanceMatrix(dm.data.astype("float32"), dm.ids)
+
         # FastNNI
         tree = TreeNode.read(get_data_path("mp100.gme.nwk"))
-        dm = DistanceMatrix.read(get_data_path("mp100.phy"))
         obs = nni(tree, dm, balanced=False, neg_as_zero=False)
         exp = TreeNode.read(get_data_path("mp100.gme.nni.nwk"))
         self.assertNotEqual(obs.compare_rfd(tree), 0.0)
         self.assertEqual(obs.compare_rfd(exp), 0.0)
         self.assertAlmostEqual(obs.compare_cophenet(exp), 0.0)
 
+        # FastNNI parallel (float64 and float32) matches serial bit-for-bit
+        obs_p = nni(tree, dm, balanced=False, neg_as_zero=False, parallel=10)
+        self.assertEqual(str(obs_p), str(obs))
+        obs32_s = nni(tree, dm32, balanced=False, neg_as_zero=False, parallel=False)
+        obs32_p = nni(tree, dm32, balanced=False, neg_as_zero=False, parallel=10)
+        self.assertEqual(str(obs32_p), str(obs32_s))
+
         # BNNI
         tree = TreeNode.read(get_data_path("mp100.bme.nwk"))
-        dm = DistanceMatrix.read(get_data_path("mp100.phy"))
         obs = nni(tree, dm, balanced=True, neg_as_zero=False)
         exp = TreeNode.read(get_data_path("mp100.bme.nni.nwk"))
         self.assertNotEqual(obs.compare_rfd(tree), 0.0)
         self.assertEqual(obs.compare_rfd(exp), 0.0)
         self.assertAlmostEqual(obs.compare_cophenet(exp), 0.0)
+
+        # BNNI parallel (float64 and float32) matches serial bit-for-bit
+        obs_p = nni(tree, dm, balanced=True, neg_as_zero=False, parallel=10)
+        self.assertEqual(str(obs_p), str(obs))
+        obs32_s = nni(tree, dm32, balanced=True, neg_as_zero=False, parallel=False)
+        obs32_p = nni(tree, dm32, balanced=True, neg_as_zero=False, parallel=10)
+        self.assertEqual(str(obs32_p), str(obs32_s))
 
     def test_to_treenode(self):
         """Convert an array-based tree structure into a TreeNode object."""
