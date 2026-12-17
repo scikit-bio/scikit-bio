@@ -4,6 +4,7 @@
 
 ### Performance enhancements
 
+* Optimized and parallelized `skbio.tree.gme`, `skbio.tree.bme`, and `skbio.tree.nni` (FastNNI and BNNI) using OpenMP. `bme` and `nni` now store the internal subtree average distance matrix in a 1-D condensed upper-triangular layout, halving its memory footprint. `gme` and `nni` now run in parallel by default for large trees (controlled by the hidden `parallel` parameter—default 4,000 taxa for `gme` and 500 for `bme`/`nni`—and `OMP_NUM_THREADS`), and `bme` further parallelizes taxon-distance computation with fused branch search. Fortran-contiguous distance matrices are transposed zero-copy into C-contiguous views. Across 10,000–50,000 taxa at 16 threads, these changes deliver up to ~5.7× speedup for `gme`, ~1.24–1.34× speedup (with ~38–40% lower total peak RSS) for `bme`, ~17–18× speedup for FastNNI, and ~24× speedup for BNNI, while preserving bit-for-bit identical `float64` results and removing unintended `float32`-to-`float64` promotions in compiled kernels.
 * `skbio.tree.nj` now selects the minimum-Q pair and reduces the active matrix in parallel using OpenMP when the distance matrix is large, when scikit-bio is built with OpenMP, and when more than one thread is available. The result is identical to the serial implementation for every input and thread count. A hidden `parallel` parameter controls when the parallel kernels are used, as in `bme`: `False` disables them, `True` forces them, and an integer sets the cluster-count threshold (default 256). The thread count follows the `OMP_NUM_THREADS` environment variable; builds without OpenMP fall back to the serial kernels. Both `skbio.tree.nj` and `skbio.tree.bionj` also accept an optional `engine` parameter (`'cython'`, `'numba'`, or `'fast'`), where `'numba'` provides an optional Numba CPU backend controlled by `NUMBA_NUM_THREADS` and `'fast'` selects OpenMP-parallel Cython when available, otherwise Numba if installed, otherwise Cython.
 * Improved FASTA writing for sequences without positional metadata, such as `skbio.io.write(seqs, format="fasta", into=fp)` ([#2690](https://github.com/scikit-bio/scikit-bio/issues/2690)).
 * The Numba `mantel` kernel for a condensed `DistanceMatrix` with `method="pearson"` now reads rows of the matrix from a dense panel, which is about 5 times faster at 10000 samples and more. It uses 4 bytes per sample per permutation of extra memory ([#2706](https://github.com/scikit-bio/scikit-bio/pull/2706)).
@@ -42,6 +43,7 @@
 
 ### Bug Fixes
 
+* Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
 
 ### Performance enhancements
