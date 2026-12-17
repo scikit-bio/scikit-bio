@@ -8,14 +8,22 @@
 
 r"""Minimum evolution phylogenetic methods.
 
-This submodule implements four algorithms for distance-based phylogenetic inference and
+This submodule implements algorithms for distance-based phylogenetic inference and
 refinement under the minimum evolution (ME) criterion. They were originally introduced
 in:
 
     Desper, R., & Gascuel, O. (2002). Fast and accurate phylogeny reconstruction
     algorithms based on the minimum-evolution principle. J Comput Biol, 9(5), 687-705.
 
-The four algorithms are (named following the original publication):
+    Hordijk, W., & Gascuel, O. (2005). Improving the efficiency of SPR moves in
+    phylogenetic tree search methods based on maximum likelihood. Bioinformatics,
+    21(24), 4338-4347.
+
+    Lefort, V., Desper, R., & Gascuel, O. (2015). FastME 2.0: a comprehensive,
+    accurate, and fast distance-based phylogeny inference program. Mol Biol Evol,
+    32(10), 2798-2800.
+
+The implemented algorithms are:
 
     De novo reconstruction of phylogenetic trees using an agglomerative clustering
     strategy that iteratively inserts new taxa into a growing tree:
@@ -23,23 +31,25 @@ The four algorithms are (named following the original publication):
     1. GME: Greedy minimum evolution (using an OLS framework).
     2. BME: Balanced minimum evolution (using a balanced framework).
 
-    Rearrangement of existing phylogenetic trees using the nearest neighbor interchange
-    (NNI) strategy that iteratively swaps branches to improve optimality:
+    Rearrangement of existing phylogenetic trees to improve optimality:
 
-    3. FastNNI: using an OLS framework.
-    4. BNNI: using a balanced framework.
+    3. FastNNI: nearest neighbor interchange (NNI) using an OLS framework.
+    4. BNNI: nearest neighbor interchange (NNI) using a balanced framework.
+    5. OLS SPR: subtree pruning and regrafting (SPR) using an OLS framework.
+    6. BSPR: subtree pruning and regrafting (SPR) using a balanced framework.
 
 ***
 
-These four algorithms share the same mathematical foundations with the algorithms
-provided by the FastME package:
+These algorithms share the same mathematical foundations with the algorithms provided
+by the FastME package:
 
     1. GME: `-m O -w O`
     2. BME: `-m B -w B`
     3. GME with FastNNI: `-m O -w O -n O`
     4. BME with BNNI: `-m B -w B -n B`
+    5. BME with SPR: `-m B -w B -s`
 
-The algorithms implemented here were designed from scratch based on the original paper.
+The algorithms implemented here were designed from scratch based on the original papers.
 Multiple optimization strategies were incorporated to make them efficient.
 
 ***
@@ -144,6 +154,9 @@ from ._c_me import (
     _ols_all_swaps,
     _ols_corner_swaps,
     _bal_all_swaps,
+    _spr_apply,
+    _bal_spr_search,
+    _ols_spr_search,
     _get_num_threads,
     _clade_chunk,
     _bal_avgdist_chunk,
@@ -190,6 +203,7 @@ def gme(dm, neg_as_zero=True, **kwargs):
     --------
     bme
     nni
+    spr
     nj
 
     Notes
@@ -337,6 +351,7 @@ def bme(dm, neg_as_zero=True, **kwargs):
     --------
     gme
     nni
+    spr
     nj
 
     Notes
@@ -454,7 +469,7 @@ def bme(dm, neg_as_zero=True, **kwargs):
     return _to_treenode(tree, dm.ids, lens, unroot=True)
 
 
-def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
+def nni(tree, dm, balanced=True, neg_as_zero=True, tol=1e-7, **kwargs):
     r"""Perform nearest neighbor interchange (NNI) to improve a phylogenetic tree.
 
     .. versionadded:: 0.6.2
@@ -464,7 +479,8 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
 
     .. versionchanged:: 0.7.5
         Memory usage halved via condensed average distance matrix, computational
-        efficiency significantly improved, and parallelization enabled by default.
+        efficiency significantly improved, parallelization enabled by default, and
+        convergence tolerance ``tol`` added.
 
     Parameters
     ----------
@@ -479,11 +495,23 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
         Use the OLS framework (False) or the balanced framework (True, default).
     neg_as_zero : bool, optional
         If True (default), convert negative branch lengths into zeros.
+    tol : float, optional
+        Convergence tolerance (default: ``1e-7``). Swaps are performed while the
+        best candidate swap reduces total tree length by more than ``tol``. Must be
+        non-negative.
 
     Returns
     -------
     TreeNode
         Rearranged phylogenetic tree.
+
+    See Also
+    --------
+    spr
+    bme
+    gme
+    nj
+    bionj
 
     Notes
     -----
@@ -609,6 +637,7 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
 
     """
     _validate_dm_and_tree(dm, tree)
+    tol = _parse_tol(tol)
 
     # ensure redundant, C-contiguous array for Cython kernels
     data = _prepare_dm(dm)
@@ -623,7 +652,202 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, **kwargs):
 
     # perform BNNI or FastNNI
     func = _bnni if balanced else _fastnni
-    func(data, tree, order, lens, **kwargs)
+    func(data, tree, order, lens, tol=tol, **kwargs)
+
+    if neg_as_zero:
+        lens[lens < 0] = 0
+
+    # generate TreeNode object
+    return _to_treenode(tree, taxa, lens, unroot=True)
+
+
+def spr(tree, dm, balanced=True, neg_as_zero=True, tol=1e-7, **kwargs):
+    r"""Perform subtree pruning and regrafting (SPR) to improve a phylogenetic tree.
+
+    .. versionadded:: 0.7.5
+
+    Parameters
+    ----------
+    tree : TreeNode
+        Input phylogenetic tree to be rearranged.
+    dm : DistanceMatrix
+        Input distance matrix containing distances between taxa. If ``dm`` is
+        Fortran-contiguous, its transpose is used as a zero-copy C-contiguous view. If
+        ``dm`` is stored in condensed form or has non-contiguous strides, a redundant
+        C-contiguous copy is created automatically.
+    balanced : bool, optional
+        Use the OLS framework (False) or the balanced framework (True, default).
+    neg_as_zero : bool, optional
+        If True (default), convert negative branch lengths into zeros.
+    tol : float, optional
+        Convergence tolerance (default: ``1e-7``). Moves are performed while the
+        best candidate SPR move reduces total tree length by more than ``tol``. Must
+        be non-negative.
+
+    Returns
+    -------
+    TreeNode
+        Rearranged phylogenetic tree.
+
+    See Also
+    --------
+    nni
+    bme
+    gme
+    nj
+    bionj
+
+    Notes
+    -----
+    Subtree pruning and regrafting (SPR) rearranges a phylogenetic tree by detaching
+    (pruning) a subtree and reattaching (regrafting) it onto another branch of the
+    remaining tree. Because SPR explores a much larger neighborhood than nearest
+    neighbor interchange (:func:`nni`), it often escapes local optima and yields
+    shorter, more accurate trees.
+
+    This function performs steepest-descent SPR under the minimum evolution (ME)
+    criterion. Two frameworks are supported:
+
+    * **Balanced SPR (BSPR, ``balanced=True``)**: minimizes balanced tree length
+      (BME), following the algorithm of [1]_ as implemented in FastME 2.0 [2]_.
+    * **OLS SPR (``balanced=False``)**: minimizes ordinary least squares (OLS) tree
+      length using exact taxon-count updates and Desper & Gascuel's OLS NNI step
+      formula [3]_.
+
+    Each iteration computes the subtree average distance matrix and evaluates all
+    :math:`O(n^2)` candidate SPR moves in :math:`O(1)` time per move, yielding
+    :math:`O(kn^2)` time complexity for :math:`k` accepted moves and :math:`O(n^2)`
+    memory without materializing a move-weight matrix.
+
+    .. note::
+        With ``balanced=True``, this algorithm is mathematically equivalent to the
+        "SPR" search in FastME 2.0 [2]_. This implementation was written from scratch
+        based on [1]_ and [2]_, and while it typically produces identical or equally
+        optimal trees as FastME, tie-breaking or stopping tolerance differences may
+        occasionally lead to different local optima.
+
+    The set of taxa in the tree (accessible via :meth:`~TreeNode.subset`) must match
+    those in the distance matrix. The tree may be rooted or unrooted, but it must be
+    strictly bifurcating. One can apply :meth:`~TreeNode.is_bifurcating` to check if
+    the tree is strictly bifurcating:
+
+    .. code-block:: python
+
+        tree.is_bifurcating(strict=True, include_self=False)
+
+    If not, one can apply :meth:`~TreeNode.bifurcate` and :meth:`~TreeNode.prune` to
+    convert the tree into a bifurcating one.
+
+    A special case is when the root node itself is a taxon (and it is connected to only
+    one child), a format that can be generated by some phylogenetic analyses (e.g., by
+    calling :meth:`~TreeNode.root_at` on a tip). This format is currently unsupported
+    by this function. One needs to reroot the tree in such a case.
+
+    The output tree is unrooted, with the first taxon in the distance matrix placed as
+    a child of the root node. Branch lengths are assigned according to the framework of
+    choice. See also :func:`nj` regarding rooting an unrooted tree and dealing with
+    potential negative branch lengths.
+
+    **Parallelization**
+
+    This function utilizes parallelization to improve efficiency. By default, it runs
+    in parallel when the input tree has at least 500 taxa, a threshold that can be
+    modified by setting the hidden parameter ``parallel`` (e.g., ``parallel=100``).
+    Setting it to ``True`` always enables parallelization regardless of tree size.
+    Setting it to ``False`` disables parallelization completely. See also
+    `this section <https://scikit.bio/install.html#parallelization>`_ on how to specify
+    the number of threads to use for parallelization.
+
+    **Floating-point precision**
+
+    This algorithm natively supports float32 and float64 calculations without casting.
+    The former has half memory cost and faster runtime compared to the latter, at the
+    cost of reduced precision. To control the floating-point precision, supply a
+    distance matrix of the desired type (e.g.,
+    ``spr(tree, DistanceMatrix.read(file, dtype='float32'))``).
+
+    References
+    ----------
+    .. [1] Hordijk, W., & Gascuel, O. (2005). Improving the efficiency of SPR moves in
+       phylogenetic tree search methods based on maximum likelihood. Bioinformatics,
+       21(24), 4338-4347.
+
+    .. [2] Lefort, V., Desper, R., & Gascuel, O. (2015). FastME 2.0: a comprehensive,
+       accurate, and fast distance-based phylogeny inference program. Mol Biol Evol,
+       32(10), 2798-2800.
+
+    .. [3] Desper, R., & Gascuel, O. (2002). Fast and accurate phylogeny reconstruction
+       algorithms based on the minimum-evolution principle. J Comput Biol, 9(5),
+       687-705.
+
+    Examples
+    --------
+    >>> from skbio import DistanceMatrix, TreeNode
+    >>> from skbio.tree import spr
+
+    Define a distance matrix describing the distances between five taxa.
+
+    >>> dm = DistanceMatrix([[0, 0.02,  0.18,  0.34,  0.55],
+    ...                      [0.02,  0, 0.19, 0.35,  0.55],
+    ...                      [0.18, 0.19,  0,  0.34,  0.54],
+    ...                      [0.34, 0.35, 0.34,  0,  0.62],
+    ...                      [0.55, 0.55, 0.54, 0.62,  0]],
+    ...                     ['human','monkey','pig','rat','chicken'])
+
+    Provide a tree to be rearranged. The tree must be bifurcating. Branch lengths are
+    not required.
+
+    >>> tree = TreeNode.read(["((human,chicken),(rat,monkey),pig);"])
+    >>> print(tree.ascii_art())
+                        /-human
+              /--------|
+             |          \-chicken
+             |
+    ---------|          /-rat
+             |---------|
+             |          \-monkey
+             |
+              \-pig
+
+    Perform subtree pruning and regrafting (SPR). This will rearrange tree topology to
+    better approach the minimum evolution criterion.
+
+    >>> tree = spr(tree, dm)
+    >>> print(tree.ascii_art())
+              /-monkey
+             |
+             |                    /-rat
+             |          /--------|
+    ---------|---------|          \-chicken
+             |         |
+             |          \-pig
+             |
+              \-human
+
+    Besides rearranging tree topology, estimated branch lengths are assigned to the
+    tree.
+
+    >>> rat = tree.find('rat')
+    >>> print(rat.length)
+    0.20875
+
+    """
+    _validate_dm_and_tree(dm, tree)
+    tol = _parse_tol(tol)
+
+    # ensure redundant, C-contiguous array for Cython kernels
+    data = _prepare_dm(dm)
+
+    # generate tree array
+    taxa = dm.ids
+    tree = _root_from_treenode(tree, taxa)
+    order = np.arange(tree.shape[0], dtype=int)
+
+    # allocate lengths
+    lens = np.empty(len(tree), dtype=dm.dtype)
+
+    # perform BSPR or OLS SPR
+    _spr(data, tree, order, lens, balanced=balanced, tol=tol, **kwargs)
 
     if neg_as_zero:
         lens[lens < 0] = 0
@@ -1117,7 +1341,7 @@ def _bme(dm, parallel=500, factor=10):
     return tree, lens
 
 
-def _fastnni(dm, tree, order, lens, parallel=500, factor=4):
+def _fastnni(dm, tree, order, lens, tol=1e-7, parallel=500, factor=4):
     r"""Perform fast nearest neighbor interchange (FastNNI) on a tree.
 
     To improve the tree under the minimum evolution (ME) criterion using an OLS
@@ -1133,6 +1357,9 @@ def _fastnni(dm, tree, order, lens, parallel=500, factor=4):
         Preorder traversal array, modified in place.
     lens : ndarray of float of shape (2m - 3,)
         Output array for estimated branch lengths.
+    tol : float
+        Minimum decrease in total OLS tree length required to accept a swap
+        (default: ``1e-7``).
     parallel : bool or int
         Whether to parallelize (bool) and minimum taxon count to enable
         parallelization (int, default: 500).
@@ -1235,10 +1462,15 @@ def _fastnni(dm, tree, order, lens, parallel=500, factor=4):
     heap = [(lens[i], i, sides[i]) for i in np.flatnonzero(lens)]
     heapify(heap)
 
-    # Iteratively swap branches until there is no more beneficial swap.
+    # Iteratively swap branches until no swap reduces tree length by more than `tol`.
+    # Note: `_ols_swap` omits the 0.5 factor, so `-L` is twice the actual reduction.
+    tol2 = 2.0 * tol
     while heap:
         # Pop the swap that reduces the most length.
         L, target, side = heappop(heap)
+
+        if L >= -tol2:
+            break
 
         # Skip if this swap is outdated.
         if L != lens[target] or side != sides[target]:
@@ -1260,7 +1492,7 @@ def _fastnni(dm, tree, order, lens, parallel=500, factor=4):
     _ols_lengths(lens, adm, tree, tacts)
 
 
-def _bnni(dm, tree, order, lens, parallel=500, factor=4):
+def _bnni(dm, tree, order, lens, tol=1e-7, parallel=500, factor=4):
     r"""Perform balanced nearest neighbor interchange (BNNI) on a tree.
 
     To improve the tree under the balanced minimum evolution (BME) criterion given a
@@ -1276,6 +1508,9 @@ def _bnni(dm, tree, order, lens, parallel=500, factor=4):
         Preorder traversal array, modified in place.
     lens : ndarray of float of shape (2m - 3,)
         Output array for estimated branch lengths.
+    tol : float
+        Minimum decrease in total balanced tree length required to accept a swap
+        (default: ``1e-7``).
     parallel : bool or int
         Whether to parallelize (bool) and minimum taxon count to enable
         parallelization (int, default: 500).
@@ -1356,14 +1591,16 @@ def _bnni(dm, tree, order, lens, parallel=500, factor=4):
     ancx = np.empty(n, dtype=int)
     lvls = np.empty(n, dtype=int)
 
-    # Iteratively swap branches until there is no more beneficial swap.
+    # Iteratively swap branches until no swap reduces tree length by more than `tol`.
+    # Note: `_bal_all_swaps` omits the 0.25 factor, so `gains` is 4x actual reduction.
+    tol4 = 4.0 * tol
     while nb:
         # Calculate length reductions of all possible swaps.
         _bal_all_swaps(gains, sides, nodes, adm, tree, use_par)
 
-        # Find the swap with the maximum length reduction, and stop if non-positive.
+        # Find the swap with the maximum length reduction, and stop if <= 4 * tol.
         branch = gains.argmax()
-        if gains[branch] <= 0:
+        if gains[branch] <= tol4:
             break
         target, side = nodes[branch], sides[branch]
 
@@ -1392,6 +1629,137 @@ def _bnni(dm, tree, order, lens, parallel=500, factor=4):
 
     # Calculate branch lengths using a balanced framework.
     _bal_lengths(lens, adm, tree)
+
+
+def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4):
+    r"""Perform subtree pruning and regrafting (SPR) on a tree.
+
+    Iteratively applies the steepest-descent SPR move under the balanced (BME) or
+    ordinary least squares (OLS) minimum evolution criterion until no move reduces
+    total tree length by more than ``tol``.
+
+    Parameters
+    ----------
+    dm : ndarray of float of shape (m, m)
+        Input distance matrix containing distances between taxa.
+    tree : ndarray of int of shape (2m - 3, 4)
+        Input tree topology array, modified in place.
+    order : ndarray of int of shape (2m - 3,)
+        Preorder traversal array, modified in place.
+    lens : ndarray of float of shape (2m - 3,)
+        Output array for estimated branch lengths.
+    balanced : bool
+        Use the balanced (True, default) or OLS (False) framework.
+    tol : float
+        Minimum decrease in total tree length required to accept a move
+        (default: ``1e-7``).
+    parallel : bool or int
+        Whether to parallelize (bool) and minimum taxon count to enable
+        parallelization (int, default: 500).
+    factor : int
+        During parallel matrix construction, partition the tree into chunks of
+        available thread count multiplied by this number (default: 4).
+
+    """
+    dtype = dm.dtype
+    m = dm.shape[0]
+    n = tree.shape[0]
+
+    threads, parallel, factor = _parse_parallel(parallel, factor)
+    use_par = bool(parallel) and threads > 1 and m >= parallel
+
+    # Node counts (`sizes` for balanced) or taxon counts (`tacts` for OLS).
+    counts = np.empty(n, dtype=int)
+    adm = np.empty(_cond_n(n), dtype=dtype)
+
+    if use_par:
+        arange_n = np.arange(n, dtype=int)
+        index = np.empty(n, dtype=int)
+        clades = np.empty(n, dtype=int)
+        chunks = np.empty(n + 1, dtype=int)
+        roots = np.empty(n, dtype=int)
+        skel = np.empty(n, dtype=int)
+
+    def _rebuild():
+        if balanced:
+            _calc_sizes(n, tree, order, counts)
+            if use_par:
+                index[order] = arange_n
+                iroo, nchu, iskel = _clade_chunk(
+                    n, order, counts, threads * factor, clades, chunks, roots, skel
+                )
+                _bal_avgdist_matrix_p(
+                    adm, dm, tree, order, index, counts,
+                    clades, chunks, roots, skel, iroo, nchu, iskel,
+                )
+            else:
+                _bal_avgdist_matrix(adm, dm, tree, order, counts)
+            _bal_lengths(lens, adm, tree)
+        else:
+            _calc_tacts(n, tree, order, counts)
+            if use_par:
+                index[order] = arange_n
+                iroo, nchu, iskel = _clade_chunk(
+                    n, order, counts, threads * factor, clades, chunks, roots, skel,
+                    True,
+                )
+                _avgdist_matrix_p(
+                    adm, dm, tree, order, index, counts,
+                    clades, chunks, roots, skel, iroo, nchu, iskel,
+                )
+            else:
+                _avgdist_matrix(adm, dm, tree, order, counts)
+            _ols_lengths(lens, adm, tree, counts)
+
+    _rebuild()
+
+    # Fewer than 4 taxa have only one unrooted binary topology (no SPR moves).
+    if m < 4:
+        return
+
+    # Scratch arrays for SPR search and in-place topology updates.
+    n_stk = threads if use_par else 1
+    stack = np.empty(n, dtype=int)
+    stk_nodes = np.empty((n_stk, n), dtype=int)
+    stk_daps = np.empty((n_stk, n), dtype=dtype)
+    stk_dls = np.empty((n_stk, n), dtype=dtype)
+    if balanced:
+        stk_ws = np.empty((n_stk, n), dtype=dtype)
+    best_dls = np.empty(n, dtype=dtype)
+    best_dirs = np.empty(n, dtype=int)
+    best_regs = np.empty(n, dtype=int)
+
+    # Pre-allocated rollback buffers to guarantee strict tree-length decrease under
+    # floating-point rounding (e.g., when `tol=0` or in `float32`).
+    prev_tree = np.empty_like(tree)
+    prev_lens = np.empty_like(lens)
+    best_L = float(lens.sum(dtype=np.float64))
+
+    while True:
+        if balanced:
+            dl, prune, pdir, regraft = _bal_spr_search(
+                adm, tree, stk_nodes, stk_daps, stk_dls, stk_ws,
+                best_dls, best_dirs, best_regs, use_par,
+            )
+        else:
+            dl, prune, pdir, regraft = _ols_spr_search(
+                adm, tree, counts, stk_nodes, stk_daps, stk_dls,
+                best_dls, best_dirs, best_regs, use_par,
+            )
+
+        if dl >= -tol:
+            break
+
+        np.copyto(prev_tree, tree)
+        np.copyto(prev_lens, lens)
+        _spr_apply(prune, pdir, regraft, tree, order, stack)
+        _rebuild()
+        new_L = float(lens.sum(dtype=np.float64))
+        if new_L >= best_L:
+            np.copyto(tree, prev_tree)
+            np.copyto(lens, prev_lens)
+            break
+        best_L = new_L
 
 
 def _prepare_dm(dm):
@@ -1424,6 +1792,16 @@ def _parse_parallel(parallel, factor):
         raise ValueError("`factor` must be a positive integer.")
 
     return _get_num_threads(), par, fac
+
+
+def _parse_tol(tol):
+    """Validate and normalize convergence tolerance to a non-negative float."""
+    if isinstance(tol, (bool, np.bool_)):
+        raise TypeError("`tol` must be a non-negative number.")
+    val = float(tol)
+    if not (val >= 0.0):
+        raise ValueError("`tol` must be non-negative.")
+    return val
 
 
 def _cond_n(n):
