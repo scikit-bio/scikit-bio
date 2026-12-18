@@ -62,7 +62,7 @@ cdef inline Py_ssize_t condensed_index(Py_ssize_t i, Py_ssize_t j, Py_ssize_t n)
     return i_min * n + j_max - ((i_min + 2) * (i_min + 1)) // 2
 
 
-def is_symmetric_and_hollow_cy(TReal[:, ::1] mat, bint parallel=True):
+def is_symmetric_and_hollow_cy(const TReal[:, ::1] mat, bint parallel=True):
     """
     Check if mat is symmetric and hollow.
     Equivalent to [not (mat.T != mat).any(), np.trace(mat) == 0]
@@ -112,7 +112,7 @@ def is_symmetric_and_hollow_cy(TReal[:, ::1] mat, bint parallel=True):
 
 
 
-def distmat_reorder_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
+def distmat_reorder_cy(const TReal[:, ::1] in_mat, const intp_t[::1] reorder_vec,
                        TReal[:, ::1] out_mat, bint parallel=True):
     """
     Reorder the rows and columns of a distance matrix
@@ -165,7 +165,7 @@ def distmat_reorder_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
            out_mat[row,col] = in_mat[vrow, reorder_vec[col]]
 
 
-def distmat_reorder_condensed_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
+def distmat_reorder_condensed_cy(const TReal[:, ::1] in_mat, const intp_t[::1] reorder_vec,
                                  TReal[::1] out_mat_condensed,
                                  bint parallel=True):
     """
@@ -217,9 +217,9 @@ def distmat_reorder_condensed_cy(TReal[:, ::1] in_mat, intp_t[::1] reorder_vec,
 
 
 
-def mantel_perm_pearsonr_cy(TReal[:, ::1] x_data, intp_t[:, ::1] perm_order,
+def mantel_perm_pearsonr_cy(const TReal[:, ::1] x_data, const intp_t[:, ::1] perm_order,
                             TReal xmean, TReal normxm,
-                            TReal[::1] ym_normalized,
+                            const TReal[::1] ym_normalized,
                             TReal[::1] permuted_stats):
     """
     Fused permute, fma, pearsonr for mantel.
@@ -298,10 +298,10 @@ def mantel_perm_pearsonr_cy(TReal[:, ::1] x_data, intp_t[:, ::1] perm_order,
 
 
 
-def mantel_perm_pearsonr_condensed_cy(TReal[::1] x_data_condensed, 
-                                      intp_t[:, ::1] perm_order,
+def mantel_perm_pearsonr_condensed_cy(const TReal[::1] x_data_condensed, 
+                                      const intp_t[:, ::1] perm_order,
                                       TReal xmean, TReal normxm,
-                                      TReal[::1] ym_normalized,
+                                      const TReal[::1] ym_normalized,
                                       TReal[::1] permuted_stats):
     """
     Fused permute, fma, pearsonr for mantel using condensed distance matrix format.
@@ -369,9 +369,9 @@ def mantel_perm_pearsonr_condensed_cy(TReal[::1] x_data_condensed,
 
 
 
-def permanova_f_stat_sW_cy(TReal[:, ::1] distance_matrix,
-                           Py_ssize_t[::1] group_sizes,
-                           Py_ssize_t[::1] grouping):
+def permanova_f_stat_sW_cy(const TReal[:, ::1] distance_matrix,
+                           const Py_ssize_t[::1] group_sizes,
+                           const Py_ssize_t[::1] grouping):
     """Compute PERMANOVA pseudo-F partial statistic."""
     cdef Py_ssize_t in_n = distance_matrix.shape[0]
     cdef Py_ssize_t in2 = distance_matrix.shape[1]
@@ -415,9 +415,9 @@ def permanova_f_stat_sW_cy(TReal[:, ::1] distance_matrix,
     return s_W
 
 
-def permanova_f_stat_sW_condensed_cy(TReal[::1] distance_matrix,
-                           Py_ssize_t[::1] group_sizes,
-                           Py_ssize_t[::1] grouping):
+def permanova_f_stat_sW_condensed_cy(const TReal[::1] distance_matrix,
+                           const Py_ssize_t[::1] group_sizes,
+                           const Py_ssize_t[::1] grouping):
     """Compute PERMANOVA pseudo-F partial statistic."""
     cdef Py_ssize_t condensed_size = distance_matrix.shape[0]
     cdef Py_ssize_t grouping_size = grouping.shape[0]
@@ -468,7 +468,7 @@ def permanova_f_stat_sW_condensed_cy(TReal[::1] distance_matrix,
     return s_W
 
 
-def geomedian_axis_one(floating[:, :] X, floating eps=1e-7,
+def geomedian_axis_one(const floating[:, :] X, floating eps=1e-7,
                            size_t maxiters=500):
     """Compute high dimensional median.
     
@@ -561,7 +561,7 @@ def geomedian_axis_one(floating[:, :] X, floating eps=1e-7,
     return y
 
 
-cdef floating _dist_euclidean(floating[:] x, floating[:] y) noexcept nogil:
+cdef floating _dist_euclidean(const floating[:] x, const floating[:] y) noexcept nogil:
     cdef size_t n = x.shape[0]
     cdef float64_t d = 0.
     cdef float64_t tmp
@@ -571,7 +571,7 @@ cdef floating _dist_euclidean(floating[:] x, floating[:] y) noexcept nogil:
     return <floating>sqrt(d)
 
 
-cdef floating _norm_euclidean(floating[:] x) noexcept nogil:
+cdef floating _norm_euclidean(const floating[:] x) noexcept nogil:
     cdef size_t n = x.shape[0]
     cdef float64_t d = 0.
     for i in range(n):
@@ -579,7 +579,7 @@ cdef floating _norm_euclidean(floating[:] x) noexcept nogil:
     return <floating>sqrt(d)
 
 
-cdef floating _sum(floating[:] x) noexcept nogil:
+cdef floating _sum(const floating[:] x) noexcept nogil:
     cdef size_t n = x.shape[0]
     cdef float64_t total = 0.
     for i in range(n):

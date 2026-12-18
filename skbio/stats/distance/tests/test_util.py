@@ -11,6 +11,7 @@ from unittest import TestCase, main
 import numpy as np
 import numpy.testing as npt
 
+from skbio.stats.distance._cutils import is_symmetric_and_hollow_cy
 from skbio.stats.distance._utils import (
     is_symmetric_and_hollow,
     is_symmetric,
@@ -140,6 +141,31 @@ class UtilsTests(TestCase):
         obs = distmat_reorder_condensed(mat, [2, 1, 2])
         exp = np.array([4, 0, 4]).astype(float)
         npt.assert_array_equal(obs, exp)
+
+    def test_distmat_reorder_readonly(self):
+        mat = np.array([
+            [0, 1, 2, 3],
+            [1, 0, 4, 5],
+            [2, 4, 0, 6],
+            [3, 5, 6, 0],
+        ]).astype(float)
+        vec = np.array([1, 0, 3, 2], dtype=np.intp)
+        exp = distmat_reorder(mat, vec)
+        exp_condensed = distmat_reorder_condensed(mat, vec)
+        mat.setflags(write=False)
+        vec.setflags(write=False)
+        npt.assert_array_equal(distmat_reorder(mat, vec), exp)
+        npt.assert_array_equal(distmat_reorder_condensed(mat, vec),
+                               exp_condensed)
+
+    def test_is_symmetric_and_hollow_cy_readonly(self):
+        mat = np.array([
+            [0, 1, 2],
+            [1, 0, 4],
+            [2, 4, 0],
+        ]).astype(float)
+        mat.setflags(write=False)
+        self.assertListEqual(is_symmetric_and_hollow_cy(mat), [True, True])
 
 
 if __name__ == '__main__':
