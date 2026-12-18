@@ -810,6 +810,13 @@ class MetricGetters(TestCase):
         self.assertTrue('faith_pd' in m)
         self.assertTrue('chao1' in m)
 
+    def test_get_alpha_diversity_metrics_only_metrics(self):
+        m = get_alpha_diversity_metrics()
+        # helper functions and deprecated aliases are not metrics
+        self.assertNotIn('register_aliases', m)
+        self.assertNotIn('observed_otus', m)
+        self.assertEqual(len(m), len(set(m)))
+
     def test_get_alpha_diversity_metrics_sorted(self):
         m = get_alpha_diversity_metrics()
         n = sorted(list(m))
