@@ -100,7 +100,7 @@ def _create_table_1d(data, index=None, backend=None):
 
     data = _to_host(data)
 
-    if backend in ("pandas"):  # , "biom"):
+    if backend == "pandas":
         return pd.Series(data, index=index)
     elif backend == "numpy":
         return np.array(data)

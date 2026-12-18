@@ -319,8 +319,10 @@ class TestPandas(TestCase):
         npt.assert_array_equal(obs, exp)
 
     def test_create_table_1d_bad_backend(self):
-        with self.assertRaisesRegex(ValueError, "Unsupported backend: 'nonsense'"):
-            _create_table_1d(self.data, backend="nonsense")
+        for bad in ("nonsense", "panda", "", 123):
+            msg = f"Unsupported backend: '{bad}'"
+            with self.subTest(backend=bad), self.assertRaisesRegex(ValueError, msg):
+                _create_table_1d(self.data_1d, backend=bad)
 
 
 class TestNumpy(TestCase):
@@ -383,8 +385,10 @@ class TestNumpy(TestCase):
         pdt.assert_series_equal(obs, exp)
 
     def test_create_table_1d_bad_backend(self):
-        with self.assertRaisesRegex(ValueError, "Unsupported backend: 'nonsense'"):
-            _create_table_1d(self.data, backend="nonsense")
+        for bad in ("nonsense", "panda", "", 123):
+            msg = f"Unsupported backend: '{bad}'"
+            with self.subTest(backend=bad), self.assertRaisesRegex(ValueError, msg):
+                _create_table_1d(self.data_1d, backend=bad)
 
 
 @skipIf(pl is None, "Polars is not available for unit tests.")
@@ -468,8 +472,10 @@ class TestPolars(TestCase):
         npt.assert_array_equal(obs, exp)
 
     def test_create_table_1d_bad_backend(self):
-        with self.assertRaisesRegex(ValueError, "Unsupported backend: 'nonsense'"):
-            _create_table_1d(self.data, backend="nonsense")
+        for bad in ("nonsense", "panda", "", 123):
+            msg = f"Unsupported backend: '{bad}'"
+            with self.subTest(backend=bad), self.assertRaisesRegex(ValueError, msg):
+                _create_table_1d(self.data_1d, backend=bad)
 
 
 class TestBIOM(TestCase):
