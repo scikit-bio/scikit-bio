@@ -1456,11 +1456,15 @@ def _fastnni(dm, tree, order, lens, tol=1e-7, parallel=500, factor=4):
     else:
         _avgdist_matrix(adm, dm, tree, order, tacts)
 
-    # Calculate length changes of all possible swaps.
-    _ols_all_swaps(lens, adm, tree, tacts, sides)
+    # Calculate initial OLS branch lengths and total tree length in float64.
+    best_L = _ols_lengths(lens, adm, tree, tacts)
+
+    # Calculate length changes of all possible swaps (separate from branch `lens`).
+    gains = np.empty(n, dtype=dtype)
+    _ols_all_swaps(gains, adm, tree, tacts, sides)
 
     # Create a heap that stores negative length changes and their nodes and sides.
-    heap = [(lens[i], i, sides[i]) for i in np.flatnonzero(lens)]
+    heap = [(gains[i], i, sides[i]) for i in np.flatnonzero(gains)]
     heapify(heap)
 
     # Iteratively swap branches until no swap reduces tree length by more than `tol`.
@@ -1470,15 +1474,15 @@ def _fastnni(dm, tree, order, lens, tol=1e-7, parallel=500, factor=4):
         # Pop the swap that reduces the most length.
         L, target, side = heappop(heap)
 
-        if L >= -tol2:
+        if float(L) >= -tol2:
             break
 
         # Skip if this swap is outdated.
-        if L != lens[target] or side != sides[target]:
+        if L != gains[target] or side != sides[target]:
             continue
 
         # Reset this swap.
-        lens[target] = 0
+        gains[target] = 0
 
         # Swap the branches in the tree.
         _swap_branches(target, side, tree, order, index, stack, tacts=tacts)
@@ -1486,11 +1490,18 @@ def _fastnni(dm, tree, order, lens, tol=1e-7, parallel=500, factor=4):
         # Update average distances after swapping.
         _avgdist_swap(index[target], side, adm, tree, order, tacts, use_par)
 
-        # Update length reductions of swaps of the four corner branches.
-        _ols_corner_swaps(target, heap, lens, adm, tree, tacts, sides)
+        # Verify strict objective decrease > tol; roll back via self-inverse swap if
+        # floating-point rounding produced a spurious gain.
+        new_L = _ols_lengths(lens, adm, tree, tacts)
+        if not (best_L - new_L > tol):
+            _swap_branches(target, side, tree, order, index, stack, tacts=tacts)
+            _avgdist_swap(index[target], side, adm, tree, order, tacts, use_par)
+            _ols_lengths(lens, adm, tree, tacts)
+            break
+        best_L = new_L
 
-    # Calculate branch lengths using an OLS framework.
-    _ols_lengths(lens, adm, tree, tacts)
+        # Update length reductions of swaps of the four corner branches.
+        _ols_corner_swaps(target, heap, gains, adm, tree, tacts, sides)
 
 
 def _bnni(dm, tree, order, lens, tol=1e-7, parallel=500, factor=4):
@@ -1592,6 +1603,9 @@ def _bnni(dm, tree, order, lens, tol=1e-7, parallel=500, factor=4):
     ancx = np.empty(n, dtype=int)
     lvls = np.empty(n, dtype=int)
 
+    # Calculate initial balanced branch lengths and total tree length in float64.
+    best_L = _bal_lengths(lens, adm, tree)
+
     # Iteratively swap branches until no swap reduces tree length by more than `tol`.
     # Note: `_bal_all_swaps` omits the 0.25 factor, so `gains` is 4x actual reduction.
     tol4 = 4.0 * tol
@@ -1601,7 +1615,7 @@ def _bnni(dm, tree, order, lens, tol=1e-7, parallel=500, factor=4):
 
         # Find the swap with the maximum length reduction, and stop if <= 4 * tol.
         branch = gains.argmax()
-        if gains[branch] <= tol4:
+        if float(gains[branch]) <= tol4:
             break
         target, side = nodes[branch], sides[branch]
 
@@ -1628,8 +1642,32 @@ def _bnni(dm, tree, order, lens, tol=1e-7, parallel=500, factor=4):
             use_par,
         )
 
-    # Calculate branch lengths using a balanced framework.
-    _bal_lengths(lens, adm, tree)
+        # Verify strict objective decrease > tol; roll back via self-inverse swap if
+        # floating-point rounding produced a spurious gain (prevents cycling).
+        new_L = _bal_lengths(lens, adm, tree)
+        if not (best_L - new_L > tol):
+            _swap_branches(
+                target, side, tree, order, index, stack, sizes=sizes, deeps=deeps
+            )
+            _bal_avgdist_swap(
+                adm,
+                target,
+                side,
+                tree,
+                order,
+                index,
+                sizes,
+                deeps,
+                diffs,
+                npots,
+                stack,
+                ancx,
+                lvls,
+                use_par,
+            )
+            _bal_lengths(lens, adm, tree)
+            break
+        best_L = new_L
 
 
 def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4):
@@ -1672,7 +1710,6 @@ def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4)
     # Node counts (`sizes` for balanced) or taxon counts (`tacts` for OLS).
     counts = np.empty(n, dtype=int)
     adm = np.empty(_cond_n(n), dtype=dtype)
-    index = np.empty(n, dtype=int)
     tmp_tree = np.empty_like(tree)
 
     if use_par:
@@ -1694,7 +1731,7 @@ def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4)
                 )
             else:
                 _bal_avgdist_matrix(adm, dm, tree, order, counts)
-            _bal_lengths(lens, adm, tree)
+            return _bal_lengths(lens, adm, tree)
         else:
             _calc_tacts(n, tree, order, counts)
             if use_par:
@@ -1708,47 +1745,52 @@ def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4)
                 )
             else:
                 _avgdist_matrix(adm, dm, tree, order, counts)
-            _ols_lengths(lens, adm, tree, counts)
+            return _ols_lengths(lens, adm, tree, counts)
 
     # Ensure node IDs match preorder (`order[i] == index[i] == i`) before building
-    # `adm`; this improves clade cache locality and satisfies `_bal_spr_search`.
-    _reindex_preorder(tree, order, tmp_tree, index)
-    _rebuild()
+    # `adm`; skip remapping when `order` is already `0..n-1` (the public `spr()` path).
+    arange_n = np.arange(n, dtype=int)
+    if np.array_equal(order, arange_n):
+        index = arange_n
+    else:
+        index = np.empty(n, dtype=int)
+        _reindex_preorder(tree, order, tmp_tree, index)
+    best_L = _rebuild()
 
     # Fewer than 4 taxa have only one unrooted binary topology (no SPR moves).
     if m < 4:
         return
 
-    # Scratch arrays for SPR search and in-place topology updates.
+    # Scratch arrays for SPR search and in-place topology updates. Row buffers match
+    # `adm` dtype; scalar accumulators use float64 to prevent float32 drift.
     n_stk = threads if use_par else 1
     stack = np.empty(n, dtype=int)
     stk_nodes = np.empty((n_stk, n), dtype=int)
-    stk_daps = np.empty((n_stk, n), dtype=dtype)
-    stk_dls = np.empty((n_stk, n), dtype=dtype)
-    best_dls = np.empty(n, dtype=dtype)
+    stk_daps = np.empty((n_stk, n), dtype=np.float64)
+    stk_dls = np.empty((n_stk, n), dtype=np.float64)
+    best_dls = np.empty(n, dtype=np.float64)
     best_dirs = np.empty(n, dtype=int)
     best_regs = np.empty(n, dtype=int)
     if balanced:
         int_nodes = np.empty(n, dtype=int)
-        dv1_sub = np.empty(n, dtype=dtype)
-        dv2_sub = np.empty(n, dtype=dtype)
+        dv1_sub = np.empty(n, dtype=np.float64)
+        dv2_sub = np.empty(n, dtype=np.float64)
         row_0 = np.empty(n, dtype=dtype)
         rows_l = np.empty((n_stk, n), dtype=dtype)
         rows_r = np.empty((n_stk, n), dtype=dtype)
-        stk_ws = np.empty((n_stk, n), dtype=dtype)
+        stk_ws = np.empty((n_stk, n), dtype=np.float64)
         best_prunes = np.empty(n, dtype=int)
     else:
-        dc12 = np.empty(n, dtype=dtype)
-        na_dv1 = np.empty(n, dtype=dtype)
-        na_dv2 = np.empty(n, dtype=dtype)
+        dc12 = np.empty(n, dtype=np.float64)
+        na_dv1 = np.empty(n, dtype=np.float64)
+        na_dv2 = np.empty(n, dtype=np.float64)
         inv_den = np.empty(n, dtype=np.float64)
         rows_p = np.empty((n_stk, n), dtype=dtype)
 
-    # Pre-allocated rollback buffers to guarantee strict tree-length decrease under
+    # Pre-allocated rollback buffers to guarantee strict decrease > tol under
     # floating-point rounding (e.g., when `tol=0` or in `float32`).
     prev_tree = np.empty_like(tree)
     prev_lens = np.empty_like(lens)
-    best_L = float(lens.sum(dtype=np.float64))
 
     while True:
         if balanced:
@@ -1771,9 +1813,8 @@ def _spr(dm, tree, order, lens, balanced=True, tol=1e-7, parallel=500, factor=4)
         np.copyto(prev_lens, lens)
         _spr_apply(prune, pdir, regraft, tree, order, stack)
         _reindex_preorder(tree, order, tmp_tree, index)
-        _rebuild()
-        new_L = float(lens.sum(dtype=np.float64))
-        if new_L >= best_L:
+        new_L = _rebuild()
+        if not (best_L - new_L > tol):
             np.copyto(tree, prev_tree)
             np.copyto(lens, prev_lens)
             break

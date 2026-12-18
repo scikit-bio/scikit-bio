@@ -868,6 +868,80 @@ class MeTests(TestCase):
                 with self.assertRaises(TypeError):
                     fn(tree, dm, balanced=balanced, tol=True)
 
+        # Float32 scalar promotion boundary: exact 1.0 improvement must pass
+        # tol = nextafter(1.0, 0.0) and stop at tol = 1.0 across all 4 modes.
+        d_exact = np.array(
+            [[0, 4, 2, 4], [4, 0, 4, 2], [2, 4, 0, 4], [4, 2, 4, 0]],
+            dtype=np.float32,
+        )
+        dm_ex = DistanceMatrix(d_exact, list("abcd"))
+        t_ex = TreeNode.read(["(a,b,(c,d));"])
+        tol_below = float(np.nextafter(1.0, 0.0))
+        for fn in (nni, spr):
+            for balanced in (True, False):
+                obs_move = fn(t_ex, dm_ex, balanced=balanced, tol=tol_below)
+                self.assertNotEqual(obs_move.compare_rfd(t_ex), 0.0)
+                obs_hold = fn(t_ex, dm_ex, balanced=balanced, tol=1.0)
+                self.assertEqual(obs_hold.compare_rfd(t_ex), 0.0)
+
+        # Strict `> tol` on float32 quartet with exact theoretical reduction 0.25.
+        d_q = np.array(
+            [
+                [0, 4.3, 3.9, 5.8],
+                [4.3, 0, 4.4, 3.6],
+                [3.9, 4.4, 0, 4.2],
+                [5.8, 3.6, 4.2, 0],
+            ],
+            dtype=np.float32,
+        )
+        dm_q = DistanceMatrix(d_q, list("abcd"))
+        obs_q = spr(t_ex, dm_q, balanced=True, tol=0.25)
+        self.assertEqual(obs_q.compare_rfd(t_ex), 0.0)
+
+        # Float32 genuine 1.788e-7 improvement (> default tol=1e-7) must not be
+        # falsely rolled back due to per-branch float32 rounding.
+        ks = {
+            ("a", "b"): -34, ("a", "c"): -53, ("a", "d"): -53,
+            ("b", "c"): 32, ("b", "d"): 20, ("c", "d"): 7,
+        }
+        ids4 = list("abcd")
+        d_cop = np.zeros((4, 4), dtype=np.float32)
+        for i, u in enumerate(ids4):
+            for j, v in enumerate(ids4):
+                if i < j:
+                    d_cop[i, j] = d_cop[j, i] = np.float32(1.0 + ks[(u, v)] * 2.0**-23)
+        dm_cop = DistanceMatrix(d_cop, ids4)
+        obs_cop = spr(t_ex, dm_cop, balanced=True)
+        self.assertNotEqual(obs_cop.compare_rfd(t_ex), 0.0)
+
+        # 5-taxon float32 star tree: BNNI and FastNNI must terminate without cycling.
+        x = np.array([2.6, 1.2, 1.0, 1.2, 8.1], dtype=np.float32)
+        d_star = x[:, None] + x[None, :]
+        np.fill_diagonal(d_star, 0)
+        dm_star = DistanceMatrix(d_star, list("abcde"))
+        t_star = TreeNode.read(["(a,b,(c,(d,e)));"])
+        for fn in (nni, spr):
+            for balanced in (True, False):
+                obs_star = fn(t_star, dm_star, balanced=balanced, parallel=False)
+                self.assertEqual(obs_star.count(tips=True), 5)
+
+        # Caterpillar (comb) tree & SPR idempotence.
+        rng = np.random.default_rng(7)
+        m = 20
+        mat = rng.uniform(0.1, 1.0, size=(m, m))
+        mat = 0.5 * (mat + mat.T)
+        np.fill_diagonal(mat, 0.0)
+        ids_c = [f"t{i}" for i in range(m)]
+        s = f"(t{m - 2},t{m - 1})"
+        for i in range(m - 3, 0, -1):
+            s = f"(t{i},{s})"
+        comb = TreeNode.read([f"(t0,{s});"])
+        dm_c = DistanceMatrix(mat, ids_c)
+        for balanced in (True, False):
+            t1 = spr(comb, dm_c, balanced=balanced)
+            t2 = spr(t1, dm_c, balanced=balanced)
+            self.assertEqual(t1.compare_rfd(t2), 0.0)
+
     def test_to_treenode(self):
         """Convert an array-based tree structure into a TreeNode object."""
         # entire tree
@@ -2800,12 +2874,12 @@ class MeTests(TestCase):
             adm_b = np.empty(nc, dtype=D.dtype)
             _bal_avgdist_matrix(adm_b, D, tr, odr, sizes)
             lb = np.empty(n, dtype=D.dtype)
-            _bal_lengths(lb, adm_b, tr)
+            lb_tot = _bal_lengths(lb, adm_b, tr)
             adm_o = np.empty(nc, dtype=D.dtype)
             _avgdist_matrix(adm_o, D, tr, odr, tacts)
             lo = np.empty(n, dtype=D.dtype)
-            _ols_lengths(lo, adm_o, tr, tacts)
-            return float(lb.sum()), float(lo.sum()), adm_b, adm_o, tacts
+            lo_tot = _ols_lengths(lo, adm_o, tr, tacts)
+            return lb_tot, lo_tot, adm_b, adm_o, tacts
 
         threads = _get_num_threads()
         for dtype, atol in ((np.float64, 1e-12), (np.float32, 2e-5)):
@@ -2824,16 +2898,16 @@ class MeTests(TestCase):
                 bf_o = min(bf_o, lo1 - lo0)
 
             int_nodes = np.empty(n, dtype=int)
-            dv1_sub = np.empty(n, dtype=dtype)
-            dv2_sub = np.empty(n, dtype=dtype)
+            dv1_sub = np.empty(n, dtype=np.float64)
+            dv2_sub = np.empty(n, dtype=np.float64)
             row_0 = np.empty(n, dtype=dtype)
             rows_l = np.empty((threads, n), dtype=dtype)
             rows_r = np.empty((threads, n), dtype=dtype)
             stk_n = np.empty((threads, n), dtype=int)
-            stk_d = np.empty((threads, n), dtype=dtype)
-            stk_l = np.empty((threads, n), dtype=dtype)
-            stk_w = np.empty((threads, n), dtype=dtype)
-            bdls = np.empty(n, dtype=dtype)
+            stk_d = np.empty((threads, n), dtype=np.float64)
+            stk_l = np.empty((threads, n), dtype=np.float64)
+            stk_w = np.empty((threads, n), dtype=np.float64)
+            bdls = np.empty(n, dtype=np.float64)
             bprunes = np.empty(n, dtype=int)
             bdirs = np.empty(n, dtype=int)
             bregs = np.empty(n, dtype=int)
@@ -2848,10 +2922,16 @@ class MeTests(TestCase):
             )
             self.assertEqual(res_bs, res_bp)
             self.assertAlmostEqual(res_bs[0], bf_b, delta=atol)
+            if res_bs[0] < 0:
+                tr_, od_ = tree.copy(), order.copy()
+                _spr_apply(res_bs[1], res_bs[2], res_bs[3], tr_, od_, stack)
+                _check_tree(tr_)
+                lb1, *_ = _eval(D, tr_, od_)
+                self.assertAlmostEqual(lb1 - lb0, res_bs[0], delta=atol)
 
-            dc12 = np.empty(n, dtype=dtype)
-            na_dv1 = np.empty(n, dtype=dtype)
-            na_dv2 = np.empty(n, dtype=dtype)
+            dc12 = np.empty(n, dtype=np.float64)
+            na_dv1 = np.empty(n, dtype=np.float64)
+            na_dv2 = np.empty(n, dtype=np.float64)
             inv_den = np.empty(n, dtype=np.float64)
             res_os = _ols_spr_search(
                 adm_o, tree, tacts, dc12, na_dv1, na_dv2, inv_den, rows_l,
@@ -2863,6 +2943,12 @@ class MeTests(TestCase):
             )
             self.assertEqual(res_os, res_op)
             self.assertAlmostEqual(res_os[0], bf_o, delta=atol)
+            if res_os[0] < 0:
+                tr_, od_ = tree.copy(), order.copy()
+                _spr_apply(res_os[1], res_os[2], res_os[3], tr_, od_, stack)
+                _check_tree(tr_)
+                _, lo1, *_ = _eval(D, tr_, od_)
+                self.assertAlmostEqual(lo1 - lo0, res_os[0], delta=atol)
 
 
 if __name__ == "__main__":
