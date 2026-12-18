@@ -50,7 +50,12 @@ by the FastME package:
     5. BME with SPR: `-m B -w B -s`
 
 The algorithms implemented here were designed from scratch based on the original papers.
-Multiple optimization strategies were incorporated to make them efficient.
+Multiple optimization strategies—including the flattened tree array representation and
+parallelization framework described in Tapo & Zhu (2026)—were incorporated to make them
+efficient:
+
+    Tapo, C., & Zhu, Q. (2026). Parallel and scalable balanced minimum evolution
+    algorithm for large-scale phylogenetic inference. GigaScience, 15, giag107.
 
 ***
 
@@ -92,7 +97,7 @@ node ID, row-major, matching SciPy's `squareform`), where `N` is the full node c
 (`order.shape[0]` during tree building, or the tree size during rearrangement). Pair
 `(u, v)` with `u < v` sits at `((u * (2 * N - 3 - u)) >> 1) - 1 + v`, with `u != v`
 assumed throughout. This halves memory usage compared with a 2-D matrix and unifies
-BME, FastNNI, and BNNI on a single layout.
+BME, FastNNI, BNNI, and SPR on a single layout.
 
 ***
 
@@ -236,7 +241,8 @@ def gme(dm, neg_as_zero=True, **kwargs):
         does.
 
     A similar but less scalable algorithm using the balanced instead of OLS framework
-    is provided in :func:`bme`.
+    is provided in :func:`bme`. This implementation shares the flattened tree array
+    data structure and parallel optimization design introduced for :func:`bme` in [5]_.
 
     **Parallelization**
 
@@ -273,6 +279,9 @@ def gme(dm, neg_as_zero=True, **kwargs):
     .. [4] Lefort, V., Desper, R., & Gascuel, O. (2015). FastME 2.0: a comprehensive,
        accurate, and fast distance-based phylogeny inference program. Mol Biol Evol,
        32(10), 2798-2800.
+
+    .. [5] Tapo, C., & Zhu, Q. (2026). Parallel and scalable balanced minimum evolution
+       algorithm for large-scale phylogenetic inference. GigaScience, 15, giag107.
 
     Examples
     --------
@@ -371,13 +380,13 @@ def bme(dm, neg_as_zero=True, **kwargs):
     :math:`j` in the input distance matrix. :math:`p_{i,j}(T)` is the number of
     branches along the path connecting the two taxa in the output tree :math:`T`.
 
-    This function is an improved implementation of the original BME algorithm described
-    in [1]_. It is an additive heuristic algorithm that iteratively grows a tree by
-    inserting taxa while minimizing the balanced tree length at each step. This process
-    is similar to GME, but uses the balanced framework. It is mathematically equivalent
-    to the "TaxAdd_BalME" method provided by FastME [3]_. It has an average case time
-    complexity of *O*\(*n*:sup:`2` log(*n*)) and a worst case of *O*\(*n*:sup:`3`), and
-    its space complexity is *O*\(*n*:sup:`2`).
+    This function is a redesigned, parallel implementation [4]_ of the original BME
+    algorithm described in [1]_. It is an additive heuristic algorithm that iteratively
+    grows a tree by inserting taxa while minimizing the balanced tree length at each
+    step. This process is similar to GME, but uses the balanced framework. It is
+    mathematically equivalent to the "TaxAdd_BalME" method provided by FastME [3]_. It
+    has an average case time complexity of *O*\(*n*:sup:`2` log(*n*)) and a worst case
+    of *O*\(*n*:sup:`3`), and its space complexity is *O*\(*n*:sup:`2`).
 
     .. note::
         This function was implemented following the original paper [1]_. It is not
@@ -423,6 +432,9 @@ def bme(dm, neg_as_zero=True, **kwargs):
     .. [3] Lefort, V., Desper, R., & Gascuel, O. (2015). FastME 2.0: a comprehensive,
        accurate, and fast distance-based phylogeny inference program. Mol Biol Evol,
        32(10), 2798-2800.
+
+    .. [4] Tapo, C., & Zhu, Q. (2026). Parallel and scalable balanced minimum evolution
+       algorithm for large-scale phylogenetic inference. GigaScience, 15, giag107.
 
     Examples
     --------
@@ -522,11 +534,12 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, tol=1e-7, **kwargs):
     remain in the optimized tree.
 
     This function performs NNI for the minimum evolution (ME) problem on phylogenetic
-    trees. The implementation is based on [1]_. Two versions of the method are
-    provided: the FastNNI algorithm (``balanced=False``) based on an ordinary least
-    squares (OLS) framework (see also :func:`gme`) and the BNNI algorithm
-    (``balanced=True``) based on a balanced framework (see also :func:`bme`). The
-    former is more scalable than the latter.
+    trees. The implementation is based on [1]_ and shares the flattened tree array data
+    structure and optimization framework described for :func:`bme` in [3]_. Two versions
+    of the method are provided: the FastNNI algorithm (``balanced=False``) based on an
+    ordinary least squares (OLS) framework (see also :func:`gme`) and the BNNI
+    algorithm (``balanced=True``) based on a balanced framework (see also :func:`bme`).
+    The former is more scalable than the latter.
 
     .. note::
         The FastNNI and BNNI algorithms are mathematically equivalent to the "NNI_OLS"
@@ -584,6 +597,9 @@ def nni(tree, dm, balanced=True, neg_as_zero=True, tol=1e-7, **kwargs):
     .. [2] Lefort, V., Desper, R., & Gascuel, O. (2015). FastME 2.0: a comprehensive,
        accurate, and fast distance-based phylogeny inference program. Mol Biol Evol,
        32(10), 2798-2800.
+
+    .. [3] Tapo, C., & Zhu, Q. (2026). Parallel and scalable balanced minimum evolution
+       algorithm for large-scale phylogenetic inference. GigaScience, 15, giag107.
 
     Examples
     --------
@@ -718,7 +734,9 @@ def spr(tree, dm, balanced=True, neg_as_zero=True, tol=1e-7, **kwargs):
     Each iteration computes the subtree average distance matrix and evaluates all
     :math:`O(n^2)` candidate SPR moves in :math:`O(1)` time per move, yielding
     :math:`O(kn^2)` time complexity for :math:`k` accepted moves and :math:`O(n^2)`
-    memory without materializing a move-weight matrix.
+    memory without materializing a move-weight matrix. Although [4]_ focuses on
+    :func:`bme`, this implementation builds on the same flattened tree array
+    representation and parallelization architecture introduced there.
 
     .. note::
         With ``balanced=True``, this algorithm is mathematically equivalent to the
@@ -780,6 +798,9 @@ def spr(tree, dm, balanced=True, neg_as_zero=True, tol=1e-7, **kwargs):
     .. [3] Desper, R., & Gascuel, O. (2002). Fast and accurate phylogeny reconstruction
        algorithms based on the minimum-evolution principle. J Comput Biol, 9(5),
        687-705.
+
+    .. [4] Tapo, C., & Zhu, Q. (2026). Parallel and scalable balanced minimum evolution
+       algorithm for large-scale phylogenetic inference. GigaScience, 15, giag107.
 
     Examples
     --------
