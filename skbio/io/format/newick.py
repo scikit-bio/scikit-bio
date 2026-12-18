@@ -378,7 +378,13 @@ def _tree_node_to_newick(obj, fh):
             label = node._node_label()
             if label:
                 escaped = "%s" % label.replace("'", "''")
-                if any(t in operators for t in label):
+                # A label outside quotes holds no whitespace, and only the
+                # plain space has the underscore convention to fall back on.
+                # A tab or a newline written as is makes the file unreadable,
+                # and a label of nothing but whitespace is read back as no
+                # label at all. The reader draws the line at `isspace`, so the
+                # writer has to draw it in the same place.
+                if any(t in operators or (t.isspace() and t != " ") for t in label):
                     fh.write("'")
                     fh.write(escaped)
                     fh.write("'")
