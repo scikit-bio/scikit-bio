@@ -22,6 +22,7 @@ from ._base import (
     DistanceMatrix,
 )
 from ._cutils import permanova_f_stat_sW_cy, permanova_f_stat_sW_condensed_cy
+from ._utils import _as_c_contiguous_symmetric
 from ._gpu import _GpuAttemptSeed, _mark_gpu_unavailable
 from ._permanova_gpu import _numba_gpu_module_for, _run_permanova_gpu
 from skbio.binaries import (
@@ -775,8 +776,15 @@ def permanova(
             seed,
         )
     else:
+        dm_data = _as_c_contiguous_symmetric(distmat.data)
         test_stat_function = partial(
-            _compute_f_stat, sample_size, num_groups, distmat, group_sizes, s_T
+            _compute_f_stat,
+            sample_size,
+            num_groups,
+            distmat,
+            group_sizes,
+            s_T,
+            dm_data=dm_data,
         )
         stat, p_value = _run_monte_carlo_stats(
             test_stat_function, grouping, permutations, seed
@@ -788,7 +796,7 @@ def permanova(
 
 
 def _compute_f_stat(
-    sample_size, num_groups, distance_matrix, group_sizes, s_T, grouping
+    sample_size, num_groups, distance_matrix, group_sizes, s_T, grouping, dm_data=None
 ):
     """Compute PERMANOVA pseudo-F statistic.
 
@@ -797,13 +805,13 @@ def _compute_f_stat(
     (``_run_permanova_rowtile_nb``) instead, for both full and condensed
     matrices.
     """
+    if dm_data is None:
+        dm_data = _as_c_contiguous_symmetric(distance_matrix.data)
     # Calculate s_W for each group, accounting for different group sizes.
     if distance_matrix._flags["CONDENSED"]:
-        s_W = permanova_f_stat_sW_condensed_cy(
-            distance_matrix.data, group_sizes, grouping
-        )
+        s_W = permanova_f_stat_sW_condensed_cy(dm_data, group_sizes, grouping)
     else:
-        s_W = permanova_f_stat_sW_cy(distance_matrix.data, group_sizes, grouping)
+        s_W = permanova_f_stat_sW_cy(dm_data, group_sizes, grouping)
 
     s_A = s_T - s_W
     return (s_A / (num_groups - 1)) / (s_W / (sample_size - num_groups))

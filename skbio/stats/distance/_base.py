@@ -25,7 +25,11 @@ from skbio.util._plotting import PlottableMixin
 from skbio.io.descriptors import Read, Write
 
 from ._utils import is_symmetric_and_hollow, is_symmetric
-from ._utils import distmat_reorder, distmat_reorder_condensed
+from ._utils import (
+    _as_c_contiguous_symmetric,
+    distmat_reorder,
+    distmat_reorder_condensed,
+)
 from skbio.util._array import ingest_array, copy_array, _to_numpy, _get_backend_name
 
 import array_api_compat as _aac
@@ -658,7 +662,10 @@ class PairwiseMatrix(SkbioObject, PlottableMixin):
                 **self._diagonal_kwargs(idxs),
             )
         else:
-            filtered_data = distmat_reorder(self.redundant_form(), idxs)
+            data = self.redundant_form()
+            if isinstance(self, SymmetricMatrix) and _aac.is_numpy_array(data):
+                data = _as_c_contiguous_symmetric(data)
+            filtered_data = distmat_reorder(data, idxs)
             self._validate_ids(filtered_data, ids)
             return self.__class__(filtered_data, ids, validate=False)
 
@@ -1939,13 +1946,18 @@ class SymmetricMatrix(PairwiseMatrix):
         rng = get_rng(seed)
         order = rng.permutation(self.shape[0])
 
+        data = (
+            _as_c_contiguous_symmetric(self._data)
+            if not self._flags["CONDENSED"] and _aac.is_numpy_array(self._data)
+            else self._data
+        )
         if condensed:
             # if self.__class__ != DistanceMatrix:
             #     raise TypeError("Only distance matrices can return condensed.")
             if self._flags["CONDENSED"]:
                 permuted_condensed = distmat_reorder_condensed_py(self._data, order)
             else:
-                permuted_condensed = distmat_reorder_condensed(self._data, order)
+                permuted_condensed = distmat_reorder_condensed(data, order)
             return permuted_condensed
         else:
             # Note: Skip validation, since we assume self was already validated
@@ -1959,7 +1971,7 @@ class SymmetricMatrix(PairwiseMatrix):
                     **self._diagonal_kwargs(order),
                 )
             else:
-                permuted = distmat_reorder(self._data, order)
+                permuted = distmat_reorder(data, order)
                 return self.__class__(permuted, self.ids, validate=False)
 
     def copy(self) -> SymmetricMatrix:
@@ -2161,14 +2173,14 @@ class DistanceMatrix(SymmetricMatrix):
             data, ids
         )
 
-        # The Cython kernels (validation, permutation, reordering) read through a
-        # C-contiguous, writable typed memoryview. A read-only buffer (e.g. one
-        # materialized from an immutable JAX array via __dlpack__) or a
-        # non-contiguous one gets a single writable copy here; non-NumPy
-        # (array-API) buffers stay on their own device untouched.
-        if _aac.is_numpy_array(data) and not (
-            data.flags.c_contiguous and data.flags.writeable
-        ):
+        # The Cython kernels currently declare mutable typed memoryviews, so a
+        # read-only NumPy buffer (e.g. one materialized from an immutable JAX
+        # array via __dlpack__) still gets a writable copy here. Writable
+        # non-C-contiguous buffers (e.g. Fortran-order or strided views) are
+        # preserved without copying; downstream kernels handle contiguity
+        # locally (using a zero-copy transpose for symmetric Fortran-order
+        # matrices). Non-NumPy (array-API) buffers stay on their own device.
+        if _aac.is_numpy_array(data) and not data.flags.writeable:
             data = np.array(data, order="C")
 
         if ids is None:

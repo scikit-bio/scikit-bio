@@ -18,6 +18,7 @@ import scipy.special
 from scipy.stats import kendalltau, ConstantInputWarning, NearConstantInputWarning
 
 from ._cutils import mantel_perm_pearsonr_cy, mantel_perm_pearsonr_condensed_cy
+from ._utils import _as_c_contiguous_symmetric
 from ._gpu import _GpuAttemptSeed, _numba_gpu_module_for, _mark_gpu_unavailable
 from ._mantel_gpu import _run_mantel_gpu
 from skbio.stats.distance import DistanceMatrix
@@ -801,9 +802,7 @@ def _mantel_stats_pearson_flat(x, y_flat, permutations, seed=None, engine=None):
     comp_stat = orig_stat
     if not (permutations == 0 or np.isnan(orig_stat)):
         # inline DistanceMatrix.permute, grouping them together
-        x_data = x._data
-        if not x_data.flags.c_contiguous:
-            x_data = np.asarray(x_data, order="C")
+        x_data = _as_c_contiguous_symmetric(x._data)
 
         # compute all pearsonr permutations at once
         # create first the list of permutations

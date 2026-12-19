@@ -824,6 +824,40 @@ class PermanovaGpuHostTests(TestCase):
         self.assertAlmostEqual(f, 24.0)
         self.assertTrue(np.isnan(p))
 
+    def test_permanova_non_c_contiguous_cython(self):
+        base = np.array([
+            [0.0, 1.0, 2.0, 3.0],
+            [1.0, 0.0, 4.0, 5.0],
+            [2.0, 4.0, 0.0, 6.0],
+            [3.0, 5.0, 6.0, 0.0],
+        ])
+        ids = ["a", "b", "c", "d"]
+        grouping = ["A", "A", "B", "B"]
+        dm_c = DistanceMatrix(base, ids)
+        exp = permanova(dm_c, grouping, permutations=49, seed=0, engine="cython")
+
+        f_arr = np.asfortranarray(base)
+        dm_f = DistanceMatrix(f_arr, ids)
+        self.assertTrue(np.shares_memory(f_arr, dm_f.data))
+        obs_f = permanova(dm_f, grouping, permutations=49, seed=0, engine="cython")
+        pd.testing.assert_series_equal(obs_f, exp)
+
+        buf = np.zeros((8, 8))
+        buf[::2, ::2] = base
+        dm_s = DistanceMatrix(buf[::2, ::2], ids)
+        self.assertTrue(np.shares_memory(buf, dm_s.data))
+        obs_s = permanova(dm_s, grouping, permutations=49, seed=0, engine="cython")
+        pd.testing.assert_series_equal(obs_s, exp)
+
+        c_buf = np.zeros(12)
+        c_buf[::2] = dm_c.condensed_form()
+        dm_1d = DistanceMatrix(c_buf[::2], ids, condensed=True)
+        self.assertTrue(np.shares_memory(c_buf, dm_1d.data))
+        obs_1d = permanova(
+            dm_1d, grouping, permutations=49, seed=0, engine="cython"
+        )
+        pd.testing.assert_series_equal(obs_1d, exp)
+
 
 if __name__ == '__main__':
     main()

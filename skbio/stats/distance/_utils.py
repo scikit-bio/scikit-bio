@@ -18,6 +18,19 @@ from ._cutils import distmat_reorder_cy, distmat_reorder_condensed_cy
 _PARALLEL_MIN_N = 256
 
 
+def _as_c_contiguous_symmetric(mat):
+    """Return a C-contiguous NumPy array for a symmetric matrix.
+
+    A Fortran-contiguous 2-D matrix is transposed zero-copy via ``mat.T``;
+    any other non-C-contiguous layout falls back to a C-contiguous copy.
+    """
+    if mat.flags.c_contiguous:
+        return mat
+    if mat.ndim == 2 and mat.flags.f_contiguous:
+        return mat.T
+    return np.asarray(mat, order="C")
+
+
 def is_symmetric_and_hollow(mat):
     """Check if a Distance Matrix is symmetric and hollow.
 
@@ -54,11 +67,10 @@ def is_symmetric_and_hollow(mat):
         is_hollow = not bool(xp.any(xp.linalg.diagonal(mat) != 0))
         return is_symmetric, is_hollow
 
-    # is_symmetric_and_hollow_cy is optimized
-    # for the common cas of c_contiguous.
-    # For all other cases, make a copy.
-    if not mat.flags.c_contiguous:
-        mat = np.asarray(mat, order="C")
+    # is_symmetric_and_hollow_cy requires C-contiguous input; transpose
+    # Fortran-contiguous 2-D arrays zero-copy (symmetry and hollowness are
+    # invariant under transposition).
+    mat = _as_c_contiguous_symmetric(mat)
 
     return is_symmetric_and_hollow_cy(mat, mat.shape[0] >= _PARALLEL_MIN_N)
 
