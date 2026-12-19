@@ -6,7 +6,6 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
-from scipy.cluster.hierarchy import linkage
 from skbio.tree import TreeNode
 from ._utils import _validate_dm
 
@@ -80,6 +79,8 @@ def upgma(dm, weighted=False):
     (c:1.25,(a:0.5,b:0.5):0.75);
     <BLANKLINE>
     """
+    from scipy.cluster.hierarchy import linkage
+
     _validate_dm(dm)
 
     # If weighted is set to 'False', UPGMA is performed

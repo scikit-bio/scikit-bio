@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-import scipy.stats
 
 from skbio._base import SkbioObject
 from skbio.metadata._mixin import MetadataMixin, PositionalMetadataMixin
@@ -1456,6 +1455,8 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
             # Increment the base by one to reflect the possible inclusion of
             # the default gap character.
             base += 1
+
+        import scipy.stats
 
         def f(p):
             freqs = list(p.frequencies().values())

@@ -12,7 +12,6 @@ from functools import partial
 from typing import Any, TYPE_CHECKING
 
 import numpy as np
-from scipy.stats import rankdata
 
 from ._base import _preprocess_input, _run_monte_carlo_stats, _build_results
 from skbio.util._decorator import params_aliased
@@ -189,6 +188,8 @@ def anosim(
     )
 
     divisor = sample_size * ((sample_size - 1) / 4)
+    from scipy.stats import rankdata
+
     ranked_dists = rankdata(distances, method="average")
 
     test_stat_function = partial(_compute_r_stat, tri_idxs, ranked_dists, divisor)
