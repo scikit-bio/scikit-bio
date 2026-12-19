@@ -153,7 +153,7 @@ def pca(
 
     # Center the data matrix
     X_centered = X - np.mean(X, axis=0)
-    n = X.shape[0]
+    n, p = X.shape
 
     # Handle dimensions parameter
     if dimensions is None:
@@ -166,7 +166,7 @@ def pca(
     elif type(dimensions) is not int:
         raise ValueError("Dimensions must be a positive integer")
     else:
-        sub_idx = [n - dimensions, n - 1]
+        sub_idx = [p - dimensions, p - 1]
 
     # Perform eigendecomposition
     if method == "eigh":
