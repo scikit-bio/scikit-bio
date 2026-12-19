@@ -331,6 +331,15 @@ class TestNewick(unittest.TestCase):
 
             fh.close()
 
+    def test_tree_node_to_newick_invalid_whitespace(self):
+        for label in ("a\tb", "a\nb", "a\rb", "\t", "  "):
+            with self.subTest(label=label):
+                tree = TreeNode(name=label)
+                fh = io.StringIO()
+                with self.assertRaisesRegex(NewickFormatError, "whitespace"):
+                    _tree_node_to_newick(tree, fh)
+                fh.close()
+
     def test_roundtrip(self):
         for tree, newicks in self.trees_newick_lists:
             newick = newicks[0]
