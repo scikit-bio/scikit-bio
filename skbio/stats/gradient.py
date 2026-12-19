@@ -794,7 +794,14 @@ class FirstDifferenceGradientANOVA(GradientANOVA):
             trajectory = np.array([np.linalg.norm(trajectories)])
             calc = {"mean": trajectory[0], "std": 0}
         elif len(trajectories) == 2:
-            trajectory = np.array([np.linalg.norm(trajectories[1] - trajectories[0])])
+            trajectory = np.array(
+                [
+                    np.linalg.norm(
+                        trajectories.iloc[1].to_numpy()
+                        - trajectories.iloc[0].to_numpy()
+                    )
+                ]
+            )
             calc = {"mean": trajectory[0], "std": 0}
         else:
             vec_norm = np.array(
@@ -883,7 +890,14 @@ class WindowDifferenceGradientANOVA(GradientANOVA):
             trajectory = np.array([np.linalg.norm(trajectories)])
             calc = {"mean": trajectory, "std": 0}
         elif len(trajectories) == 2:
-            trajectory = np.array([np.linalg.norm(trajectories[1] - trajectories[0])])
+            trajectory = np.array(
+                [
+                    np.linalg.norm(
+                        trajectories.iloc[1].to_numpy()
+                        - trajectories.iloc[0].to_numpy()
+                    )
+                ]
+            )
             calc = {"mean": trajectory, "std": 0}
         else:
             vec_norm = np.array(

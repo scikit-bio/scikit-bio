@@ -68,6 +68,33 @@ class TestUtils(TestCase):
         self.assertIsNone(obs[0])
         npt.assert_allclose(obs[1], std)
 
+    def test_mean_and_std_weighted_same_shape_nonzero_axis(self):
+        # Same-shape weights with axis != 0: the weights must be rolled
+        # along with the data.
+        x = np.array([[1.0, 2.0, 4.0], [3.0, 5.0, 9.0], [2.0, 2.0, 7.0]])
+        w = np.arange(1.0, 10.0).reshape(3, 3)
+        # Arrays and array-likes (e.g. nested lists) must both work.
+        for weights in (w, w.tolist()):
+            for axis in (0, 1):
+                obs = mean_and_std(x, axis=axis, weights=weights)
+                avg = (w * x).sum(axis=axis) / w.sum(axis=axis)
+                keep = tuple(None if i == axis else slice(None) for i in (0, 1))
+                std = np.sqrt(
+                    (w * (x - avg[keep]) ** 2).sum(axis=axis) / w.sum(axis=axis)
+                )
+                npt.assert_allclose(obs[0], avg)
+                npt.assert_allclose(obs[1], std)
+        # Non-square case, which used to raise a ValueError.
+        x2 = x[:2]
+        w2 = np.array([[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]])
+        obs = mean_and_std(x2, axis=1, weights=w2)
+        avg = (w2 * x2).sum(axis=1) / w2.sum(axis=1)
+        std = np.sqrt(
+            (w2 * (x2 - avg[:, None]) ** 2).sum(axis=1) / w2.sum(axis=1)
+        )
+        npt.assert_allclose(obs[0], avg)
+        npt.assert_allclose(obs[1], std)
+
     def test_mean_and_std_no_mean_no_std(self):
         with npt.assert_raises(ValueError):
             mean_and_std(self.x, with_mean=False, with_std=False)

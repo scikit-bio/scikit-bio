@@ -945,6 +945,14 @@ class TrajectoryGradientANOVATests(BaseTests):
         npt.assert_allclose(obs.trajectory, [5.0])
         npt.assert_allclose(obs.info['2-norm'], 5.0)
 
+    def test_two_sample(self):
+        tv = TrajectoryGradientANOVA(self.coords, self.prop_expl,
+                                     self.metadata_map)
+        obs = tv._compute_trajectories_results(
+            'g', pd.DataFrame([[0.0, 0.0], [3.0, 4.0]]))
+        npt.assert_allclose(obs.trajectory, [5.0])
+        npt.assert_allclose(obs.mean, 5.0)
+
 
 class FirstDifferenceGradientANOVATests(BaseTests):
     def test_get_trajectories(self):
@@ -998,6 +1006,15 @@ class FirstDifferenceGradientANOVATests(BaseTests):
         dv = FirstDifferenceGradientANOVA(self.coords, self.prop_expl,
                                           self.metadata_map)
         obs = dv._compute_trajectories_results('g', pd.DataFrame([[3.0, 4.0]]))
+        npt.assert_allclose(obs.trajectory, [5.0])
+        npt.assert_allclose(obs.info['mean'], 5.0)
+        self.assertEqual(obs.info['std'], 0)
+
+    def test_two_sample(self):
+        dv = FirstDifferenceGradientANOVA(self.coords, self.prop_expl,
+                                          self.metadata_map)
+        obs = dv._compute_trajectories_results(
+            'g', pd.DataFrame([[0.0, 0.0], [3.0, 4.0]]))
         npt.assert_allclose(obs.trajectory, [5.0])
         npt.assert_allclose(obs.info['mean'], 5.0)
         self.assertEqual(obs.info['std'], 0)
@@ -1061,6 +1078,15 @@ class WindowDifferenceGradientANOVATests(BaseTests):
         wdv = WindowDifferenceGradientANOVA(self.coords, self.prop_expl,
                                             self.metadata_map, 3)
         obs = wdv._compute_trajectories_results('g', pd.DataFrame([[3.0, 4.0]]))
+        npt.assert_allclose(obs.trajectory, [5.0])
+        npt.assert_allclose(obs.info['mean'], 5.0)
+        self.assertEqual(obs.info['std'], 0)
+
+    def test_two_sample(self):
+        wdv = WindowDifferenceGradientANOVA(self.coords, self.prop_expl,
+                                            self.metadata_map, 3)
+        obs = wdv._compute_trajectories_results(
+            'g', pd.DataFrame([[0.0, 0.0], [3.0, 4.0]]))
         npt.assert_allclose(obs.trajectory, [5.0])
         npt.assert_allclose(obs.info['mean'], 5.0)
         self.assertEqual(obs.info['std'], 0)
