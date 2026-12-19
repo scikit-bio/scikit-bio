@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 import scipy.special
-from scipy.stats import kendalltau, ConstantInputWarning, NearConstantInputWarning
 
 from ._cutils import mantel_perm_pearsonr_cy, mantel_perm_pearsonr_condensed_cy
 from ._gpu import _GpuAttemptSeed, _numba_gpu_module_for, _mark_gpu_unavailable
@@ -469,6 +468,8 @@ def mantel(
     if method in ("pearson", "spearman"):
         special = True
     elif method == "kendalltau":
+        from scipy.stats import kendalltau
+
         corr_func = kendalltau
         special = False  # set to true, if we have a dedicated implementation
     else:
@@ -678,6 +679,8 @@ def _mantel_stats_pearson_xp(x, y, permutations, seed, alternative, spearman=Fal
 
     # constant input -> correlation undefined (matches scipy/skbio behavior)
     if bool(xp.all(x_flat == x_flat[0])) or bool(xp.all(y_flat == y_flat[0])):
+        from scipy.stats import ConstantInputWarning
+
         warn(ConstantInputWarning())
         return np.nan, np.nan, n
 
@@ -692,6 +695,8 @@ def _mantel_stats_pearson_xp(x, y, permutations, seed, alternative, spearman=Fal
     if (float(normxm) < threshold * abs(float(xmean))) or (
         float(normym) < threshold * abs(float(ymean))
     ):
+        from scipy.stats import NearConstantInputWarning
+
         warn(NearConstantInputWarning())
 
     def _corr(cond):
@@ -765,6 +770,8 @@ def _mantel_stats_pearson_flat(x, y_flat, permutations, seed=None, engine=None):
 
     # If an input is constant, the correlation coefficient is not defined.
     if (x_flat == x_flat[0]).all() or (y_flat == y_flat[0]).all():
+        from scipy.stats import ConstantInputWarning
+
         warn(ConstantInputWarning())
         return np.nan, np.nan, []
 
@@ -787,6 +794,8 @@ def _mantel_stats_pearson_flat(x, y_flat, permutations, seed=None, engine=None):
         # If all the values in x (likewise y) are very close to the mean,
         # the loss of precision that occurs in the subtraction xm = x - xmean
         # might result in large errors in r.
+        from scipy.stats import NearConstantInputWarning
+
         warn(NearConstantInputWarning())
 
     orig_stat = np.dot(xm_normalized, ym_normalized)
@@ -903,8 +912,12 @@ def _mantel_stats_spearman(x, y, permutations, seed=None, engine=None):
 
     # If an input is constant, the correlation coefficient is not defined.
     if (x_flat == x_flat[0]).all() or (y_flat == y_flat[0]).all():
+        from scipy.stats import ConstantInputWarning
+
         warn(ConstantInputWarning())
         return np.nan, np.nan, []
+
+    import scipy.stats
 
     y_rank = scipy.stats.rankdata(y_flat)
     del y_flat

@@ -684,7 +684,7 @@ class CoreTests(TestCase):
     def test_numerical_fallbacks(self):
         beta = np.array([1.0, -1.0])
         contrast = np.array([[1.0, -1.0]])
-        with patch("skbio.stats.composition._ancombc.minimize", side_effect=RuntimeError):
+        with patch("scipy.optimize.minimize", side_effect=RuntimeError):
             npt.assert_array_equal(_constrain_est(beta, np.eye(2), contrast), [0.0, 0.0])
 
         singular = np.array([[1.0, 1.0], [1.0, 1.0]])

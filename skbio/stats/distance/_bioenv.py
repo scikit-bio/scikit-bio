@@ -11,7 +11,6 @@ from itertools import combinations
 import numpy as np
 import pandas as pd
 from scipy.spatial.distance import pdist
-from scipy.stats import spearmanr
 
 from skbio.stats.distance import DistanceMatrix
 from skbio.util._decorator import params_aliased
@@ -193,6 +192,8 @@ def bioenv(distmat, data_frame, columns=None):
 
     # For each subset size, store the best combination of variables:
     #     (string identifying best vars, subset size, rho)
+    from scipy.stats import spearmanr
+
     max_rhos = np.empty(
         num_vars, dtype=[("vars", object), ("size", int), ("correlation", float)]
     )

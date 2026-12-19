@@ -10,7 +10,6 @@ import functools
 
 import numpy as np
 from scipy.special import gammaln
-from scipy.optimize import fmin_powell, minimize_scalar
 
 from skbio.stats import subsample_counts
 from skbio.diversity._util import _validate_counts_vector
@@ -399,6 +398,8 @@ def fisher_alpha(counts):
         return (x * np.log(1 + (N / x)) - S) ** 2 if x > 0 else np.inf
 
     # minimize the function using the default method (Brent's algorithm)
+    from scipy.optimize import minimize_scalar
+
     with np.errstate(invalid="ignore"):
         res = minimize_scalar(f)
 
@@ -958,6 +959,8 @@ def michaelis_menten_fit(counts, num_repeats=1, params_guess=None):
     # Vectors of actual vals y and number of individuals n.
     def errfn(p, n, y):
         return (((p[0] * n / (p[1] + n)) - y) ** 2).sum()
+
+    from scipy.optimize import fmin_powell
 
     # Return S_max.
     return fmin_powell(errfn, params_guess, ftol=1e-5, args=(xvals, yvals), disp=False)[

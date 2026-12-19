@@ -13,7 +13,6 @@ from numbers import Integral
 from typing import TYPE_CHECKING
 
 import numpy as np
-from scipy.stats import f_oneway
 
 from ._cutils import geomedian_axis_one
 from ._base import (
@@ -735,6 +734,8 @@ def _compute_groups(samples, test_type, grouping):
 
         # Distances from each sample in this group to the group center.
         groups.append(np.linalg.norm(group_data - center, axis=1))
+
+    from scipy.stats import f_oneway
 
     stat, _ = f_oneway(*groups)
     return float(np.ravel(stat)[0])

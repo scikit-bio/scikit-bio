@@ -24,8 +24,6 @@ from itertools import combinations
 
 import numpy as np
 import pandas as pd
-from scipy.stats import norm, chi2, f, t
-from scipy.optimize import minimize
 
 from skbio.util import get_rng
 from skbio.table._tabular import _ingest_table, _aggregate_features
@@ -2261,6 +2259,8 @@ def _estimate_bias_em(beta, var_hat, tol=1e-5, max_iter=100):
         Estimated variances of bias.
 
     """
+    from scipy.optimize import minimize
+
     # This function involves careful memory optimization to avoid creating temporary
     # arrays during iteration. Technically, the arrays could have been pre-allocated
     # in the outer function `_ancombc_core` and re-used across covariates, which could
@@ -2745,6 +2745,8 @@ def _calc_pvalues(W, dof=None):
         p-values.
 
     """
+    from scipy.stats import norm, t
+
     W_abs = np.abs(W)
     if dof is not None:  # t-test with dof
         if not np.isscalar(dof):
@@ -3190,6 +3192,8 @@ def _global_test(
 
 def _global_stats(groups, beta_hat, vcov_hat, dof=None, estimable=None):
     """Compute global statistics and raw p-values for a fitted model."""
+    from scipy.stats import chi2, f
+
     n_groups = groups.size
     beta_hat_sub = beta_hat[:, groups]
     vcov_hat_sub = _group_covmat(vcov_hat, groups)
@@ -3426,6 +3430,8 @@ def _dunnett_test(
 
 def _mdfdr_dunnett(W, dof, fwer_ctrl, bootstraps, alpha, rng, estimable=None):
     """mdFDR correction for Dunnett's test."""
+    from scipy.stats import norm, t
+
     n_feats, n_comps = W.shape
 
     # Step 1: Global test screening via bootstrap
@@ -3633,6 +3639,8 @@ def _constrain_est(beta_hat, vcov_hat, contrast):
     Uses scipy.optimize.minimize with SLSQP method, replacing R's quadprog::solve.QP.
 
     """
+    from scipy.optimize import minimize
+
     P = _safe_inverse_spd(vcov_hat)
     n = len(beta_hat)
     contrast = np.asarray(contrast)

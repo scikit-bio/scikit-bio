@@ -7,7 +7,6 @@
 # ----------------------------------------------------------------------------
 
 import numpy as np
-from scipy.stats import pearsonr
 
 from skbio import DistanceMatrix
 from skbio.util import get_rng
@@ -183,6 +182,8 @@ def hommola_cospeciation(host_dist, par_dist, interaction, permutations=999, see
     y = _get_dist(pars_k_labels, pars_t_labels, par_dist.data, np.arange(num_pars))
 
     # calculate the observed correlation coefficient for these hosts/symbionts
+    from scipy.stats import pearsonr
+
     corr_coeff = pearsonr(x, y)[0]
 
     # now do permutatitons. initialize index lists of the appropriate size

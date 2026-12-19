@@ -27,8 +27,6 @@ import numpy as np
 
 from warnings import warn
 
-from scipy.stats import ConstantInputWarning, NearConstantInputWarning
-
 from skbio.util._array import _get_backend_name
 from ._gpu import _TPB, _get_gpu_rng, _get_kernel
 
@@ -164,6 +162,8 @@ def _run_mantel_gpu(gpu, x, y, permutations, seed, alternative, spearman=False):
 
     # constant input -> correlation undefined (matches scipy/skbio behavior)
     if bool(xp.all(x_flat == x_flat[0])) or bool(xp.all(y_flat == y_flat[0])):
+        from scipy.stats import ConstantInputWarning
+
         warn(ConstantInputWarning())
         return np.nan, np.nan, n
 
@@ -176,6 +176,8 @@ def _run_mantel_gpu(gpu, x, y, permutations, seed, alternative, spearman=False):
     # near-constant input -> loss of precision in r (matches the NumPy path)
     threshold = 1e-13
     if (normxm < threshold * abs(xmean)) or (normym < threshold * abs(ymean)):
+        from scipy.stats import NearConstantInputWarning
+
         warn(NearConstantInputWarning())
 
     orig_stat = float(xp.sum(((x_flat - xmean) / normxm) * ym_norm))
