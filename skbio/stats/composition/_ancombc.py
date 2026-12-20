@@ -3246,15 +3246,10 @@ def _global_stats(groups, beta_hat, vcov_hat, dof=None, estimable=None):
 
 
 def _check_mdfdr_method(p_adjust):
-    """Check that a correction method is suitable for the mdFDR correction.
+    """Reject methods that cannot adjust the mdFDR family size, upfront.
 
-    The mdFDR correction of the pairwise and Dunnett's tests adjusts the comparisons
-    of each feature, which are screened by a global test, with a method that controls
-    the family wise error rate (FWER), for ``n_comps * n_feats / n_signs`` tests. That
-    size is generally not an integer, which Hommel's procedure does not accept. Other
-    methods, such as those controlling the false discovery rate, are not FWER
-    controlling. Reject them upfront, instead of failing only for some datasets or
-    giving results without the intended guarantee.
+    That size, ``n_comps * n_feats / n_signs``, is generally not an integer, and the
+    correction needs the family wise error rate to be controlled.
     """
     if not (_is_fwer_method(p_adjust) and _accepts_fractional_n_tests(p_adjust)):
         raise ValueError(

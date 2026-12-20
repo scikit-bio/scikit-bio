@@ -278,58 +278,15 @@ def _hommel(sp, total):
     return np.minimum(np.minimum(t * sp, a_t), 1.0)
 
 
-def _bonferroni(pval, total, out=None):
-    """Calculate Bonferroni adjusted p-values elementwise.
-
-    Parameters
-    ----------
-    pval : ndarray of float
-        P-values. NaN stays NaN.
-    total : float64 or ndarray of float64
-        Number of tests of each family, broadcasting against `pval`.
-    out : ndarray of float, optional
-        Work space and result, of the shape of `pval` and a precision of at least
-        float64. Can be `pval` itself. If None, a new array is created.
-
-    Returns
-    -------
-    ndarray of float
-        Adjusted p-values, of a precision of at least float64. This is `out` if given.
-
-    Notes
-    -----
-    The product is calculated and capped at one in at least float64, and only then
-    stored in a lower-precision output, if any: for p-values of low precision, such as
-    float16, the uncapped product can overflow it.
-
-    """
-    if out is None:
-        out = np.empty(pval.shape, dtype=np.promote_types(pval.dtype, np.float64))
-    np.multiply(pval, total, out=out)
-    np.minimum(out, 1, out=out)
-    return out
+def _bonferroni(pval, total):
+    """Calculate Bonferroni adjusted p-values. `total` is a float64 (array)."""
+    return np.minimum(pval * total, 1)  # in float64, which low precision lacks
 
 
-def _sidak(pval, total, out=None):
-    """Calculate Sidak adjusted p-values elementwise, as ``1 - (1 - p) ^ m``.
-
-    It is computed stably for small p-values. The parameters and the result are as in
-    :func:`_bonferroni`. The logarithm is calculated in the precision of `pval`, and
-    the rest in at least float64.
-    """
-    dtype = np.promote_types(pval.dtype, np.float64)
-    if out is None:
-        out = np.empty(pval.shape, dtype=dtype)
+def _sidak(pval, total):
+    """Calculate Sidak adjusted p-values, ``1 - (1 - p) ^ m``, stably for small p."""
     with np.errstate(divide="ignore"):  # p = 1 gives log1p(-1) = -inf
-        if pval.dtype == dtype:
-            np.negative(pval, out=out)
-            np.log1p(out, out=out)
-        else:
-            out[...] = np.log1p(-pval)
-    np.multiply(out, total, out=out)
-    np.expm1(out, out=out)
-    np.negative(out, out=out)
-    return out
+        return -np.expm1(total * np.log1p(-pval))
 
 
 def _two_stage(sp, total, alpha, fact):
@@ -387,11 +344,6 @@ def _two_stage(sp, total, alpha, fact):
     return adjusted
 
 
-# Number of distinct p-values above which `_lfdr` prunes vertices in bulk. Below it, the
-# few calls of NumPy cost more than the pooling they save.
-_LFDR_PRUNE_MIN = 512
-
-
 def _lfdr(sp, total):
     """Calculate local false discovery rates by the support line procedure.
 
@@ -416,10 +368,9 @@ def _lfdr(sp, total):
 
     The slope is computed by pooling adjacent violators on the distinct p-values: a
     block of ``c`` observations spanning a width ``w`` of the p-value axis has a slope
-    of ``c / (total * w)``. With many distinct p-values, those that are not on the
-    majorant are first dropped in bulk, which is several times faster. A p-value of
-    zero has an infinite density, and a local false discovery rate of zero. (Statsmodels
-    raises an error for it.) Tied p-values share a support point.
+    of ``c / (total * w)``. A p-value of zero has an infinite density, and a local false
+    discovery rate of zero. (Statsmodels raises an error for it.) Tied p-values share a
+    support point.
 
     The unobserved tests only enter through `total`. Adding them as p-values of one
     would pool them with the blocks before them into a slope of at most one, as the
@@ -433,40 +384,16 @@ def _lfdr(sp, total):
        Statistics, 52(2), 580-601.
 
     """
-    n = sp.size
-    if not n:
-        return np.empty(0, dtype=np.float64)
-
-    # Vertices (p-value, number of p-values up to it) of the empirical distribution
-    # function: its distinct p-values, found in one pass as `sp` is sorted.
-    ends = np.append(np.flatnonzero(sp[1:] != sp[:-1]), n - 1)
-    x = np.concatenate(([0.0], sp[ends]))
-    y = np.concatenate(([0], ends + 1)).astype(np.float64)
-
-    # The slopes of the least concave majorant are those between the vertices that stay
-    # on its upper hull. For many vertices, first drop in bulk those that cannot: a
-    # vertex on or below the line between its neighbors. Every round removes a large
-    # share of them for ordinary data, but one vertex at a time in the worst case (a
-    # long, strictly concave run before a mass at one), so stop once it removes less
-    # than a twentieth, and leave the rest to the sequential pooling below.
-    while x.size > _LFDR_PRUNE_MIN:
-        dy_l, dy_r = y[1:-1] - y[:-2], y[2:] - y[1:-1]
-        dx_l, dx_r = x[1:-1] - x[:-2], x[2:] - x[1:-1]
-        drop = dy_l * dx_r <= dy_r * dx_l  # left slope <= right slope
-        k = np.count_nonzero(drop)
-        if not k:
-            break
-        keep = np.ones(x.size, dtype=bool)
-        keep[1:-1] = ~drop
-        x, y = x[keep], y[keep]
-        if k * 20 < x.size + k:
-            break
+    # Distinct p-values, as `sp` is sorted: their counts, and widths on the p-value axis
+    ends = np.append(np.flatnonzero(sp[1:] != sp[:-1]), sp.size - 1)
+    counts = np.diff(ends, prepend=-1)
+    widths = np.diff(sp[ends], prepend=0.0)
 
     # Pool adjacent violators: blocks of (number of observations, width), whose slopes
     # must not increase. Compared by cross-multiplication, to allow a width of zero
     # (an infinite slope).
     cnt, wid = [], []
-    for c, w in zip(np.diff(y).tolist(), np.diff(x).tolist()):
+    for c, w in zip(counts.tolist(), widths.tolist()):
         while cnt and cnt[-1] * w <= c * wid[-1]:
             c += cnt.pop()
             w += wid.pop()
@@ -485,8 +412,7 @@ def _gbs(sp, total):
     Parameters
     ----------
     sp : ndarray of float of shape (n,)
-        Observed p-values in ascending order. They are overwritten, so a copy must be
-        passed if they are needed afterwards.
+        Observed p-values in ascending order.
     total : int
         Number of tests, at least `n`. The unobserved tests have p-values of one.
 
@@ -511,21 +437,11 @@ def _gbs(sp, total):
        Statistics, 37(2), 619-629.
 
     """
-    n = sp.size
-    # (total + 1 - i) / i * p / (1 - p) in place and in this order. Writing the first
-    # factor as (total + 1) / i - 1 would lose precision for i close to the total, by
-    # subtracting nearly equal numbers.
-    i = np.arange(1, n + 1, dtype=float)
-    adjusted = np.float64(total) + 1 - i
-    adjusted /= i
-    adjusted *= sp
-    np.subtract(1, sp, out=sp)
+    i = np.arange(1, sp.size + 1, dtype=float)
+    # (total + 1 - i) / i, not (total + 1) / i - 1, which loses precision near the end
     with np.errstate(divide="ignore"):  # p = 1 gives inf
-        adjusted /= sp
-    # Step-down: the running maximum is already non-decreasing
-    np.maximum.accumulate(adjusted, out=adjusted)
-    np.minimum(adjusted, 1, out=adjusted)
-    return adjusted
+        adjusted = (total + 1 - i) / i * sp / (1 - sp)
+    return np.minimum(np.maximum.accumulate(adjusted), 1)  # step-down
 
 
 def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=None):
@@ -730,22 +646,14 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
 
                 harmonic = digamma(np.floor(n_tests) + 1) + np.euler_gamma
 
-    if key in ("bonf", "sidak") and pval.dtype == out.dtype == np.promote_types(
-        out.dtype, np.float64
-    ):
-        # These are elementwise once the size of each family is known: no sorting, and
-        # no Python loop over families, which dominates the time when there are many
-        # short ones. The whole array is processed at once only if `out` can serve as
-        # the work space (precision of at least float64). Otherwise a work array of
-        # the size of the matrix would be needed, so each family is done below.
-        if n_tests is not None:
-            sizes = np.float64(n_tests)
-        elif np.isfinite(pval.sum()):  # a finite sum proves that there is no NaN
-            sizes = np.float64(size)
-        else:  # NaN p-values stay NaN, and are not counted
-            nans = np.isnan(pval).sum(axis=axis, keepdims=True, dtype=np.float64)
-            sizes = size - nans
-        (_bonferroni if key == "bonf" else _sidak)(pval, sizes, out)
+    if key in ("bonf", "sidak"):
+        # Elementwise once the size of each family is known: no sorting, no loop.
+        sizes = (
+            np.float64(n_tests)
+            if n_tests is not None
+            else (size - np.isnan(pval).sum(axis=axis, keepdims=True, dtype=np.float64))
+        )
+        out[...] = (_bonferroni if key == "bonf" else _sidak)(pval, sizes)
         return out
 
     # Determine p-value family axis
@@ -771,11 +679,7 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
         # Per-method calculation, simple methods in place
         n = values.size
         total = n if n_tests is None else n_tests
-        if key == "bonf":
-            result[:] = _bonferroni(values, np.float64(total))
-        elif key == "sidak":
-            result[:] = _sidak(values, np.float64(total))
-        elif key in ("holm-sidak", "hochberg"):
+        if key in ("holm-sidak", "hochberg"):
             order = np.argsort(values)
             scale = np.float64(total) - np.arange(n, dtype=float)
             if key == "holm-sidak":  # step-down
@@ -811,7 +715,7 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
             if key == "hommel":
                 adjusted = _hommel(sp, total)
             elif key == "fdr_gbs":
-                adjusted = _gbs(sp, total)  # overwrites `sp`
+                adjusted = _gbs(sp, total)
             elif key == "lfdr":
                 adjusted = _lfdr(sp, total)
             elif key in ("fdr_tsbh", "fdr_tsbky"):  # depend on the FDR level `alpha`
