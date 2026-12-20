@@ -35,6 +35,24 @@ def create_fake_observation():
 
 
 class LladserTests(unittest.TestCase):
+    def test_lladser_pe_is_reproducible_with_seed(self):
+        """lladser_pe returns the same estimate for the same seed"""
+        counts = [10, 10, 10, 5]
+
+        first = lladser_pe(counts, seed=0)
+        second = lladser_pe(counts, seed=0)
+
+        self.assertEqual(first, second)
+
+    def test_lladser_pe_is_reproducible_with_generator(self):
+        """lladser_pe returns the same estimate for equally seeded generators"""
+        counts = [10, 10, 10, 5]
+
+        first = lladser_pe(counts, seed=np.random.default_rng(42))
+        second = lladser_pe(counts, seed=np.random.default_rng(42))
+
+        self.assertEqual(first, second)
+
     def test_lladser_pe(self):
         """lladser_pe returns point estimates within the expected variance"""
         fake_obs, exp_p = create_fake_observation()
