@@ -1404,6 +1404,51 @@ class CoreTests(TestCase):
                         pdt.assert_frame_equal(again, exp)
                     calculate.assert_called_once()
 
+    def test_alpha_reaches_p_adjust(self):
+        # Two-stage correction depends on the FDR level: every correction must use
+        # the significance level in effect, including levels set post hoc.
+        from skbio.stats.composition._utils import _adjust_pvalues
+
+        table = pd.DataFrame(
+            np.arange(1, 73, dtype=float).reshape(9, 8),
+            index=[f"S{i}" for i in range(9)],
+        )
+        metadata = pd.DataFrame(
+            {
+                "grouping": pd.Categorical(["a"] * 3 + ["b"] * 3 + ["c"] * 3),
+                "age": np.arange(9, dtype=float),
+            },
+            index=table.index,
+        )
+        target = "skbio.stats.composition._ancombc._adjust_pvalues"
+        with patch(target, wraps=_adjust_pvalues) as spy:
+            res = ancombc(
+                table,
+                metadata,
+                "grouping + age",
+                grouping="grouping",
+                alpha=0.1,
+                p_adjust="fdr_tsbh",
+                max_iter=2,
+            )
+        self.assertGreater(spy.call_count, 0)
+        for call in spy.call_args_list:
+            self.assertEqual(call.kwargs["alpha"], 0.1)
+        # post-hoc analyses inherit, or override, the level
+        for kwargs, exp in (({}, 0.1), ({"alpha": 0.2}, 0.2)):
+            with patch(target, wraps=_adjust_pvalues) as spy:
+                res.global_test(**kwargs)
+            self.assertGreater(spy.call_count, 0)
+            for call in spy.call_args_list:
+                self.assertEqual(call.kwargs["alpha"], exp)
+        for name in ("pairwise_test", "dunnett_test", "trend_test"):
+            kwargs = {} if name == "pairwise_test" else {"bootstraps": 5, "seed": 1}
+            with patch(target, wraps=_adjust_pvalues) as spy:
+                getattr(res, name)(alpha=0.2, **kwargs)
+            self.assertGreater(spy.call_count, 0, name)
+            for call in spy.call_args_list:
+                self.assertEqual(call.kwargs["alpha"], 0.2, name)
+
     def test_post_hoc_methods_inherit_fit_settings(self):
         table = pd.DataFrame(
             np.arange(1, 73, dtype=float).reshape(9, 8),

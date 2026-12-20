@@ -93,7 +93,9 @@ def ancombc(
         Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
         ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
         statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
-        accepted. Case-insensitive.
+        accepted. Case-insensitive. The adjusted *p*-values of the two-stage methods
+        ("fdr_tsbh", "fdr_tsbky") are specific to the FDR level used to compute them,
+        which is `alpha`; use them only at that level.
         If None, no correction will be performed.
 
     Returns
@@ -479,7 +481,9 @@ def ancombc2(
         Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
         ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
         statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
-        accepted. Case-insensitive.
+        accepted. Case-insensitive. The adjusted *p*-values of the two-stage methods
+        ("fdr_tsbh", "fdr_tsbky") are specific to the FDR level used to compute them,
+        which is `alpha`; use them only at that level.
         If None, no correction will be performed.
 
     Returns
@@ -2728,7 +2732,7 @@ def _calc_statistics(
         pval[non_estimable] = 1.0
 
     # Adjust p-values
-    qval = _adjust_pvalues(pval, p_adjust)
+    qval = _adjust_pvalues(pval, p_adjust, alpha=alpha)
     reject = qval <= alpha
 
     return lfc, se, W, pval, qval, reject
@@ -2896,7 +2900,8 @@ class ANCOMBCResult:
         ----------
         alpha : float or "inherit", optional
             Significance level. Default is "inherit", which will use the value supplied
-            upstream.
+            upstream. It is also the FDR level of the two-stage *p*-value correction
+            methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
             Multiple testing correction method. Default is "inherit", which will use
             the *p*-value correction method supplied upstream.
@@ -2951,7 +2956,8 @@ class ANCOMBCResult:
         ----------
         alpha : float or "inherit", optional
             Significance level. Default is "inherit", which will use the value supplied
-            upstream.
+            upstream. It is also the FDR level of the two-stage *p*-value correction
+            methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
             Family wise error (FWER) controlling method. Default is "inherit", which
             will use the *p*-value correction method supplied upstream.
@@ -3024,7 +3030,8 @@ class ANCOMBCResult:
         ----------
         alpha : float or "inherit", optional
             Significance level. Default is "inherit", which will use the value supplied
-            upstream.
+            upstream. It is also the FDR level of the two-stage *p*-value correction
+            methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
             Family wise error (FWER) controlling method. Default is "inherit", which
             will use the *p*-value correction method supplied upstream.
@@ -3108,7 +3115,8 @@ class ANCOMBCResult:
         ----------
         alpha : float or "inherit", optional
             Significance level. Default is "inherit", which will use the value supplied
-            upstream.
+            upstream. It is also the FDR level of the two-stage *p*-value correction
+            methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
             Multiple testing correction method. Default is "inherit", which will use
             the *p*-value correction method supplied upstream.
@@ -3190,7 +3198,7 @@ def _global_test(
     if global_stats is None:
         global_stats = _global_stats(groups, beta_hat, vcov_hat, dof, estimable)
     W_global, pval = global_stats
-    qval = _adjust_pvalues(pval, p_adjust)
+    qval = _adjust_pvalues(pval, p_adjust, alpha=alpha)
     qval = np.where(np.isnan(qval), 1.0, qval)
     reject = qval <= alpha
     return W_global, pval, qval, reject
@@ -3358,7 +3366,7 @@ def _mdfdr_pairwise(
     # the global-screening factor n_feats / n_signs.
     if n_signs:
         n_tests = n_comps * n_feats / n_signs
-        q_val = _adjust_pvalues(p_val, fwer_ctrl, axis=1, n_tests=n_tests)
+        q_val = _adjust_pvalues(p_val, fwer_ctrl, alpha=alpha, axis=1, n_tests=n_tests)
     else:
         q_val = np.ones_like(p_val)
 
@@ -3465,7 +3473,7 @@ def _mdfdr_dunnett(W, dof, fwer_ctrl, bootstraps, alpha, rng, estimable=None):
     # Step 3: Adjust each feature's comparisons using the inflated family size.
     if n_signs:
         n_tests = n_comps * n_feats / n_signs
-        q_val = _adjust_pvalues(p_val, fwer_ctrl, axis=1, n_tests=n_tests)
+        q_val = _adjust_pvalues(p_val, fwer_ctrl, alpha=alpha, axis=1, n_tests=n_tests)
     else:
         q_val = np.ones_like(p_val)
 
@@ -3505,7 +3513,7 @@ def _dunn_global(W, bootstraps, dof, p_adjust, alpha, rng, estimable=None):
 
     # R's p.adjust excludes NA values; ANCOM-BC2 then treats invalid global
     # tests as nonsignificant.
-    q_global = _adjust_pvalues(p_global, p_adjust)
+    q_global = _adjust_pvalues(p_global, p_adjust, alpha=alpha)
     q_global = np.where(np.isnan(q_global), 1.0, q_global)
     reject = q_global <= alpha
 
@@ -3621,7 +3629,7 @@ def _trend_test(
         pval = np.ones(n_feats, dtype=beta_hat.dtype)
         pval[work_idx] = p_work
 
-    qval = _adjust_pvalues(pval, p_adjust)
+    qval = _adjust_pvalues(pval, p_adjust, alpha=alpha)
     qval = np.where(np.isnan(qval), 1.0, qval)
     reject = qval <= alpha
 

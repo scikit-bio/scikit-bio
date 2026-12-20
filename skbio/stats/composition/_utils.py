@@ -108,7 +108,7 @@ def _check_sig_test(test, n_groups=None):
     return func
 
 
-def _adjust_pvalues(pval, method="bh", *, axis=0, n_tests=None, out=None):
+def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=None):
     """Perform multiple testing correction of p-values.
 
     Parameters
@@ -124,8 +124,11 @@ def _adjust_pvalues(pval, method="bh", *, axis=0, n_tests=None, out=None):
         Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
         ("fdr_tsbky") and adaptive Gavrilov-Benjamini-Sarkar ("fdr_gbs"). The
         method names and aliases of statsmodels' `multipletests` are also accepted.
-        The two-stage methods use an FDR level of 0.05. Case-insensitive.
-        If None, no correction will be performed.
+        Case-insensitive. If None, no correction will be performed.
+    alpha : float, optional
+        FDR level in (0, 1), used by the two-stage methods ("fdr_tsbh" and
+        "fdr_tsbky") to estimate the number of true null hypotheses, and ignored by
+        all other methods. Default is 0.05. See Notes.
     axis : int or None, optional
         Axis along which correction will be performed. Each vector on this axis is
         considered as an independent family of p-values. Default is 0. If None, the
@@ -157,6 +160,14 @@ def _adjust_pvalues(pval, method="bh", *, axis=0, n_tests=None, out=None):
     than full-array vectorization, which is memory inefficient. Certain calculations are
     performed prior to iteration for re-use. Overall, this function is more efficient
     than statsmodels' `multipletests`.
+
+    The adjusted p-values of the two-stage methods depend on `alpha`: stage one
+    rejects hypotheses at that FDR level, and the number of rejections scales the
+    stage-two correction. They are valid only for deciding significance at the same
+    level (reject if adjusted p-value <= `alpha`). Compare them to a different level,
+    or reuse them after changing `alpha`, and the FDR guarantee is lost; recompute
+    them instead. Pass the significance level that will be used to call results
+    significant. The other methods give the same adjusted p-values for any `alpha`.
 
     NaN p-values are omitted from the calculation. This behavior matches R's `p.adjust`,
     whereas `multipletests` has inconsistent behavior in some methods. This is important
@@ -227,6 +238,17 @@ def _adjust_pvalues(pval, method="bh", *, axis=0, n_tests=None, out=None):
         raise ValueError(
             f"'{method}' is not an available multiple testing correction method."
         )
+    if tsbh or tsbky:
+        if (
+            isinstance(alpha, bool)
+            or not isinstance(alpha, (int, float, np.integer, np.floating))
+            or not 0 < alpha < 1
+        ):
+            raise ValueError(
+                f"`alpha` must be a number within 0 and 1 for method {method!r}, "
+                f"not {alpha!r}."
+            )
+        alpha = float(alpha)
     if holm:
         factors = total - np.arange(size, dtype=float)
     elif bh or by:
@@ -323,9 +345,8 @@ def _adjust_pvalues(pval, method="bh", *, axis=0, n_tests=None, out=None):
             result[order] = np.minimum(adjusted[:n], 1)
         elif tsbh or tsbky:
             # Two-stage step-up (Benjamini, Krieger & Yekutieli 2006). The result
-            # depends on the FDR level; alpha = 0.05 as previously passed to
-            # statsmodels' `multipletests` (with maxiter=1).
-            alpha = 0.05
+            # depends on the FDR level `alpha` (as in statsmodels' `multipletests`,
+            # with maxiter=1).
             fact = 1.0 + alpha if tsbky else 1.0
             order = np.argsort(values)
             adjusted = values[order] * (np.float64(total) / np.arange(1, n + 1))

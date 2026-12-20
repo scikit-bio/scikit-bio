@@ -677,6 +677,64 @@ class AdjustPvaluesTests(TestCase):
         npt.assert_allclose(obs, [0.05 / 1.1] + [0.5 / 1.1] * 10)
         self.assertLess(obs[0], 0.05)
 
+    def test_two_stage_alpha(self):
+        # The two-stage methods depend on the FDR level, as in statsmodels.
+        from statsmodels.stats.multitest import multipletests
+
+        rng = np.random.default_rng(7)
+        pvals = [
+            np.array([0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205, 0.212]),
+            np.r_[rng.uniform(0, 0.02, 12), rng.uniform(0, 1, 30)],
+            np.sort(rng.uniform(0, 0.3, 25) ** 2),
+        ]
+        for method, aliases in (("fdr_tsbh", ("fdr_2sbh",)),
+                                ("fdr_tsbky", ("fdr_2sbky", "fdr_twostage"))):
+            for alpha in (0.01, 0.05, 0.1, 0.25, 0.5):
+                for pval in pvals:
+                    exp = multipletests(pval, alpha=alpha, method=method,
+                                        maxiter=1)[1]
+                    for name in (method,) + aliases:
+                        obs = _adjust_pvalues(pval, name, alpha=alpha)
+                        npt.assert_allclose(obs, exp, rtol=1e-12, atol=1e-15)
+                    # NaNs and the family axis keep working with alpha
+                    both = np.stack([pval, pval], axis=1)
+                    obs = _adjust_pvalues(both, method, alpha=alpha, axis=0)
+                    npt.assert_allclose(obs[:, 1], exp, rtol=1e-12, atol=1e-15)
+        # alpha changes the result through the stage-one rejection count r1: stage two
+        # multiplies the BH values by (n - r1) / n, unless every test is rejected.
+        pval = np.array(
+            [0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205, 0.212, 0.216]
+        )
+        bh = _adjust_pvalues(pval, "bh")
+        for alpha, r1 in ((0.01, 1), (0.05, 2)):
+            obs = _adjust_pvalues(pval, "fdr_tsbh", alpha=alpha)
+            npt.assert_allclose(obs, bh * (10 - r1) / 10)
+        # all ten rejected at stage one: BH values
+        npt.assert_allclose(_adjust_pvalues(pval, "fdr_tsbh", alpha=0.3), bh)
+        # default is 0.05
+        npt.assert_array_equal(_adjust_pvalues(pval, "fdr_tsbh"),
+                               _adjust_pvalues(pval, "fdr_tsbh", alpha=0.05))
+
+    def test_alpha_ignored_by_other_methods(self):
+        pval = np.array([0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205])
+        for method in ("bonf", "holm", "bh", "by", "sidak", "holm-sidak",
+                       "hochberg", "hommel", "fdr_gbs"):
+            npt.assert_array_equal(_adjust_pvalues(pval, method, alpha=0.3),
+                                   _adjust_pvalues(pval, method))
+
+    def test_alpha_validation(self):
+        pval = np.array([0.01, 0.02, 0.5])
+        for method in ("fdr_tsbh", "fdr_tsbky", "fdr_2sbh", "FDR_TWOSTAGE"):
+            for alpha in (0, 1, -0.1, 1.5, np.nan, np.inf, "0.05", None, True,
+                          [0.05]):
+                with self.assertRaisesRegex(ValueError, "`alpha` must be a number"):
+                    _adjust_pvalues(pval, method, alpha=alpha)
+            # integer-like and NumPy numbers within (0, 1) are accepted
+            for alpha in (np.float32(0.1), np.float64(0.2), 0.999):
+                _adjust_pvalues(pval, method, alpha=alpha)
+        # nothing to correct: no validation needed
+        _adjust_pvalues(pval, None, alpha=5)
+
     def test_unknown_method(self):
         msg = "'hello' is not an available multiple testing correction method."
         with self.assertRaisesRegex(ValueError, msg):

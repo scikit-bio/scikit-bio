@@ -195,7 +195,9 @@ def dirmult_ttest(
         Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
         ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
         statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
-        accepted. Case-insensitive.
+        accepted. Case-insensitive. The adjusted *p*-values of the two-stage methods
+        ("fdr_tsbh", "fdr_tsbky") are computed at an FDR level of 0.05, the
+        significance level of this test.
         If None, no correction will be performed.
     seed : int, Generator or RandomState, optional
         A user-provided random seed or random generator instance for drawing from the
@@ -507,7 +509,9 @@ def dirmult_lme(
         Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
         ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
         statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
-        accepted. Case-insensitive.
+        accepted. Case-insensitive. The adjusted *p*-values of the two-stage methods
+        ("fdr_tsbh", "fdr_tsbky") are computed at an FDR level of 0.05, the
+        significance level of this test.
         If None, no correction will be performed.
     seed : int, Generator or RandomState, optional
         A user-provided random seed or random generator instance for drawing from the

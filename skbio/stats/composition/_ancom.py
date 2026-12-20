@@ -88,7 +88,9 @@ def ancom(
         Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
         ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
         statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
-        accepted. Case-insensitive.
+        accepted. Case-insensitive. The adjusted *p*-values of the two-stage methods
+        ("fdr_tsbh", "fdr_tsbky") are specific to the FDR level used to compute them,
+        which is `alpha`; use them only at that level.
         If None, no correction will be performed.
     sig_test : str or callable, optional
         A function to test for significance between classes. It must be able to
@@ -328,7 +330,7 @@ def ancom(
     pval_mat = _log_compare(matrix, labels, n_groups, test_f)
 
     # multiple testing correction
-    _adjust_pvalues(pval_mat, p_adjust, axis=1, out=pval_mat)
+    _adjust_pvalues(pval_mat, p_adjust, alpha=alpha, axis=1, out=pval_mat)
 
     np.fill_diagonal(pval_mat, 1)
 
