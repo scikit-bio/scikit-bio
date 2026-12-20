@@ -108,13 +108,27 @@ def _check_sig_test(test, n_groups=None):
     return func
 
 
-# Names under which statsmodels' `multipletests` knows the native methods.
-_METHOD_ALIASES = {
-    "b": "bonf", "h": "holm", "s": "sidak", "hs": "holm-sidak",
-    "sh": "simes-hochberg", "ho": "hommel", "fdr_bh": "bh", "fdr_i": "bh",
-    "fdr_p": "bh", "fdri": "bh", "fdrp": "bh", "fdr_by": "by", "fdr_n": "by",
-    "fdr_c": "by", "fdrn": "by", "fdrcorr": "by", "fdr_2sbh": "fdr_tsbh",
-    "fdr_2sbky": "fdr_tsbky", "fdr_twostage": "fdr_tsbky",
+# Canonical names of the supported multiple testing correction methods. The code only
+# handles these names; every other accepted name is an alias.
+_METHODS = frozenset({
+    "bonf", "holm", "sidak", "holm-sidak", "hochberg", "hommel", "bh", "by",
+    "fdr_tsbh", "fdr_tsbky", "fdr_gbs",
+})  # fmt: skip
+
+# Other accepted names of the methods, which are matched case-insensitively: longer
+# names, and the aliases of statsmodels' `multipletests`.
+_ALIASES = {
+    "bonferroni": "bonf", "b": "bonf",
+    "holm-bonferroni": "holm", "h": "holm",
+    "s": "sidak",
+    "hs": "holm-sidak",
+    "simes-hochberg": "hochberg", "sh": "hochberg",
+    "ho": "hommel",
+    "benjamini-hochberg": "bh", "fdr_bh": "bh", "fdr_i": "bh", "fdr_p": "bh",
+    "fdri": "bh", "fdrp": "bh",
+    "benjamini-yekutieli": "by", "fdr_by": "by", "fdr_n": "by", "fdr_c": "by",
+    "fdrn": "by", "fdrcorr": "by",
+    "fdr_2sbh": "fdr_tsbh", "fdr_2sbky": "fdr_tsbky", "fdr_twostage": "fdr_tsbky",
 }  # fmt: skip
 
 # Methods that require an integer number of tests (`n_tests`). Hommel's procedure
@@ -130,15 +144,17 @@ _INTEGER_N_TESTS = frozenset({"hommel", "fdr_tsbh", "fdr_tsbky", "fdr_gbs"})
 # Methods that control the family wise error rate (FWER), as opposed to the false
 # discovery rate. Some do so under assumptions on the dependence of the p-values.
 _FWER_METHODS = frozenset({
-    "bonf", "bonferroni", "holm", "holm-bonferroni", "simes-hochberg", "hochberg",
-    "sidak", "holm-sidak", "hommel",
+    "bonf", "holm", "sidak", "holm-sidak", "hochberg", "hommel",
 })  # fmt: skip
 
 
 def _method_key(method):
-    """Canonical lower-case name of a multiple testing correction method."""
+    """Canonical name of a multiple testing correction method.
+
+    A name that is not supported is returned in lower case, as it is not in `_METHODS`.
+    """
     key = method.lower()
-    return _METHOD_ALIASES.get(key, key)
+    return _ALIASES.get(key, key)
 
 
 def _is_fwer_method(method):
@@ -260,6 +276,110 @@ def _hommel(sp, total):
     # Step 4. t = pad if no j > pad satisfies the condition, where a_j is one.
     a_t = np.where(count > 0, a[np.maximum(count, 1) - 1], 1.0)
     return np.minimum(np.minimum(t * sp, a_t), 1.0)
+
+
+def _two_stage(sp, total, alpha, fact):
+    """Calculate two-stage step-up adjusted p-values from sorted p-values.
+
+    Parameters
+    ----------
+    sp : ndarray of float of shape (n,)
+        Observed p-values in ascending order.
+    total : int
+        Number of tests, at least `n`. The unobserved tests have p-values of one.
+    alpha : float
+        FDR level.
+    fact : float
+        1 for the method of Benjamini and Hochberg [1]_, or 1 + `alpha` for that of
+        Benjamini, Krieger and Yekutieli [2]_ (their Definition 6).
+
+    Returns
+    -------
+    ndarray of float of shape (n,)
+        Adjusted p-values, in the order of `sp`. They are specific to `alpha`.
+
+    Notes
+    -----
+    Stage one runs the linear step-up (BH) procedure at level ``alpha / fact``, and
+    its number of rejections r1 estimates the number of true null hypotheses as
+    ``total - r1``. Stage two multiplies the BH adjusted p-values by
+    ``(total - r1) / total``, unless every hypothesis is rejected, and by `fact`.
+
+    References
+    ----------
+    .. [1] Benjamini, Y., & Hochberg, Y. (2000). On the adaptive control of the false
+       discovery rate in multiple testing with independent statistics. Journal of
+       Educational and Behavioral Statistics, 25(1), 60-83.
+    .. [2] Benjamini, Y., Krieger, A. M., & Yekutieli, D. (2006). Adaptive linear
+       step-up procedures that control the false discovery rate. Biometrika, 93(3),
+       491-507.
+
+    """
+    n = sp.size
+    adjusted = sp * (np.float64(total) / np.arange(1, n + 1))
+    np.minimum.accumulate(adjusted[::-1], out=adjusted[::-1])
+    np.minimum(adjusted, 1, out=adjusted)
+    # Stage 1: BH at alpha / fact estimates the number of true nulls. Count
+    # rejections from the raw p-values against the BH thresholds, as statsmodels
+    # does: adjusted p-values are rounded (e.g., p * total can exceed alpha by one
+    # ulp when p = alpha / total), which would miss a rejection exactly at the
+    # threshold.
+    passed = sp <= np.arange(1, n + 1) / total * (alpha / fact)
+    r1 = passed.nonzero()[0][-1] + 1 if passed.any() else 0
+    if r1 < total:
+        adjusted *= (total - r1) / total
+    adjusted *= fact
+    np.minimum(adjusted, 1, out=adjusted)
+    return adjusted
+
+
+def _gbs(sp, total):
+    """Calculate GBS adjusted p-values from sorted p-values, overwriting them.
+
+    Parameters
+    ----------
+    sp : ndarray of float of shape (n,)
+        Observed p-values in ascending order. They are overwritten, so a copy must be
+        passed if they are needed afterwards.
+    total : int
+        Number of tests, at least `n`. The unobserved tests have p-values of one.
+
+    Returns
+    -------
+    ndarray of float of shape (n,)
+        Adjusted p-values, in the order of `sp`.
+
+    Notes
+    -----
+    The adaptive step-down procedure of Gavrilov, Benjamini and Sarkar [1]_ rejects
+    the ``i``-th smallest p-value if it is below ``i * alpha / (total + 1 - i * (1 -
+    alpha))``, and all those before it. The adjusted p-value is the running maximum of
+    the ``alpha`` that makes each threshold equal to its p-value,
+    ``(total + 1 - i) / i * p / (1 - p)``, capped at one. It does not depend on the
+    FDR level.
+
+    References
+    ----------
+    .. [1] Gavrilov, Y., Benjamini, Y., & Sarkar, S. K. (2009). An adaptive step-down
+       procedure with proven FDR control under independence. The Annals of
+       Statistics, 37(2), 619-629.
+
+    """
+    n = sp.size
+    # (total + 1 - i) / i * p / (1 - p) in place and in this order. Writing the first
+    # factor as (total + 1) / i - 1 would lose precision for i close to the total, by
+    # subtracting nearly equal numbers.
+    i = np.arange(1, n + 1, dtype=float)
+    adjusted = np.float64(total) + 1 - i
+    adjusted /= i
+    adjusted *= sp
+    np.subtract(1, sp, out=sp)
+    with np.errstate(divide="ignore"):  # p = 1 gives inf
+        adjusted /= sp
+    # Step-down: the running maximum is already non-decreasing
+    np.maximum.accumulate(adjusted, out=adjusted)
+    np.minimum(adjusted, 1, out=adjusted)
+    return adjusted
 
 
 def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=None):
@@ -398,21 +518,9 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
     size = pval.size if axis is None else pval.shape[axis]
     total = size if n_tests is None else n_tests
 
-    # Determine built-in method
+    # Resolve the method once, as a canonical name
     key = _method_key(method)
-    bonf = key in ("bonf", "bonferroni")
-    holm = key in ("holm", "holm-bonferroni")
-    bh = key in ("bh", "benjamini-hochberg")
-    by = key in ("by", "benjamini-yekutieli")
-    sidak = key == "sidak"
-    hsidak = key == "holm-sidak"
-    hoch = key in ("simes-hochberg", "hochberg")
-    hommel = key == "hommel"
-    tsbh = key == "fdr_tsbh"
-    tsbky = key == "fdr_tsbky"
-    gbs = key == "fdr_gbs"
-    if not (bonf or holm or bh or by or sidak or hsidak or hoch or hommel or tsbh
-            or tsbky or gbs):  # fmt: skip
+    if key not in _METHODS:
         raise ValueError(
             f"'{method}' is not an available multiple testing correction method."
         )
@@ -437,7 +545,7 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
             if out is not pval:
                 out[...] = pval
             return out
-    if tsbh or tsbky:
+    if key in ("fdr_tsbh", "fdr_tsbky"):
         if (
             isinstance(alpha, bool)
             or not isinstance(alpha, (int, float, np.integer, np.floating))
@@ -448,12 +556,12 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
                 f"not {alpha!r}."
             )
         alpha = float(alpha)
-    if holm:
+    if key == "holm":
         factors = total - np.arange(size, dtype=float)
-    elif bh or by:
+    elif key in ("bh", "by"):
         rank = np.arange(1, size + 1, dtype=float)
         factors = rank / total
-        if by:
+        if key == "by":
             if n_tests is None:
                 harmonic = np.cumsum(1 / rank)
             else:
@@ -481,19 +589,19 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
         else:
             values, result = col, dest
 
-        # Per-method calculation
+        # Per-method calculation, simple methods in place
         n = values.size
         total = n if n_tests is None else n_tests
-        if bonf:
+        if key == "bonf":
             result[:] = np.minimum(values * np.float64(total), 1)
-        elif sidak:
+        elif key == "sidak":
             # 1 - (1 - p)^m, computed stably for small p
             with np.errstate(divide="ignore"):  # p = 1 gives log1p(-1) = -inf
                 result[:] = -np.expm1(np.float64(total) * np.log1p(-values))
-        elif hsidak or hoch:
+        elif key in ("holm-sidak", "hochberg"):
             order = np.argsort(values)
             scale = np.float64(total) - np.arange(n, dtype=float)
-            if hsidak:  # step-down
+            if key == "holm-sidak":  # step-down
                 with np.errstate(divide="ignore"):
                     adjusted = -np.expm1(scale * np.log1p(-values[order]))
                 np.maximum.accumulate(adjusted, out=adjusted)
@@ -502,9 +610,9 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
                 np.minimum.accumulate(adjusted[::-1], out=adjusted[::-1])
             np.minimum(adjusted, 1, out=adjusted)
             result[order] = adjusted
-        elif holm or bh or by:
+        elif key in ("holm", "bh", "by"):
             order = np.argsort(values)
-            if holm:
+            if key == "holm":
                 scale = factors[-n:] if n_tests is None else factors[:n]
                 adjusted = values[order] * scale
                 np.maximum.accumulate(adjusted, out=adjusted)
@@ -515,52 +623,23 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
                 )
                 adjusted = values[order] / scale
                 np.minimum.accumulate(adjusted[::-1], out=adjusted[::-1])
-                if by:
+                if key == "by":
                     adjusted *= harmonic[n - 1] if n_tests is None else harmonic
-                if by or n_tests is not None:
+                if key == "by" or n_tests is not None:
                     np.minimum(adjusted, 1, out=adjusted)
             result[order] = adjusted
-        elif hommel:
+        else:  # computed from the sorted p-values
             order = np.argsort(values)
-            result[order] = _hommel(values[order], total)
-        elif tsbh or tsbky:
-            # Two-stage step-up (Benjamini, Krieger & Yekutieli 2006). The result
-            # depends on the FDR level `alpha` (as in statsmodels' `multipletests`,
-            # with maxiter=1).
-            fact = 1.0 + alpha if tsbky else 1.0
-            order = np.argsort(values)
-            adjusted = values[order] * (np.float64(total) / np.arange(1, n + 1))
-            np.minimum.accumulate(adjusted[::-1], out=adjusted[::-1])
-            np.minimum(adjusted, 1, out=adjusted)
-            # Stage 1: BH at alpha / fact estimates the number of true nulls. Count
-            # rejections from the raw p-values against the BH thresholds, as
-            # statsmodels does: adjusted p-values are rounded (e.g., p * total can
-            # exceed alpha by one ulp when p = alpha / total), which would miss a
-            # rejection exactly at the threshold.
-            passed = values[order] <= np.arange(1, n + 1) / total * (alpha / fact)
-            r1 = passed.nonzero()[0][-1] + 1 if passed.any() else 0
-            if r1 < total:
-                adjusted *= (total - r1) / total
-            adjusted *= fact
-            np.minimum(adjusted, 1, out=adjusted)
-            result[order] = adjusted
-        else:  # gbs
-            # Adaptive step-down (Gavrilov, Benjamini & Sarkar 2009).
-            order = np.argsort(values)
-            sp = values[order]  # a copy, so it can be overwritten
-            # (total + 1 - i) / i * p / (1 - p) in place and in this order. Writing
-            # the first factor as (total + 1) / i - 1 would lose precision for i
-            # close to the total, by subtracting nearly equal numbers.
-            i = np.arange(1, n + 1, dtype=float)
-            adjusted = np.float64(total) + 1 - i
-            adjusted /= i
-            adjusted *= sp
-            np.subtract(1, sp, out=sp)
-            with np.errstate(divide="ignore"):  # p = 1 gives inf
-                adjusted /= sp
-            # Step-down: the running maximum is already non-decreasing
-            np.maximum.accumulate(adjusted, out=adjusted)
-            np.minimum(adjusted, 1, out=adjusted)
+            sp = values[order]  # a copy
+            if key == "hommel":
+                adjusted = _hommel(sp, total)
+            elif key == "fdr_gbs":
+                adjusted = _gbs(sp, total)  # overwrites `sp`
+            elif key in ("fdr_tsbh", "fdr_tsbky"):  # depend on the FDR level `alpha`
+                fact = 1.0 + alpha if key == "fdr_tsbky" else 1.0
+                adjusted = _two_stage(sp, total, alpha, fact)
+            else:  # a method of `_METHODS` that is not implemented above
+                raise NotImplementedError(f"Method {key!r} is not implemented.")
             result[order] = adjusted
 
         if missing:

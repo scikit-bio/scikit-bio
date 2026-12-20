@@ -8,18 +8,24 @@
 
 import warnings
 from unittest import TestCase, main
+from unittest.mock import patch
 
 import numpy as np
 import numpy.testing as npt
 import pandas as pd
 import pandas.testing as pdt
 
+from skbio.stats.composition import _utils
 from skbio.stats.composition._utils import (
     _check_grouping,
     _check_trt_ref_groups,
     _check_metadata,
     _build_dmatrix,
     _check_sig_test,
+    _ALIASES,
+    _FWER_METHODS,
+    _INTEGER_N_TESTS,
+    _METHODS,
     _accepts_fractional_n_tests,
     _adjust_pvalues,
     _hommel,
@@ -649,6 +655,75 @@ class AdjustPvaluesTests(TestCase):
         for method in ("bh", "by", "fdr_bh", "fdr_tsbh", "fdr_tsbky", "fdr_gbs",
                        "nope", None, 5):
             self.assertFalse(_is_fwer_method(method), method)
+
+    def test_method_names_and_aliases(self):
+        # Every accepted name resolves once to one of the canonical names, which
+        # are the only ones the code dispatches on.
+        self.assertTrue(set(_ALIASES.values()) <= _METHODS)
+        self.assertFalse(set(_ALIASES) & _METHODS)  # no name is both
+        self.assertTrue(_INTEGER_N_TESTS <= _METHODS)
+        self.assertTrue(_FWER_METHODS <= _METHODS)
+        rng = np.random.default_rng(4)
+        pval = rng.uniform(0, 0.3, size=(12, 3))
+        pval[rng.random(pval.shape) < 0.15] = np.nan
+        for alias, method in _ALIASES.items():
+            exp = _adjust_pvalues(pval, method, n_tests=14)
+            for name in (alias, alias.upper(), alias.title()):
+                npt.assert_array_equal(_adjust_pvalues(pval, name, n_tests=14), exp)
+            self.assertEqual(_is_fwer_method(alias), _is_fwer_method(method), alias)
+            self.assertEqual(_accepts_fractional_n_tests(alias),
+                             _accepts_fractional_n_tests(method), alias)
+        # every canonical method is implemented and leaves its input untouched
+        for method in sorted(_METHODS):
+            orig = pval.copy()
+            obs = _adjust_pvalues(pval, method)
+            npt.assert_array_equal(pval, orig)
+            self.assertEqual(np.isnan(obs).sum(), np.isnan(pval).sum())
+            valid = obs[~np.isnan(obs)]
+            self.assertTrue(((valid >= 0) & (valid <= 1)).all())
+        # a method listed but not implemented is an error, not another algorithm
+        with patch.object(_utils, "_METHODS", _METHODS | {"new-method"}):
+            with self.assertRaisesRegex(NotImplementedError, "new-method"):
+                _adjust_pvalues(np.array([0.01, 0.02]), "new-method")
+
+    def test_aliases_mean_what_they_say(self):
+        # The test above only shows that an alias equals its target. Check the
+        # targets independently: statsmodels defines most aliases, and the longer
+        # names it does not know are listed here.
+        from statsmodels.stats.multitest import multipletests
+
+        long_names = {
+            "bonferroni": "bonf", "holm-bonferroni": "holm",
+            "simes-hochberg": "hochberg", "benjamini-hochberg": "bh",
+            "benjamini-yekutieli": "by",
+        }
+        rng = np.random.default_rng(8)
+        pval = np.r_[rng.uniform(0, 0.02, 5), rng.uniform(0, 1, 12)]
+        for alias, method in _ALIASES.items():
+            obs = _adjust_pvalues(pval, alias)
+            if alias in long_names:
+                self.assertEqual(method, long_names[alias])
+                exp = _adjust_pvalues(pval, long_names[alias])
+            else:
+                exp = multipletests(pval, method=alias, maxiter=1)[1]
+            npt.assert_allclose(obs, exp, rtol=1e-12, atol=0, err_msg=alias)
+        self.assertEqual(set(long_names) - set(_ALIASES), set())
+        # the canonical names, by the names statsmodels gives them
+        sm_names = {"bonf": "bonferroni", "hochberg": "simes-hochberg",
+                    "bh": "fdr_bh", "by": "fdr_by"}
+        for method in sorted(_METHODS):
+            exp = multipletests(pval, method=sm_names.get(method, method), maxiter=1)[1]
+            npt.assert_allclose(_adjust_pvalues(pval, method), exp, rtol=1e-12,
+                                atol=0, err_msg=method)
+
+    def test_methods_are_documented(self):
+        # Adding a method requires documenting it in the description of the
+        # parameter and in the shared section of the module.
+        import skbio.stats.composition as composition
+
+        for method in sorted(_METHODS):
+            self.assertIn(f'"{method}"', _adjust_pvalues.__doc__, method)
+            self.assertIn(f'"{method}"', composition.__doc__, method)
 
     def test_unknown_method_with_n_tests(self):
         with self.assertRaisesRegex(ValueError, "not an available"):
