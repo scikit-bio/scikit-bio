@@ -52,7 +52,6 @@ def _hommel_quadratic(sp, total):
 
 
 class UtilsTests(TestCase):
-
     def test_check_grouping(self):
         matrix = np.array([[1, 2], [3, 4], [5, 6]])
         grouping = [0, 0, 1]
@@ -104,7 +103,7 @@ class UtilsTests(TestCase):
         npt.assert_array_equal(obs[1], [0, 1, 2])
 
         msg = "Cannot handle missing values in `grouping`."
-        grouping = np.array([1., np.nan, 3.])
+        grouping = np.array([1.0, np.nan, 3.0])
         with self.assertRaises(ValueError) as cm:
             _check_grouping(grouping, matrix)
         self.assertEqual(str(cm.exception), msg)
@@ -204,31 +203,29 @@ class UtilsTests(TestCase):
 
     def test_check_metadata(self):
         mat = np.empty(12).reshape(3, 4)
-        df = pd.DataFrame([("Alice", 20, 28.0),
-                           ("Bob",   32, 33.0),
-                           ("Carol", 25, 26.5)],
-                          columns=["name", "age", "bmi"])
+        df = pd.DataFrame(
+            [("Alice", 20, 28.0), ("Bob", 32, 33.0), ("Carol", 25, 26.5)],
+            columns=["name", "age", "bmi"],
+        )
         obs = _check_metadata(df, mat)
         self.assertIs(obs, df)
 
-        lst = [("Alice", 20, 28.0),
-               ("Bob",   32, 33.0),
-               ("Carol", 25, 26.5)]
+        lst = [("Alice", 20, 28.0), ("Bob", 32, 33.0), ("Carol", 25, 26.5)]
         obs = _check_metadata(lst, mat)
         self.assertIsInstance(obs, pd.DataFrame)
 
-        dic = {"name": ["Alice", "Bob", "Carol"],
-               "age":  [20, 32, 25],
-               "bmi":  [28.0, 33.0, 26.5]}
+        dic = {
+            "name": ["Alice", "Bob", "Carol"],
+            "age": [20, 32, 25],
+            "bmi": [28.0, 33.0, 26.5],
+        }
         obs = _check_metadata(dic, mat)
         self.assertIsInstance(obs, pd.DataFrame)
 
-        arr = np.array([("Alice", 20, 28.0),
-                        ("Bob",   32, 33.0),
-                        ("Carol", 25, 26.5)],
-                       dtype=[("name", "U10"),
-                              ("age", "i4"),
-                              ("bmi", "f4")])
+        arr = np.array(
+            [("Alice", 20, 28.0), ("Bob", 32, 33.0), ("Carol", 25, 26.5)],
+            dtype=[("name", "U10"), ("age", "i4"), ("bmi", "f4")],
+        )
         obs = _check_metadata(arr, mat)
         self.assertIsInstance(obs, pd.DataFrame)
 
@@ -281,15 +278,18 @@ class UtilsTests(TestCase):
         self.assertEqual(str(cm.exception), msg)
 
     def test_build_dmatrix(self):
-        meta = pd.DataFrame({
-            "num": [1, 2, 3],  # as continuous
-            "str": ["orange", "apple", "pear"],  # sorted alphabetically
-            "num_str": ["1", "2", "3"],  # categorical
-            "bool": [True, False, True],  # categorical
-            "cat": pd.Categorical(["red", "blue", "blue"], categories=[
-                "red", "blue"], ordered=True)})  # no sorting
-        obs = _build_dmatrix(
-            "num + str + num_str + bool + cat", meta)
+        meta = pd.DataFrame(
+            {
+                "num": [1, 2, 3],  # as continuous
+                "str": ["orange", "apple", "pear"],  # sorted alphabetically
+                "num_str": ["1", "2", "3"],  # categorical
+                "bool": [True, False, True],  # categorical
+                "cat": pd.Categorical(
+                    ["red", "blue", "blue"], categories=["red", "blue"], ordered=True
+                ),
+            }
+        )  # no sorting
+        obs = _build_dmatrix("num + str + num_str + bool + cat", meta)
         exp_covars = [
             "Intercept",
             "str[T.orange]",
@@ -298,11 +298,16 @@ class UtilsTests(TestCase):
             "num_str[T.3]",
             "bool[T.True]",
             "cat[T.blue]",
-            "num"]  # continuous variable moves after categorical
-        exp_mat = np.array([
-            [1, 1, 0, 0, 0, 1, 0, 1],
-            [1, 0, 0, 1, 0, 0, 1, 2],
-            [1, 0, 1, 0, 1, 1, 1, 3]], dtype=float)
+            "num",
+        ]  # continuous variable moves after categorical
+        exp_mat = np.array(
+            [
+                [1, 1, 0, 0, 0, 1, 0, 1],
+                [1, 0, 0, 1, 0, 0, 1, 2],
+                [1, 0, 1, 0, 1, 1, 1, 3],
+            ],
+            dtype=float,
+        )
         self.assertListEqual(obs.design_info.column_names, exp_covars)
         npt.assert_array_equal(obs, exp_mat)
 
@@ -336,8 +341,10 @@ class UtilsTests(TestCase):
             _check_sig_test(123)
         self.assertEqual(str(cm.exception), msg)
 
-        msg = ('"mannwhitneyu" is a two-way statistical test whereas 3 sample '
-               "groups were provided.")
+        msg = (
+            '"mannwhitneyu" is a two-way statistical test whereas 3 sample '
+            "groups were provided."
+        )
         with self.assertRaises(ValueError) as cm:
             _check_sig_test(mannwhitneyu, n_groups=3)
         self.assertEqual(str(cm.exception), msg)
@@ -347,7 +354,6 @@ class UtilsTests(TestCase):
 
 
 class AdjustPvaluesTests(TestCase):
-
     def test_methods(self):
         pval = np.array([0.04, 0.01, 0.03, 0.2])
         original = pval.copy()
@@ -364,33 +370,41 @@ class AdjustPvaluesTests(TestCase):
     def test_bonferroni_and_by(self):
         pval = np.array([0.04, 0.01, 0.03, 0.2])
         for method in ("bonferroni", "bonf", "BONFERRONI"):
-            npt.assert_allclose(_adjust_pvalues(pval, method),
-                                [0.16, 0.04, 0.12, 0.8])
+            npt.assert_allclose(_adjust_pvalues(pval, method), [0.16, 0.04, 0.12, 0.8])
         # H_4 = 25/12; scale the BH values by this factor.
         for method in ("by", "benjamini-yekutieli", "BY"):
-            npt.assert_allclose(_adjust_pvalues(pval, method),
-                                [1 / 9, 1 / 12, 1 / 9, 5 / 12])
+            npt.assert_allclose(
+                _adjust_pvalues(pval, method), [1 / 9, 1 / 12, 1 / 9, 5 / 12]
+            )
 
     def test_ties_and_bounds(self):
         for method in ("holm", "bh", "bonf", "by"):
             obs = _adjust_pvalues([1, 0.5, 0, 0.5], method)
-            exp = ([1, 2 / 3, 0, 2 / 3] if method == "bh" else [1, 1, 0, 1])
+            exp = [1, 2 / 3, 0, 2 / 3] if method == "bh" else [1, 1, 0, 1]
             npt.assert_allclose(obs, exp)
             npt.assert_array_equal(_adjust_pvalues(np.zeros(5), method), 0)
             npt.assert_array_equal(_adjust_pvalues(np.ones(5), method), 1)
 
     def test_nan(self):
         # Expected results match R p.adjust with its default comparison count.
-        pval = np.array([[0.01, np.nan, 0.4],
-                         [np.nan, np.nan, 0.2],
-                         [0.04, np.nan, np.nan],
-                         [np.nan, np.nan, 0.1]])
+        pval = np.array(
+            [
+                [0.01, np.nan, 0.4],
+                [np.nan, np.nan, 0.2],
+                [0.04, np.nan, np.nan],
+                [np.nan, np.nan, 0.1],
+            ]
+        )
         original = pval.copy()
         for method in ("holm", "bh"):
-            exp = np.array([[0.02, np.nan, 0.4],
-                            [np.nan, np.nan, 0.4],
-                            [0.04, np.nan, np.nan],
-                            [np.nan, np.nan, 0.3]])
+            exp = np.array(
+                [
+                    [0.02, np.nan, 0.4],
+                    [np.nan, np.nan, 0.4],
+                    [0.04, np.nan, np.nan],
+                    [np.nan, np.nan, 0.3],
+                ]
+            )
             if method == "bh":
                 exp[1, 2] = 0.3
             npt.assert_allclose(_adjust_pvalues(pval, method), exp)
@@ -405,8 +419,12 @@ class AdjustPvaluesTests(TestCase):
         pval = rng.random((3, 4, 5)) ** 4
         pval[0, 1, 2] = np.nan
         original = pval.copy()
-        for method, sm_method in (("holm", "holm"), ("bh", "fdr_bh"),
-                                  ("bonferroni", "bonferroni"), ("by", "fdr_by")):
+        for method, sm_method in (
+            ("holm", "holm"),
+            ("bh", "fdr_bh"),
+            ("bonferroni", "bonferroni"),
+            ("by", "fdr_by"),
+        ):
             for axis in range(3):
                 exp = np.empty_like(pval)
                 data = np.moveaxis(pval, axis, -1)
@@ -415,8 +433,7 @@ class AdjustPvaluesTests(TestCase):
                     col = data[idx]
                     valid = ~np.isnan(col)
                     result[idx] = np.nan
-                    result[idx][valid] = multipletests(
-                        col[valid], method=sm_method)[1]
+                    result[idx][valid] = multipletests(col[valid], method=sm_method)[1]
                 for ax in (axis, axis - 3, np.int64(axis)):
                     obs = _adjust_pvalues(pval, method, axis=ax)
                     npt.assert_allclose(obs, exp, rtol=1e-14, atol=0)
@@ -424,8 +441,9 @@ class AdjustPvaluesTests(TestCase):
                 out = np.empty_like(pval).transpose(2, 1, 0)[::-1]
                 obs = _adjust_pvalues(view, method, axis=2 - axis, out=out)
                 self.assertIs(obs, out)
-                npt.assert_allclose(obs, exp.transpose(2, 1, 0)[::-1],
-                                    rtol=1e-14, atol=0)
+                npt.assert_allclose(
+                    obs, exp.transpose(2, 1, 0)[::-1], rtol=1e-14, atol=0
+                )
         npt.assert_array_equal(pval, original)
 
     def test_axis_none(self):
@@ -481,19 +499,28 @@ class AdjustPvaluesTests(TestCase):
             npt.assert_array_equal(obs, 1)
 
     def test_layouts_and_out(self):
-        pval = np.array([[0.04, np.nan, 0.1],
-                         [0.01, 0.04, 0.4],
-                         [0.03, 0.01, 0.2],
-                         [0.2, 0.2, np.nan]])
+        pval = np.array(
+            [
+                [0.04, np.nan, 0.1],
+                [0.01, 0.04, 0.4],
+                [0.03, 0.01, 0.2],
+                [0.2, 0.2, np.nan],
+            ]
+        )
         for method in ("holm", "bh", "bonferroni", "by"):
-            for p in (pval.copy(), np.asfortranarray(pval), pval.T,
-                      pval[::-1, ::-1], pval[::2, ::2]):
+            for p in (
+                pval.copy(),
+                np.asfortranarray(pval),
+                pval.T,
+                pval[::-1, ::-1],
+                pval[::2, ::2],
+            ):
                 original = p.copy()
                 for axis in (0, 1, None):
                     exp = _adjust_pvalues(p.copy(), method, axis=axis)
                     npt.assert_allclose(_adjust_pvalues(p, method, axis=axis), exp)
                     # Use a strided buffer so reshaping it would silently copy.
-                    backing = np.full((p.shape[0] * 2, p.shape[1] * 2), -1.)
+                    backing = np.full((p.shape[0] * 2, p.shape[1] * 2), -1.0)
                     out = backing[::2, ::-2]
                     obs = _adjust_pvalues(p, method, axis=axis, out=out)
                     self.assertIs(obs, out)
@@ -501,8 +528,9 @@ class AdjustPvaluesTests(TestCase):
                     npt.assert_array_equal(backing[1::2], -1)
                     npt.assert_array_equal(p, original)
                     work = p.copy(order="K")
-                    self.assertIs(_adjust_pvalues(
-                        work, method, axis=axis, out=work), work)
+                    self.assertIs(
+                        _adjust_pvalues(work, method, axis=axis, out=work), work
+                    )
                     npt.assert_allclose(work, exp)
         # Exact aliasing also works on a reversed, noncontiguous input.
         work = pval.copy()[::-1, ::-1]
@@ -524,15 +552,18 @@ class AdjustPvaluesTests(TestCase):
         pval[:4, 2] = np.nan
         pval[:, 3] = np.nan
         pval[::2, 4] = np.nan
-        for method, sm_method in (("holm", "holm"), ("bh", "fdr_bh"),
-                                  ("bonferroni", "bonferroni"), ("by", "fdr_by")):
+        for method, sm_method in (
+            ("holm", "holm"),
+            ("bh", "fdr_bh"),
+            ("bonferroni", "bonferroni"),
+            ("by", "fdr_by"),
+        ):
             exp = np.full_like(pval, np.nan)
             for col in range(pval.shape[1]):
                 valid = ~np.isnan(pval[:, col])
                 if valid.any():
                     values = pval[valid, col]
-                    exp[valid, col] = multipletests(
-                        values, method=sm_method)[1]
+                    exp[valid, col] = multipletests(values, method=sm_method)[1]
             npt.assert_allclose(_adjust_pvalues(pval, method), exp)
             work = pval.copy()
             _adjust_pvalues(work, method, out=work)
@@ -541,32 +572,44 @@ class AdjustPvaluesTests(TestCase):
     def test_n_tests(self):
         from statsmodels.stats.multitest import multipletests
 
-        pval = np.array([[0.01, 0.4, np.nan], [0.04, np.nan, np.nan],
-                         [0.2, 0.01, np.nan]])
+        pval = np.array(
+            [[0.01, 0.4, np.nan], [0.04, np.nan, np.nan], [0.2, 0.01, np.nan]]
+        )
         original = pval.copy()
-        for method, sm_method in (("bonf", "bonferroni"), ("holm", "holm"),
-                                  ("bh", "fdr_bh"), ("by", "fdr_by"),
-                                  ("sidak", "sidak"), ("hommel", "hommel")):
+        for method, sm_method in (
+            ("bonf", "bonferroni"),
+            ("holm", "holm"),
+            ("bh", "fdr_bh"),
+            ("by", "fdr_by"),
+            ("sidak", "sidak"),
+            ("hommel", "hommel"),
+        ):
             for axis in (0, 1, None):
                 for n_tests in (5, 10, 10.0):
                     exp = np.full_like(pval, np.nan)
                     if axis is None:
                         families = [(pval.ravel(), exp.reshape(-1))]
                     else:
-                        families = zip(np.moveaxis(pval, axis, -1),
-                                       np.moveaxis(exp, axis, -1))
+                        families = zip(
+                            np.moveaxis(pval, axis, -1), np.moveaxis(exp, axis, -1)
+                        )
                     for col, dest in families:
                         valid = ~np.isnan(col)
                         n = valid.sum()
                         if n:
-                            padded = np.pad(col[valid], (0, int(n_tests) - n),
-                                            constant_values=1.)
+                            padded = np.pad(
+                                col[valid], (0, int(n_tests) - n), constant_values=1.0
+                            )
                             dest[valid] = multipletests(padded, method=sm_method)[1][:n]
                     obs = _adjust_pvalues(pval, method, axis=axis, n_tests=n_tests)
                     npt.assert_allclose(obs, exp, rtol=1e-14, atol=0)
                     work = pval.copy()
-                    self.assertIs(_adjust_pvalues(
-                        work, method, axis=axis, n_tests=n_tests, out=work), work)
+                    self.assertIs(
+                        _adjust_pvalues(
+                            work, method, axis=axis, n_tests=n_tests, out=work
+                        ),
+                        work,
+                    )
                     npt.assert_allclose(work, exp, rtol=1e-14, atol=0)
         npt.assert_array_equal(pval, original)
 
@@ -581,20 +624,25 @@ class AdjustPvaluesTests(TestCase):
             # R's "hochberg": (n + 1 - i) * p, step-up.
             "simes-hochberg": [0.075, 0.13, 0.165],
             # 1 - (1 - p) ^ m, with m = 7.5, 6.5, 5.5 for Holm-Sidak (step-down).
-            "sidak": [1 - 0.99 ** 7.5, 1 - 0.98 ** 7.5, 1 - 0.97 ** 7.5],
-            "holm-sidak": [1 - 0.99 ** 7.5, 1 - 0.98 ** 6.5, 1 - 0.97 ** 5.5],
+            "sidak": [1 - 0.99**7.5, 1 - 0.98**7.5, 1 - 0.97**7.5],
+            "holm-sidak": [1 - 0.99**7.5, 1 - 0.98**6.5, 1 - 0.97**5.5],
         }
-        aliases = {"bonf": "b", "holm": "h", "bh": "fdr_bh", "by": "fdr_by",
-                   "simes-hochberg": "hochberg", "sidak": "s",
-                   "holm-sidak": "hs"}
+        aliases = {
+            "bonf": "b",
+            "holm": "h",
+            "bh": "fdr_bh",
+            "by": "fdr_by",
+            "simes-hochberg": "hochberg",
+            "sidak": "s",
+            "holm-sidak": "hs",
+        }
         for method, exp in expected.items():
             for name in (method, aliases[method]):
                 pval = np.array([[0.03, np.nan, 0.01, 0.02]])
                 target = np.array([[exp[2], np.nan, exp[0], exp[1]]])
                 for axis in (1, None):
                     work = pval.copy()
-                    obs = _adjust_pvalues(work, name, axis=axis, n_tests=7.5,
-                                         out=work)
+                    obs = _adjust_pvalues(work, name, axis=axis, n_tests=7.5, out=work)
                     self.assertIs(obs, work)
                     npt.assert_allclose(obs, target, rtol=1e-14)
         for method in ("hommel", "ho"):
@@ -606,22 +654,44 @@ class AdjustPvaluesTests(TestCase):
         # the mdFDR correction of ANCOM-BC2), valid for methods whose adjusted
         # p-values only grow with the size. Hommel's procedure and the adaptive
         # two-stage and GBS procedures require an integer number of tests.
-        integer_only = ("hommel", "ho", "fdr_tsbh", "fdr_2sbh", "fdr_tsbky",
-                        "fdr_2sbky", "fdr_twostage", "fdr_gbs", "FDR_GBS")
-        fractional_ok = ("bonf", "holm", "bh", "by", "sidak", "holm-sidak",
-                         "hochberg", "h", "fdr_bh", "hs", "sh")
+        integer_only = (
+            "hommel",
+            "ho",
+            "fdr_tsbh",
+            "fdr_2sbh",
+            "fdr_tsbky",
+            "fdr_2sbky",
+            "fdr_twostage",
+            "fdr_gbs",
+            "FDR_GBS",
+        )
+        fractional_ok = (
+            "bonf",
+            "holm",
+            "bh",
+            "by",
+            "sidak",
+            "holm-sidak",
+            "hochberg",
+            "h",
+            "fdr_bh",
+            "hs",
+            "sh",
+        )
         pval = np.array([0.001, 0.008, 0.039, 0.041, 0.042, 0.06])
         for method in integer_only:
             self.assertFalse(_accepts_fractional_n_tests(method), method)
             for n_tests in (7.5, 6.5, np.float32(8.25)):
-                with self.assertRaisesRegex(ValueError, "Fractional `n_tests` .* "
-                                                        "requires an integer"):
+                with self.assertRaisesRegex(
+                    ValueError, "Fractional `n_tests` .* requires an integer"
+                ):
                     _adjust_pvalues(pval, method, n_tests=n_tests)
             # whole numbers in any type are fine and equal the integer size
             exp = _adjust_pvalues(pval, method, n_tests=9)
             for n_tests in (9.0, np.float32(9), np.int64(9)):
-                npt.assert_array_equal(_adjust_pvalues(pval, method, n_tests=n_tests),
-                                       exp)
+                npt.assert_array_equal(
+                    _adjust_pvalues(pval, method, n_tests=n_tests), exp
+                )
         for method in fractional_ok:
             self.assertTrue(_accepts_fractional_n_tests(method), method)
             # adjusted p-values never decrease as the size grows, so any size at
@@ -637,8 +707,19 @@ class AdjustPvaluesTests(TestCase):
         # Restrictions on the methods of specific analyses (e.g., the mdFDR
         # correction of ANCOM-BC2, which needs an FWER method) do not apply here.
         pval = np.array([0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205])
-        everything = ("bonf", "holm", "bh", "by", "sidak", "holm-sidak", "hochberg",
-                      "hommel", "fdr_tsbh", "fdr_tsbky", "fdr_gbs")
+        everything = (
+            "bonf",
+            "holm",
+            "bh",
+            "by",
+            "sidak",
+            "holm-sidak",
+            "hochberg",
+            "hommel",
+            "fdr_tsbh",
+            "fdr_tsbky",
+            "fdr_gbs",
+        )
         for method in everything:
             for n_tests in (None, 8, 12):
                 obs = _adjust_pvalues(pval, method, n_tests=n_tests)
@@ -647,14 +728,118 @@ class AdjustPvaluesTests(TestCase):
                     # adaptive methods may go below the raw p-values
                     self.assertTrue((obs >= pval).all(), (method, n_tests))
         # which of them control the family wise error rate
-        fwer = ("bonf", "bonferroni", "holm", "holm-bonferroni", "hochberg",
-                "simes-hochberg", "sidak", "holm-sidak", "hommel",
-                "b", "h", "s", "hs", "sh", "ho", "HOLM")
+        fwer = (
+            "bonf",
+            "bonferroni",
+            "holm",
+            "holm-bonferroni",
+            "hochberg",
+            "simes-hochberg",
+            "sidak",
+            "holm-sidak",
+            "hommel",
+            "b",
+            "h",
+            "s",
+            "hs",
+            "sh",
+            "ho",
+            "HOLM",
+        )
         for method in fwer:
             self.assertTrue(_is_fwer_method(method), method)
-        for method in ("bh", "by", "fdr_bh", "fdr_tsbh", "fdr_tsbky", "fdr_gbs",
-                       "nope", None, 5):
+        for method in (
+            "bh",
+            "by",
+            "fdr_bh",
+            "fdr_tsbh",
+            "fdr_tsbky",
+            "fdr_gbs",
+            "nope",
+            None,
+            5,
+        ):
             self.assertFalse(_is_fwer_method(method), method)
+
+    def test_bonferroni_and_sidak_elementwise(self):
+        # These two are computed on the whole array at once. Check them against
+        # the formulas applied family by family, for any axis, NaNs (including whole
+        # families), explicit sizes, layouts and output buffers.
+        rng = np.random.default_rng(12)
+        base = rng.uniform(0, 0.3, size=(6, 5, 4))
+        base[rng.random(base.shape) < 0.2] = np.nan
+        base[:, 2, 1] = np.nan  # a whole family along axis 1
+        base[1, :, 3] = np.nan  # a whole family along axis 0 and 1 slices
+        base[0, 0, 0] = 1.0
+        base[2, 3, 2] = 0.0
+
+        def expected(pval, method, axis, n_tests):
+            out = np.full(pval.shape, np.nan)
+            moved = np.moveaxis(pval, axis, -1)
+            res = np.moveaxis(out, axis, -1)
+            for idx in np.ndindex(moved.shape[:-1]):
+                col = moved[idx]
+                valid = ~np.isnan(col)
+                if not valid.any():
+                    continue
+                m = valid.sum() if n_tests is None else n_tests
+                if method == "bonferroni":
+                    res[idx][valid] = np.minimum(col[valid] * m, 1)
+                else:
+                    res[idx][valid] = 1 - (1 - col[valid]) ** m
+            return out
+
+        for method in ("bonferroni", "sidak"):
+            for axis in (0, 1, 2, -1):
+                for n_tests in (None, 8, 9.5):
+                    exp = expected(base, method, axis, n_tests)
+                    for layout in (np.ascontiguousarray, np.asfortranarray):
+                        pval = layout(base)
+                        original = pval.copy()
+                        obs = _adjust_pvalues(pval, method, axis=axis, n_tests=n_tests)
+                        npt.assert_allclose(obs, exp, rtol=1e-12, atol=1e-15)
+                        npt.assert_array_equal(pval, original)  # input untouched
+                        # in place, and into a strided buffer
+                        work = pval.copy()
+                        res = _adjust_pvalues(
+                            work, method, axis=axis, n_tests=n_tests, out=work
+                        )
+                        self.assertIs(res, work)
+                        npt.assert_array_equal(work, obs)
+                        buf = np.zeros((12, 10, 8))
+                        strided = buf[::2, ::2, ::2]
+                        res = _adjust_pvalues(
+                            pval, method, axis=axis, n_tests=n_tests, out=strided
+                        )
+                        self.assertIs(res, strided)
+                        npt.assert_array_equal(strided, obs)
+            # one family for the whole array
+            exp = expected(base.reshape(-1), method, 0, None).reshape(base.shape)
+            obs = _adjust_pvalues(base, method, axis=None)
+            npt.assert_allclose(obs, exp, rtol=1e-12, atol=1e-15)
+
+    def test_elementwise_methods_keep_extended_precision(self):
+        # For long double p-values, the product and the exponential must not be
+        # calculated in float64, as before they were computed on the whole array.
+        pval = np.array(
+            [0.1234567890123456789, 0.3, 0.0000345678901234567891], dtype=np.longdouble
+        )
+        total = np.float64(7)
+        obs = _adjust_pvalues(pval, "bonferroni", n_tests=7)
+        npt.assert_array_equal(obs, np.minimum(pval * total, 1))
+        obs = _adjust_pvalues(pval, "sidak", n_tests=7)
+        npt.assert_array_equal(obs, -np.expm1(total * np.log1p(-pval)))
+        self.assertEqual(obs.dtype, np.longdouble)
+        if np.finfo(np.longdouble).eps < np.finfo(np.float64).eps:  # extended precision
+            lo = _adjust_pvalues(pval.astype(np.float64), "bonferroni", n_tests=7)
+            self.assertTrue(
+                (
+                    obs != _adjust_pvalues(pval.astype(np.float64), "sidak", n_tests=7)
+                ).any()
+            )
+            self.assertTrue(
+                (_adjust_pvalues(pval, "bonferroni", n_tests=7) != lo).any()
+            )
 
     def test_method_names_and_aliases(self):
         # Every accepted name resolves once to one of the canonical names, which
@@ -671,8 +856,11 @@ class AdjustPvaluesTests(TestCase):
             for name in (alias, alias.upper(), alias.title()):
                 npt.assert_array_equal(_adjust_pvalues(pval, name, n_tests=14), exp)
             self.assertEqual(_is_fwer_method(alias), _is_fwer_method(method), alias)
-            self.assertEqual(_accepts_fractional_n_tests(alias),
-                             _accepts_fractional_n_tests(method), alias)
+            self.assertEqual(
+                _accepts_fractional_n_tests(alias),
+                _accepts_fractional_n_tests(method),
+                alias,
+            )
         # every canonical method is implemented and leaves its input untouched
         for method in sorted(_METHODS):
             orig = pval.copy()
@@ -693,8 +881,10 @@ class AdjustPvaluesTests(TestCase):
         from statsmodels.stats.multitest import multipletests
 
         long_names = {
-            "bonferroni": "bonf", "holm-bonferroni": "holm",
-            "simes-hochberg": "hochberg", "benjamini-hochberg": "bh",
+            "bonferroni": "bonf",
+            "holm-bonferroni": "holm",
+            "simes-hochberg": "hochberg",
+            "benjamini-hochberg": "bh",
             "benjamini-yekutieli": "by",
         }
         rng = np.random.default_rng(8)
@@ -709,12 +899,17 @@ class AdjustPvaluesTests(TestCase):
             npt.assert_allclose(obs, exp, rtol=1e-12, atol=0, err_msg=alias)
         self.assertEqual(set(long_names) - set(_ALIASES), set())
         # the canonical names, by the names statsmodels gives them
-        sm_names = {"bonf": "bonferroni", "hochberg": "simes-hochberg",
-                    "bh": "fdr_bh", "by": "fdr_by"}
+        sm_names = {
+            "bonf": "bonferroni",
+            "hochberg": "simes-hochberg",
+            "bh": "fdr_bh",
+            "by": "fdr_by",
+        }
         for method in sorted(_METHODS):
             exp = multipletests(pval, method=sm_names.get(method, method), maxiter=1)[1]
-            npt.assert_allclose(_adjust_pvalues(pval, method), exp, rtol=1e-12,
-                                atol=0, err_msg=method)
+            npt.assert_allclose(
+                _adjust_pvalues(pval, method), exp, rtol=1e-12, atol=0, err_msg=method
+            )
 
     def test_methods_are_documented(self):
         # Adding a method requires documenting it in the description of the
@@ -737,7 +932,7 @@ class AdjustPvaluesTests(TestCase):
             npt.assert_allclose(obs, _adjust_pvalues(pval, method), rtol=1e-14)
             obs = _adjust_pvalues(np.array([0.6, 0.8]), method, n_tests=5)
             if method != "sidak":
-                npt.assert_array_equal(obs, [1., 1.])
+                npt.assert_array_equal(obs, [1.0, 1.0])
             obs = _adjust_pvalues(np.array([np.nan, np.nan]), method, n_tests=0)
             npt.assert_array_equal(obs, [np.nan, np.nan])
             npt.assert_array_equal(_adjust_pvalues(np.array([]), method, n_tests=5), [])
@@ -748,8 +943,19 @@ class AdjustPvaluesTests(TestCase):
         # A declared family smaller than the observed one made the step factors
         # zero or negative: e.g., Hochberg gave [-0.2, -0.2, -0.2].
         pval = np.array([0.02, 0.04, 0.2])
-        methods = ("bonf", "holm", "bh", "by", "sidak", "holm-sidak", "hochberg",
-                   "hommel", "fdr_tsbh", "fdr_tsbky", "fdr_gbs")
+        methods = (
+            "bonf",
+            "holm",
+            "bh",
+            "by",
+            "sidak",
+            "holm-sidak",
+            "hochberg",
+            "hommel",
+            "fdr_tsbh",
+            "fdr_tsbky",
+            "fdr_gbs",
+        )
         msg = r"at least the number of non-NaN p-values .* largest family has 3"
         for method in methods:
             for n_tests in (1, 2, 2.5, 0):
@@ -764,11 +970,15 @@ class AdjustPvaluesTests(TestCase):
 
     def test_n_tests_counts_non_nan_per_family(self):
         # The family is its non-NaN p-values along `axis`, not the axis length.
-        pval = np.array([[0.01, 0.2, 0.3],
-                         [0.02, np.nan, 0.4],
-                         [0.03, 0.5, np.nan],
-                         [np.nan, np.nan, np.nan],
-                         [np.nan, np.nan, np.nan]])
+        pval = np.array(
+            [
+                [0.01, 0.2, 0.3],
+                [0.02, np.nan, 0.4],
+                [0.03, 0.5, np.nan],
+                [np.nan, np.nan, np.nan],
+                [np.nan, np.nan, np.nan],
+            ]
+        )
         for method in ("holm", "hochberg", "fdr_tsbh", "hommel"):
             # columns hold 3, 2 and 2 valid values among 5 rows
             obs = _adjust_pvalues(pval, method, n_tests=3)
@@ -788,10 +998,29 @@ class AdjustPvaluesTests(TestCase):
     def test_n_tests_nonfinite_or_invalid(self):
         pval = np.array([0.02, 0.04, 0.2])
         msg = "finite, non-negative number"
-        for method in ("bonf", "holm", "bh", "by", "sidak", "hochberg", "hommel",
-                       "fdr_tsbh", "fdr_gbs"):
-            for n_tests in (np.nan, np.inf, -np.inf, -1, -0.5, np.float32("nan"),
-                            True, "5", [3], np.array([3, 3])):
+        for method in (
+            "bonf",
+            "holm",
+            "bh",
+            "by",
+            "sidak",
+            "hochberg",
+            "hommel",
+            "fdr_tsbh",
+            "fdr_gbs",
+        ):
+            for n_tests in (
+                np.nan,
+                np.inf,
+                -np.inf,
+                -1,
+                -0.5,
+                np.float32("nan"),
+                True,
+                "5",
+                [3],
+                np.array([3, 3]),
+            ):
                 with self.assertRaisesRegex(ValueError, msg):
                     _adjust_pvalues(pval, method, n_tests=n_tests)
             # valid NumPy numbers are accepted
@@ -837,8 +1066,14 @@ class AdjustPvaluesTests(TestCase):
         from fractions import Fraction
 
         rng = np.random.default_rng(3)
-        for n, n_tests in ((1, None), (2, None), (7, None), (7, 20), (30, 45),
-                           (200, None)):
+        for n, n_tests in (
+            (1, None),
+            (2, None),
+            (7, None),
+            (7, 20),
+            (30, 45),
+            (200, None),
+        ):
             pval = rng.uniform(0, 0.5, n) ** 2
             pval[rng.random(n) < 0.1] = 0.0
             pval[rng.random(n) < 0.1] = 1.0
@@ -851,8 +1086,9 @@ class AdjustPvaluesTests(TestCase):
                 best = max(best, term)
                 exp.append(float(min(best, 1)))
             obs = _adjust_pvalues(pval, "fdr_gbs", n_tests=n_tests)
-            npt.assert_allclose(obs[np.argsort(pval, kind="stable")], exp,
-                                rtol=1e-14, atol=0)
+            npt.assert_allclose(
+                obs[np.argsort(pval, kind="stable")], exp, rtol=1e-14, atol=0
+            )
             self.assertTrue((np.diff(obs[np.argsort(pval)]) >= 0).all())
         # the dtype of the input is preserved
         for dtype in (np.float32, np.float16):
@@ -888,7 +1124,9 @@ class AdjustPvaluesTests(TestCase):
             if kind == 2:  # many ties, zeros and ones
                 return np.round(rng.uniform(0, 1, n), 1)
             if kind == 3:  # a few strong signals
-                return np.r_[rng.uniform(0, 0.01, n // 2), rng.uniform(0, 1, n - n // 2)]
+                return np.r_[
+                    rng.uniform(0, 0.01, n // 2), rng.uniform(0, 1, n - n // 2)
+                ]
             if kind == 4:
                 return rng.integers(0, 3, n) / 2.0
             if kind == 5:
@@ -908,8 +1146,13 @@ class AdjustPvaluesTests(TestCase):
                 pad = int(rng.choice([0, 0, 0, 1, 2, 7, 60, 300]))
                 exp = _hommel_quadratic(sp, n + pad)
                 obs = _hommel(sp, n + pad)
-                npt.assert_allclose(obs, exp, rtol=1e-11, atol=1e-14,
-                                    err_msg=f"n={n}, pad={pad}, p={sp}")
+                npt.assert_allclose(
+                    obs,
+                    exp,
+                    rtol=1e-11,
+                    atol=1e-14,
+                    err_msg=f"n={n}, pad={pad}, p={sp}",
+                )
                 self.assertTrue(((obs >= 0) & (obs <= 1)).all())
                 self.assertTrue((np.diff(obs) >= -1e-12).all())  # monotone in p
                 self.assertTrue((obs >= sp - 1e-15).all())  # never below raw p
@@ -917,16 +1160,19 @@ class AdjustPvaluesTests(TestCase):
     def test_hommel_large_family(self):
         rng = np.random.default_rng(5)
         sp = np.sort(np.r_[rng.uniform(0, 0.01, 300), rng.uniform(0, 1, 2700)])
-        npt.assert_allclose(_hommel(sp, sp.size), _hommel_quadratic(sp, sp.size),
-                            rtol=1e-11, atol=1e-14)
+        npt.assert_allclose(
+            _hommel(sp, sp.size), _hommel_quadratic(sp, sp.size), rtol=1e-11, atol=1e-14
+        )
 
     def test_hommel_single_and_unobserved_tests(self):
         # a lone test is unadjusted
         npt.assert_array_equal(_hommel(np.array([0.03]), 1), [0.03])
         # one observed test among others with p = 1: Bonferroni-like, capped at one
         for total in (2, 10, 1000):
-            npt.assert_allclose(_hommel(np.array([0.0004]), total),
-                                _hommel_quadratic(np.array([0.0004]), total))
+            npt.assert_allclose(
+                _hommel(np.array([0.0004]), total),
+                _hommel_quadratic(np.array([0.0004]), total),
+            )
         # unobserved tests are never materialized: a trillion tests are instant,
         # and give results between those of fewer tests and Bonferroni's
         pval = np.array([1e-15, 3e-14, 5e-14, 2e-9, 0.4])
@@ -936,8 +1182,11 @@ class AdjustPvaluesTests(TestCase):
         self.assertTrue((huge <= np.minimum(1, pval * 1e12) + 1e-12).all())
         self.assertTrue(((huge >= 0) & (huge <= 1)).all())
         # matching the quadratic algorithm at a size it can handle
-        npt.assert_allclose(_adjust_pvalues(pval, "hommel", n_tests=900),
-                            _hommel_quadratic(np.sort(pval), 900), rtol=1e-11)
+        npt.assert_allclose(
+            _adjust_pvalues(pval, "hommel", n_tests=900),
+            _hommel_quadratic(np.sort(pval), 900),
+            rtol=1e-11,
+        )
 
     def test_hommel_order_and_nan(self):
         # unsorted input, NaNs and several families: the shortcut works on the
@@ -967,29 +1216,30 @@ class AdjustPvaluesTests(TestCase):
             "by": np.full(3, 0.01 * harmonic),
         }
         for method, exp in expected.items():
-            npt.assert_allclose(_adjust_pvalues(pval, method, n_tests=n_tests),
-                                exp, rtol=1e-14, atol=0)
+            npt.assert_allclose(
+                _adjust_pvalues(pval, method, n_tests=n_tests), exp, rtol=1e-14, atol=0
+            )
 
     def test_sidak_nan(self):
         from statsmodels.stats.multitest import multipletests
 
-        pval = np.array([[0.01, np.nan, 0.03],
-                         [np.nan, np.nan, 0.2],
-                         [0.04, np.nan, 0.5]])
+        pval = np.array(
+            [[0.01, np.nan, 0.03], [np.nan, np.nan, 0.2], [0.04, np.nan, 0.5]]
+        )
         original = pval.copy()
         for method in ("sidak", "holm-sidak"):
             exp = np.full_like(pval, np.nan)
             for col in (0, 2):
                 valid = ~np.isnan(pval[:, col])
-                exp[valid, col] = multipletests(
-                    pval[valid, col], method=method)[1]
+                exp[valid, col] = multipletests(pval[valid, col], method=method)[1]
             npt.assert_allclose(_adjust_pvalues(pval, method), exp)
             work = pval.copy()
             self.assertIs(_adjust_pvalues(work, method, out=work), work)
             npt.assert_allclose(work, exp)
             npt.assert_array_equal(pval, original)
-        npt.assert_array_equal(_adjust_pvalues(np.empty((0, 2)), "sidak"),
-                               np.empty((0, 2)))
+        npt.assert_array_equal(
+            _adjust_pvalues(np.empty((0, 2)), "sidak"), np.empty((0, 2))
+        )
 
     def test_no_adjustment(self):
         pval = np.array([[0.01, np.nan], [0.04, 0.2]])
@@ -1004,19 +1254,44 @@ class AdjustPvaluesTests(TestCase):
     def test_other_methods(self):
         # Reference values from statsmodels' `multipletests` (alpha=0.05); for
         # Hommel also R's `p.adjust`. Stage 1 of the two-stage methods rejects 2.
-        pval = np.array([0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205,
-                         0.212, 0.216])
+        pval = np.array(
+            [0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205, 0.212, 0.216]
+        )
         expected = {
             "hommel": [0.01, 0.072, 0.185, 0.185, 0.185] + [0.216] * 5,
-            "fdr_tsbh": [0.008, 0.032, 0.0672, 0.0672, 0.0672, 0.08,
-                         0.08457142857142858, 0.1728, 0.1728, 0.1728],
-            "fdr_tsbky": [0.0084, 0.0336, 0.07056, 0.07056, 0.07056, 0.084,
-                          0.0888, 0.18144, 0.18144, 0.18144],
+            "fdr_tsbh": [
+                0.008,
+                0.032,
+                0.0672,
+                0.0672,
+                0.0672,
+                0.08,
+                0.08457142857142858,
+                0.1728,
+                0.1728,
+                0.1728,
+            ],
+            "fdr_tsbky": [
+                0.0084,
+                0.0336,
+                0.07056,
+                0.07056,
+                0.07056,
+                0.084,
+                0.0888,
+                0.18144,
+                0.18144,
+                0.18144,
+            ],
             "fdr_gbs": [0.01001001001001001, 0.036290322580645164]
-                       + [0.10822060353798127] * 8,
+            + [0.10822060353798127] * 8,
         }
-        aliases = {"hommel": "ho", "fdr_tsbh": "fdr_2sbh",
-                   "fdr_tsbky": "fdr_twostage", "fdr_gbs": "FDR_GBS"}
+        aliases = {
+            "hommel": "ho",
+            "fdr_tsbh": "fdr_2sbh",
+            "fdr_tsbky": "fdr_twostage",
+            "fdr_gbs": "FDR_GBS",
+        }
         perm = np.random.default_rng(0).permutation(pval.size)
         for method, exp in expected.items():
             exp = np.array(exp)
@@ -1054,12 +1329,13 @@ class AdjustPvaluesTests(TestCase):
             np.r_[rng.uniform(0, 0.02, 12), rng.uniform(0, 1, 30)],
             np.sort(rng.uniform(0, 0.3, 25) ** 2),
         ]
-        for method, aliases in (("fdr_tsbh", ("fdr_2sbh",)),
-                                ("fdr_tsbky", ("fdr_2sbky", "fdr_twostage"))):
+        for method, aliases in (
+            ("fdr_tsbh", ("fdr_2sbh",)),
+            ("fdr_tsbky", ("fdr_2sbky", "fdr_twostage")),
+        ):
             for alpha in (0.01, 0.05, 0.1, 0.25, 0.5):
                 for pval in pvals:
-                    exp = multipletests(pval, alpha=alpha, method=method,
-                                        maxiter=1)[1]
+                    exp = multipletests(pval, alpha=alpha, method=method, maxiter=1)[1]
                     for name in (method,) + aliases:
                         obs = _adjust_pvalues(pval, name, alpha=alpha)
                         npt.assert_allclose(obs, exp, rtol=1e-12, atol=1e-15)
@@ -1079,21 +1355,32 @@ class AdjustPvaluesTests(TestCase):
         # all ten rejected at stage one: BH values
         npt.assert_allclose(_adjust_pvalues(pval, "fdr_tsbh", alpha=0.3), bh)
         # default is 0.05
-        npt.assert_array_equal(_adjust_pvalues(pval, "fdr_tsbh"),
-                               _adjust_pvalues(pval, "fdr_tsbh", alpha=0.05))
+        npt.assert_array_equal(
+            _adjust_pvalues(pval, "fdr_tsbh"),
+            _adjust_pvalues(pval, "fdr_tsbh", alpha=0.05),
+        )
 
     def test_alpha_ignored_by_other_methods(self):
         pval = np.array([0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205])
-        for method in ("bonf", "holm", "bh", "by", "sidak", "holm-sidak",
-                       "hochberg", "hommel", "fdr_gbs"):
-            npt.assert_array_equal(_adjust_pvalues(pval, method, alpha=0.3),
-                                   _adjust_pvalues(pval, method))
+        for method in (
+            "bonf",
+            "holm",
+            "bh",
+            "by",
+            "sidak",
+            "holm-sidak",
+            "hochberg",
+            "hommel",
+            "fdr_gbs",
+        ):
+            npt.assert_array_equal(
+                _adjust_pvalues(pval, method, alpha=0.3), _adjust_pvalues(pval, method)
+            )
 
     def test_alpha_validation(self):
         pval = np.array([0.01, 0.02, 0.5])
         for method in ("fdr_tsbh", "fdr_tsbky", "fdr_2sbh", "FDR_TWOSTAGE"):
-            for alpha in (0, 1, -0.1, 1.5, np.nan, np.inf, "0.05", None, True,
-                          [0.05]):
+            for alpha in (0, 1, -0.1, 1.5, np.nan, np.inf, "0.05", None, True, [0.05]):
                 with self.assertRaisesRegex(ValueError, "`alpha` must be a number"):
                     _adjust_pvalues(pval, method, alpha=alpha)
             # integer-like and NumPy numbers within (0, 1) are accepted

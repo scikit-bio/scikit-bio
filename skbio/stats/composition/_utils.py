@@ -278,6 +278,60 @@ def _hommel(sp, total):
     return np.minimum(np.minimum(t * sp, a_t), 1.0)
 
 
+def _bonferroni(pval, total, out=None):
+    """Calculate Bonferroni adjusted p-values elementwise.
+
+    Parameters
+    ----------
+    pval : ndarray of float
+        P-values. NaN stays NaN.
+    total : float64 or ndarray of float64
+        Number of tests of each family, broadcasting against `pval`.
+    out : ndarray of float, optional
+        Work space and result, of the shape of `pval` and a precision of at least
+        float64. Can be `pval` itself. If None, a new array is created.
+
+    Returns
+    -------
+    ndarray of float
+        Adjusted p-values, of a precision of at least float64. This is `out` if given.
+
+    Notes
+    -----
+    The product is calculated and capped at one in at least float64, and only then
+    stored in a lower-precision output, if any: for p-values of low precision, such as
+    float16, the uncapped product can overflow it.
+
+    """
+    if out is None:
+        out = np.empty(pval.shape, dtype=np.promote_types(pval.dtype, np.float64))
+    np.multiply(pval, total, out=out)
+    np.minimum(out, 1, out=out)
+    return out
+
+
+def _sidak(pval, total, out=None):
+    """Calculate Sidak adjusted p-values elementwise, as ``1 - (1 - p) ^ m``.
+
+    It is computed stably for small p-values. The parameters and the result are as in
+    :func:`_bonferroni`. The logarithm is calculated in the precision of `pval`, and
+    the rest in at least float64.
+    """
+    dtype = np.promote_types(pval.dtype, np.float64)
+    if out is None:
+        out = np.empty(pval.shape, dtype=dtype)
+    with np.errstate(divide="ignore"):  # p = 1 gives log1p(-1) = -inf
+        if pval.dtype == dtype:
+            np.negative(pval, out=out)
+            np.log1p(out, out=out)
+        else:
+            out[...] = np.log1p(-pval)
+    np.multiply(out, total, out=out)
+    np.expm1(out, out=out)
+    np.negative(out, out=out)
+    return out
+
+
 def _two_stage(sp, total, alpha, fact):
     """Calculate two-stage step-up adjusted p-values from sorted p-values.
 
@@ -569,6 +623,24 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
 
                 harmonic = digamma(np.floor(n_tests) + 1) + np.euler_gamma
 
+    if key in ("bonf", "sidak") and pval.dtype == out.dtype == np.promote_types(
+        out.dtype, np.float64
+    ):
+        # These are elementwise once the size of each family is known: no sorting, and
+        # no Python loop over families, which dominates the time when there are many
+        # short ones. The whole array is processed at once only if `out` can serve as
+        # the work space (precision of at least float64). Otherwise a work array of
+        # the size of the matrix would be needed, so each family is done below.
+        if n_tests is not None:
+            sizes = np.float64(n_tests)
+        elif np.isfinite(pval.sum()):  # a finite sum proves that there is no NaN
+            sizes = np.float64(size)
+        else:  # NaN p-values stay NaN, and are not counted
+            nans = np.isnan(pval).sum(axis=axis, keepdims=True, dtype=np.float64)
+            sizes = size - nans
+        (_bonferroni if key == "bonf" else _sidak)(pval, sizes, out)
+        return out
+
     # Determine p-value family axis
     if axis is None:
         slices = ((pval.ravel(), out.flat),)
@@ -593,11 +665,9 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
         n = values.size
         total = n if n_tests is None else n_tests
         if key == "bonf":
-            result[:] = np.minimum(values * np.float64(total), 1)
+            result[:] = _bonferroni(values, np.float64(total))
         elif key == "sidak":
-            # 1 - (1 - p)^m, computed stably for small p
-            with np.errstate(divide="ignore"):  # p = 1 gives log1p(-1) = -inf
-                result[:] = -np.expm1(np.float64(total) * np.log1p(-values))
+            result[:] = _sidak(values, np.float64(total))
         elif key in ("holm-sidak", "hochberg"):
             order = np.argsort(values)
             scale = np.float64(total) - np.arange(n, dtype=float)
