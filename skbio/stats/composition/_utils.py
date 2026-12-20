@@ -108,6 +108,117 @@ def _check_sig_test(test, n_groups=None):
     return func
 
 
+def _hommel(sp, total):
+    r"""Calculate Hommel adjusted p-values from sorted p-values, in O(n log n) time.
+
+    Parameters
+    ----------
+    sp : ndarray of float of shape (n,)
+        Observed p-values in ascending order.
+    total : int
+        Number of tests, at least `n`. The ``total - n`` unobserved tests have a
+        p-value of one, as in R's `p.adjust`.
+
+    Returns
+    -------
+    ndarray of float of shape (n,)
+        Adjusted p-values of the observed tests.
+
+    Notes
+    -----
+    Hommel's procedure [1]_ is an exact shortcut of closed testing with the Simes
+    test, and its adjusted p-values [2]_ can be calculated in four steps [3]_. Let
+    :math:`p_1 \le \dots \le p_N` be the p-values of all :math:`N` = `total` tests.
+
+    1. For :math:`m = 1, \dots, N`, the Simes p-value of the :math:`m` largest
+       p-values, capped at one, is
+       :math:`a^*_m = \min(1, m \min_{k > N - m} p_k / (k - (N - m)))`.
+    2. :math:`a_m = \max_{j \ge m} a^*_j`, the suffix maxima, which are
+       non-increasing, and :math:`a_{N + 1} = 0`.
+    3. :math:`t_i = \max \{j \le N + 1: (j - 1) p_i \le a_j\}`.
+    4. The adjusted p-value of :math:`p_i` is :math:`\min(t_i p_i, a_{t_i})`.
+
+    The minimum in step 1 is the smallest slope from the point :math:`(N - m, 0)` to
+    the points :math:`(k, p_k)` on its right, which is reached at a vertex of the
+    lower convex hull of all points. The vertex moves left as :math:`m` increases,
+    so a single pass of a pointer over the hull, built in one pass over the sorted
+    p-values, finds the minima for all :math:`m` in linear time. Steps 2 to 4 are
+    vectorized; :math:`t_i` is found by binary search, as the condition in step 3
+    holds for a prefix of :math:`j`. R's `p.adjust` and statsmodels instead
+    evaluate step 1 for each :math:`m` separately, which takes quadratic time.
+
+    The unobserved tests lie at :math:`(k, 1)` for :math:`n < k \le N`, of which
+    only :math:`(N, 1)` can be nearest to a point on the x-axis. For
+    :math:`m \le N - n`, step 1 gives :math:`a^*_m = 1` and the :math:`a_j` of those
+    :math:`m` are one. Therefore only :math:`n` values are calculated, and no array
+    of size `total` is created, regardless of the number of unobserved tests.
+
+    References
+    ----------
+    .. [1] Hommel, G. (1988). A stagewise rejective multiple test procedure based on
+       a modified Bonferroni test. Biometrika, 75(2), 383-386.
+    .. [2] Wright, S. P. (1992). Adjusted P-values for simultaneous inference.
+       Biometrics, 48(4), 1005-1013.
+    .. [3] Meijer, R. J., Krebs, T. J. P., & Goeman, J. J. (2019). Hommel's
+       procedure in linear time. Biometrical Journal, 61(1), 73-82.
+
+    """
+    n = sp.size
+    if total < 2:  # a single test needs no adjustment
+        return sp.copy()
+    pad = total - n
+
+    # Points (k, p_k). The unobserved tests are represented by (total, 1).
+    xs = list(range(1, n + 1))
+    ys = sp.tolist()
+    if pad:
+        xs.append(total)
+        ys.append(1.0)
+
+    # Lower convex hull of the points (Andrew's monotone chain)
+    hx, hy = [], []
+    for x, y in zip(xs, ys):
+        while len(hx) > 1 and (hx[-1] - hx[-2]) * (y - hy[-2]) <= (hy[-1] - hy[-2]) * (
+            x - hx[-2]
+        ):
+            hx.pop()
+            hy.pop()
+        hx.append(x)
+        hy.append(y)
+
+    # Step 1, for the m = pad + 1, ..., total whose Simes p-value is not trivially
+    # one, i.e., s = total - m = n - 1, ..., 0. Slopes from (s, 0) are compared by
+    # cross-multiplication to avoid division.
+    a_star = np.empty(n)
+    j = len(hx) - 1
+    for s in range(n - 1, -1, -1):
+        while (
+            j > 0
+            and hx[j - 1] > s
+            and hy[j - 1] * (hx[j] - s) <= hy[j] * (hx[j - 1] - s)
+        ):
+            j -= 1
+        a_star[n - s - 1] = (total - s) * hy[j] / (hx[j] - s)
+    np.minimum(a_star, 1.0, out=a_star)
+
+    # Step 2. a[u - 1] is a_j for j = pad + u; a_j is one for j <= pad. For the Simes
+    # test a* is already non-increasing (adding a smaller p-value to a set cannot
+    # raise its Simes p-value), so the suffix maxima only remove rounding noise,
+    # which keeps the binary search below valid.
+    a = np.maximum.accumulate(a_star[::-1])[::-1]
+
+    # Step 3. (j - 1) p_i <= a_j  <=>  p_i <= g_j := a_j / (j - 1), and g_j is
+    # non-increasing in j. At j = 1 the condition always holds.
+    j_minus_1 = np.arange(pad, pad + n)
+    g = np.divide(a, j_minus_1, out=np.full(n, np.inf), where=j_minus_1 > 0)
+    count = np.searchsorted(-g, -sp, side="right")  # j > pad satisfying it
+    t = pad + count
+
+    # Step 4. t = pad if no j > pad satisfies the condition, where a_j is one.
+    a_t = np.where(count > 0, a[np.maximum(count, 1) - 1], 1.0)
+    return np.minimum(np.minimum(t * sp, a_t), 1.0)
+
+
 def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=None):
     """Perform multiple testing correction of p-values.
 
@@ -180,7 +291,11 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
     With explicit `n_tests`, the native methods account for unobserved tests
     without padding. BY uses H_floor(n) = digamma(floor(n) + 1) + Euler's
     constant, matching R while avoiding a rank array of length `n_tests`.
-    Hommel pads with ones, as R does.
+    Hommel treats unobserved tests as p-values of one, as R does, but does not
+    create them. It takes O(n log n) time and O(n) memory per family, where n is
+    the number of observed p-values, regardless of `n_tests`, whereas R's
+    `p.adjust` and statsmodels take quadratic time and memory in the total number
+    of tests (see `_hommel` for the algorithm and references).
 
     """
     # As a future optimization path, batch calculation may be more efficient than
@@ -290,7 +405,7 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
 
                 harmonic = digamma(np.floor(n_tests) + 1) + np.euler_gamma
     elif hommel and n_tests is not None:
-        # Hommel pads unobserved tests with ones, as R's `p.adjust` does.
+        # Hommel's unobserved tests have p-values of one, as in R's `p.adjust`.
         if n_tests != int(n_tests):
             raise ValueError(
                 f"Fractional `n_tests` is not supported for method {method!r}."
@@ -357,20 +472,8 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
                     np.minimum(adjusted, 1, out=adjusted)
             result[order] = adjusted
         elif hommel:
-            # ponytail: O(n^2) closed testing, as in statsmodels and R; slow for
-            # very large families.
             order = np.argsort(values)
-            sp = values[order]
-            if total > n:
-                sp = np.pad(sp, (0, total - n), constant_values=1.0)
-            adjusted = sp.copy()
-            for m in range(sp.size, 1, -1):
-                cim = np.min(m * sp[-m:] / np.arange(1, m + 1, dtype=float))
-                np.maximum(adjusted[-m:], cim, out=adjusted[-m:])
-                np.maximum(
-                    adjusted[:-m], np.minimum(m * sp[:-m], cim), out=adjusted[:-m]
-                )
-            result[order] = np.minimum(adjusted[:n], 1)
+            result[order] = _hommel(values[order], total)
         elif tsbh or tsbky:
             # Two-stage step-up (Benjamini, Krieger & Yekutieli 2006). The result
             # depends on the FDR level `alpha` (as in statsmodels' `multipletests`,

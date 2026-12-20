@@ -93,7 +93,8 @@ def ancombc(
         Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
         ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
         statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
-        accepted. Case-insensitive. The adjusted *p*-values of the two-stage methods
+        accepted. Case-insensitive. Hommel's procedure [2]_ [3]_ is computed by the
+        fast algorithm of [4]_. The adjusted *p*-values of the two-stage methods
         ("fdr_tsbh", "fdr_tsbky") are specific to the FDR level used to compute them,
         which is `alpha`; use them only at that level.
         If None, no correction will be performed.
@@ -166,6 +167,12 @@ def ancombc(
     ----------
     .. [1] Lin, H. and Peddada, S.D., 2020. Analysis of compositions of microbiomes
        with bias correction. Nature Communications, 11(1), p.3514.
+    .. [2] Hommel, G. (1988). A stagewise rejective multiple test procedure based on
+       a modified Bonferroni test. Biometrika, 75(2), 383-386.
+    .. [3] Wright, S. P. (1992). Adjusted P-values for simultaneous inference.
+       Biometrics, 48(4), 1005-1013.
+    .. [4] Meijer, R. J., Krebs, T. J. P., & Goeman, J. J. (2019). Hommel's procedure
+       in linear time. Biometrical Journal, 61(1), 73-82.
 
     Examples
     --------
@@ -481,7 +488,8 @@ def ancombc2(
         Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
         ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
         statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
-        accepted. Case-insensitive. The adjusted *p*-values of the two-stage methods
+        accepted. Case-insensitive. Hommel's procedure [2]_ [3]_ is computed by the
+        fast algorithm of [4]_. The adjusted *p*-values of the two-stage methods
         ("fdr_tsbh", "fdr_tsbky") are specific to the FDR level used to compute them,
         which is `alpha`; use them only at that level.
         If None, no correction will be performed.
@@ -528,6 +536,12 @@ def ancombc2(
     .. [1] Lin, H., & Peddada, S. D. (2024). Multigroup analysis of compositions of
        microbiomes with covariate adjustments and repeated measures. Nature Methods,
        21(1), 83-91.
+    .. [2] Hommel, G. (1988). A stagewise rejective multiple test procedure based on
+       a modified Bonferroni test. Biometrika, 75(2), 383-386.
+    .. [3] Wright, S. P. (1992). Adjusted P-values for simultaneous inference.
+       Biometrics, 48(4), 1005-1013.
+    .. [4] Meijer, R. J., Krebs, T. J. P., & Goeman, J. J. (2019). Hommel's procedure
+       in linear time. Biometrical Journal, 61(1), 73-82.
 
     Examples
     --------

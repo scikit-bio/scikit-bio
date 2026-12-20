@@ -6,6 +6,7 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import warnings
 from unittest import TestCase, main
 
 import numpy as np
@@ -20,7 +21,26 @@ from skbio.stats.composition._utils import (
     _build_dmatrix,
     _check_sig_test,
     _adjust_pvalues,
+    _hommel,
 )
+
+
+def _hommel_quadratic(sp, total):
+    """Hommel adjusted p-values by closed testing in quadratic time.
+
+    The algorithm of R's `p.adjust` and statsmodels, as scikit-bio used it before
+    the linear-time shortcut: the oracle for `_hommel`. `sp` is sorted, and `total`
+    - len(sp) unobserved tests with p-value of one are appended.
+    """
+    n = sp.size
+    if total > n:
+        sp = np.pad(sp, (0, total - n), constant_values=1.0)
+    adjusted = sp.copy()
+    for m in range(sp.size, 1, -1):
+        cim = np.min(m * sp[-m:] / np.arange(1, m + 1, dtype=float))
+        np.maximum(adjusted[-m:], cim, out=adjusted[-m:])
+        np.maximum(adjusted[:-m], np.minimum(m * sp[:-m], cim), out=adjusted[:-m])
+    return np.minimum(adjusted[:n], 1)
 
 
 class UtilsTests(TestCase):
@@ -671,6 +691,88 @@ class AdjustPvaluesTests(TestCase):
             with self.assertRaises(ValueError):
                 _adjust_pvalues(pval, "bh", n_tests=n_tests, out=pval)
             npt.assert_array_equal(pval, original)
+
+    def test_hommel_matches_quadratic(self):
+        # The shortcut must be exact: compare with closed testing in quadratic
+        # time on structured and random p-values, with ties, zeros, ones, and
+        # unobserved tests. Warnings (e.g., from division by zero) are errors.
+        rng = np.random.default_rng(2024)
+
+        def draw(n):
+            kind = rng.integers(0, 9)
+            if kind == 0:
+                return rng.uniform(0, 1, n)
+            if kind == 1:
+                return rng.uniform(0, 0.05, n) ** 2
+            if kind == 2:  # many ties, zeros and ones
+                return np.round(rng.uniform(0, 1, n), 1)
+            if kind == 3:  # a few strong signals
+                return np.r_[rng.uniform(0, 0.01, n // 2), rng.uniform(0, 1, n - n // 2)]
+            if kind == 4:
+                return rng.integers(0, 3, n) / 2.0
+            if kind == 5:
+                return rng.beta(0.3, 2, n)
+            if kind == 6:
+                return np.zeros(n)
+            if kind == 7:
+                return np.ones(n)
+            return np.r_[np.zeros(n // 3), rng.uniform(0, 1, n - n // 3)]
+
+        sizes = (1, 2, 3, 4, 5, 8, 13, 30, 60, 150, 400)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for _ in range(600):
+                n = int(rng.choice(sizes))
+                sp = np.sort(draw(n))
+                pad = int(rng.choice([0, 0, 0, 1, 2, 7, 60, 300]))
+                exp = _hommel_quadratic(sp, n + pad)
+                obs = _hommel(sp, n + pad)
+                npt.assert_allclose(obs, exp, rtol=1e-11, atol=1e-14,
+                                    err_msg=f"n={n}, pad={pad}, p={sp}")
+                self.assertTrue(((obs >= 0) & (obs <= 1)).all())
+                self.assertTrue((np.diff(obs) >= -1e-12).all())  # monotone in p
+                self.assertTrue((obs >= sp - 1e-15).all())  # never below raw p
+
+    def test_hommel_large_family(self):
+        rng = np.random.default_rng(5)
+        sp = np.sort(np.r_[rng.uniform(0, 0.01, 300), rng.uniform(0, 1, 2700)])
+        npt.assert_allclose(_hommel(sp, sp.size), _hommel_quadratic(sp, sp.size),
+                            rtol=1e-11, atol=1e-14)
+
+    def test_hommel_single_and_unobserved_tests(self):
+        # a lone test is unadjusted
+        npt.assert_array_equal(_hommel(np.array([0.03]), 1), [0.03])
+        # one observed test among others with p = 1: Bonferroni-like, capped at one
+        for total in (2, 10, 1000):
+            npt.assert_allclose(_hommel(np.array([0.0004]), total),
+                                _hommel_quadratic(np.array([0.0004]), total))
+        # unobserved tests are never materialized: a trillion tests are instant,
+        # and give results between those of fewer tests and Bonferroni's
+        pval = np.array([1e-15, 3e-14, 5e-14, 2e-9, 0.4])
+        few = _adjust_pvalues(pval, "hommel", n_tests=1000)
+        huge = _adjust_pvalues(pval, "hommel", n_tests=10**12)
+        self.assertTrue((huge >= few).all())
+        self.assertTrue((huge <= np.minimum(1, pval * 1e12) + 1e-12).all())
+        self.assertTrue(((huge >= 0) & (huge <= 1)).all())
+        # matching the quadratic algorithm at a size it can handle
+        npt.assert_allclose(_adjust_pvalues(pval, "hommel", n_tests=900),
+                            _hommel_quadratic(np.sort(pval), 900), rtol=1e-11)
+
+    def test_hommel_order_and_nan(self):
+        # unsorted input, NaNs and several families: the shortcut works on the
+        # sorted valid p-values of each family
+        rng = np.random.default_rng(11)
+        pval = rng.uniform(0, 0.3, size=(40, 3))
+        pval[rng.random(pval.shape) < 0.2] = np.nan
+        obs = _adjust_pvalues(pval, "hommel", axis=0)
+        for col in range(3):
+            valid = ~np.isnan(pval[:, col])
+            order = np.argsort(pval[valid, col])
+            exp = np.full(valid.sum(), np.nan)
+            sp = pval[valid, col][order]
+            exp[order] = _hommel_quadratic(sp, sp.size)
+            npt.assert_allclose(obs[valid, col], exp, rtol=1e-11, atol=1e-14)
+            self.assertTrue(np.isnan(obs[~valid, col]).all())
 
     def test_n_tests_large(self):
         # Native methods must not allocate arrays proportional to n_tests.
