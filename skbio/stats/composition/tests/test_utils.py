@@ -588,6 +588,90 @@ class AdjustPvaluesTests(TestCase):
         npt.assert_array_equal(_adjust_pvalues(pval, None, n_tests=10), pval)
         npt.assert_allclose(_adjust_pvalues(np.array([0.04]), "by", n_tests=1), [0.04])
 
+    def test_n_tests_undersized(self):
+        # A declared family smaller than the observed one made the step factors
+        # zero or negative: e.g., Hochberg gave [-0.2, -0.2, -0.2].
+        pval = np.array([0.02, 0.04, 0.2])
+        methods = ("bonf", "holm", "bh", "by", "sidak", "holm-sidak", "hochberg",
+                   "hommel", "fdr_tsbh", "fdr_tsbky", "fdr_gbs")
+        msg = r"at least the number of non-NaN p-values .* largest family has 3"
+        for method in methods:
+            for n_tests in (1, 2, 2.5, 0):
+                with self.assertRaisesRegex(ValueError, msg):
+                    _adjust_pvalues(pval, method, n_tests=n_tests)
+            # exactly the family size is the smallest valid declaration
+            obs = _adjust_pvalues(pval, method, n_tests=3)
+            npt.assert_allclose(obs, _adjust_pvalues(pval, method), rtol=1e-12)
+            self.assertTrue(((obs >= 0) & (obs <= 1)).all())
+
+    def test_n_tests_counts_non_nan_per_family(self):
+        # The family is its non-NaN p-values along `axis`, not the axis length.
+        pval = np.array([[0.01, 0.2, 0.3],
+                         [0.02, np.nan, 0.4],
+                         [0.03, 0.5, np.nan],
+                         [np.nan, np.nan, np.nan],
+                         [np.nan, np.nan, np.nan]])
+        for method in ("holm", "hochberg", "fdr_tsbh", "hommel"):
+            # columns hold 3, 2 and 2 valid values among 5 rows
+            obs = _adjust_pvalues(pval, method, n_tests=3)
+            self.assertEqual(np.isnan(obs).sum(), np.isnan(pval).sum())
+            with self.assertRaisesRegex(ValueError, "largest family has 3"):
+                _adjust_pvalues(pval, method, n_tests=2)
+            # rows: the largest family has 3 valid values, among the 3 columns
+            with self.assertRaisesRegex(ValueError, "largest family has 3"):
+                _adjust_pvalues(pval.T, method, axis=0, n_tests=2)
+            obs = _adjust_pvalues(pval.T, method, axis=0, n_tests=3)
+            self.assertEqual(obs.shape, pval.T.shape)
+            # one family for the whole array, with 7 valid values
+            with self.assertRaisesRegex(ValueError, "largest family has 7"):
+                _adjust_pvalues(pval, method, axis=None, n_tests=6)
+            _adjust_pvalues(pval, method, axis=None, n_tests=7)
+
+    def test_n_tests_nonfinite_or_invalid(self):
+        pval = np.array([0.02, 0.04, 0.2])
+        msg = "finite, non-negative number"
+        for method in ("bonf", "holm", "bh", "by", "sidak", "hochberg", "hommel",
+                       "fdr_tsbh", "fdr_gbs"):
+            for n_tests in (np.nan, np.inf, -np.inf, -1, -0.5, np.float32("nan"),
+                            True, "5", [3], np.array([3, 3])):
+                with self.assertRaisesRegex(ValueError, msg):
+                    _adjust_pvalues(pval, method, n_tests=n_tests)
+            # valid NumPy numbers are accepted
+            for n_tests in (np.int64(5), np.float32(5), np.float64(5.5)):
+                if method == "hommel" and n_tests != int(n_tests):
+                    continue
+                _adjust_pvalues(pval, method, n_tests=n_tests)
+
+    def test_n_tests_zero_and_empty_families(self):
+        # Zero is valid only when no family has a p-value to correct: previously
+        # it returned raw p-values for non-empty families, skipping correction.
+        for method in ("holm", "bh", "hochberg", "hommel", "fdr_tsbh"):
+            obs = _adjust_pvalues(np.full(3, np.nan), method, n_tests=0)
+            self.assertTrue(np.isnan(obs).all())
+            obs = _adjust_pvalues(np.full((3, 2), np.nan), method, n_tests=0)
+            self.assertTrue(np.isnan(obs).all())
+            npt.assert_array_equal(_adjust_pvalues(np.array([]), method, n_tests=0), [])
+            mixed = np.array([[np.nan, 0.01], [np.nan, 0.5]])
+            with self.assertRaisesRegex(ValueError, "largest family has 2"):
+                _adjust_pvalues(mixed, method, n_tests=0)
+            # an all-NaN family next to others stays NaN, with a valid size
+            obs = _adjust_pvalues(mixed, method, n_tests=2)
+            self.assertTrue(np.isnan(obs[:, 0]).all())
+            self.assertFalse(np.isnan(obs[:, 1]).any())
+        # without correction, `n_tests` is ignored
+        pval = np.array([0.02, 0.04, 0.2])
+        npt.assert_array_equal(_adjust_pvalues(pval, None, n_tests=0), pval)
+        npt.assert_array_equal(_adjust_pvalues(pval, None, n_tests=-1), pval)
+
+    def test_n_tests_error_leaves_input_unchanged(self):
+        # A rejected call must not modify `pval`, even if it is also `out`.
+        pval = np.array([[0.01, 0.2], [0.02, 0.3], [0.03, np.nan]])
+        original = pval.copy()
+        for n_tests in (2, 0, np.nan):
+            with self.assertRaises(ValueError):
+                _adjust_pvalues(pval, "bh", n_tests=n_tests, out=pval)
+            npt.assert_array_equal(pval, original)
+
     def test_n_tests_large(self):
         # Native methods must not allocate arrays proportional to n_tests.
         n_tests = 10**12

@@ -135,10 +135,13 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
         entire array is treated as one family.
     n_tests : int or float, optional
         Effective number of hypotheses in each family, including unobserved tests.
-        Must be at least the non-NaN count of every family. If None, use each
-        family's non-NaN count. Integer sizes correspond to padding with p-values
-        of one. Fractional sizes are supported for all methods except Hommel,
-        following R's `p.adjust`. Ignored when no correction is requested.
+        Must be finite and at least the non-NaN count of every family (otherwise a
+        ValueError is raised), which is counted along `axis`, and does not include
+        NaNs. Zero is therefore valid only if no family has a non-NaN p-value, in
+        which case the result is all NaN. If None, use each family's non-NaN count.
+        Integer sizes correspond to padding with p-values of one. Fractional sizes
+        are supported for all methods except Hommel, following R's `p.adjust`.
+        Ignored when no correction is requested.
     out : ndarray of float, optional
         Location to store the result. Must have the same shape and data type as `pval`.
         Can be `pval` itself for in-place correction. If not provided, a new array will
@@ -199,11 +202,22 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
     if out is None:
         out = np.empty_like(pval, dtype=dtype)
 
-    # No correction, or an empty testing family; just return input.
-    if method is None or n_tests == 0:
+    # No correction; just return input.
+    if method is None:
         if out is not pval:
             out[...] = pval
         return out
+
+    # Validate the declared family size. That it covers every family is checked
+    # below, after the method is known, and before anything is written to `out`.
+    if n_tests is not None and (
+        isinstance(n_tests, bool)
+        or not isinstance(n_tests, (int, float, np.integer, np.floating))
+        or not np.isfinite(n_tests)
+        or n_tests < 0
+    ):
+        raise ValueError(f"`n_tests` must be a finite, non-negative number, not "
+                         f"{n_tests!r}.")  # fmt: skip
 
     # Empty input
     if not pval.size:
@@ -238,6 +252,20 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
         raise ValueError(
             f"'{method}' is not an available multiple testing correction method."
         )
+    if n_tests is not None:
+        # Every family must fit within `n_tests`. Families are counted by their
+        # non-NaN p-values, which are the only ones tested. A family without any
+        # needs no correction, so `n_tests` = 0 suits only when all are empty.
+        largest = int(np.max(np.count_nonzero(~np.isnan(pval), axis=axis)))
+        if n_tests < largest:
+            raise ValueError(
+                f"`n_tests` ({n_tests}) must be at least the number of non-NaN "
+                f"p-values in every family, but the largest family has {largest}."
+            )
+        if largest == 0:  # nothing to correct (every p-value is NaN)
+            if out is not pval:
+                out[...] = pval
+            return out
     if tsbh or tsbky:
         if (
             isinstance(alpha, bool)
