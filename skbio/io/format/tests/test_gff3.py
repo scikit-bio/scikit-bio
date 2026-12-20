@@ -131,6 +131,13 @@ class ReaderTests(GFF3IOTests):
         exp = {'db_xref': 'GO:000152,GO:001234', 'note': 'fooo'}
         self.assertEqual(exp, obs)
 
+    def test_parse_attr_unescape(self):
+        # reserved characters are percent-encoded in column 9
+        s = 'ID=a%3B%3D%26%2Cb;Note=50%25 done%09ok%0A'
+        obs = _parse_attr(s)
+        exp = {'ID': 'a;=&,b', 'note': '50% done\tok\n'}
+        self.assertEqual(exp, obs)
+
     def test_yield_record(self):
         obs = [('data', 'seqid1', ['seqid1\txxx', 'seqid1\tyyy']),
                ('data', 'seqid2', ['seqid2\tzzz'])]
@@ -242,6 +249,19 @@ class WriterTests(GFF3IOTests):
 
         self.assertEqual([exp], obs)
 
+    def test_interval_metadata_to_gff3_escape_percent_whitespace(self):
+        # "%" itself, tabs and line breaks are escaped too
+        exp = 'ctg123\t.\tgene\t1\t9\t.\t.\t.\tNote=50%25%09a%0Ab%0Dc'
+        imd = IntervalMetadata(9)
+        imd.add([(0, 9)], metadata={
+            'type': 'gene', 'note': '50%\ta\nb\rc'})
+        with io.StringIO() as fh:
+            _interval_metadata_to_gff3(imd, fh, seq_id='ctg123')
+            obs = [i for i in fh.getvalue().splitlines()
+                   if not i.startswith('#')]
+
+        self.assertEqual([exp], obs)
+
     def test_interval_metadata_to_gff3_multiple_values(self):
         # test multiple values of db_xref are correctly serialized
         exp = 'ctg123\t.\tgene\t1\t9\t.\t.\t.\tDbxref=GO:000152,GO:001234'
@@ -330,6 +350,18 @@ class RoundtripTests(GFF3IOTests):
             exp = [i.rstrip() for i in f.readlines() if not i.startswith('#')]
 
         self.assertEqual(obs, exp)
+
+    def test_roundtrip_escaped_attributes(self):
+        md = {'source': '.', 'type': 'gene', 'score': '.', 'strand': '+',
+              'ID': 'a;b=c&d,e', 'note': '50% done\twith %3B'}
+        imd = IntervalMetadata(9)
+        imd.add([(0, 9)], metadata=md)
+        with io.StringIO() as fh:
+            _interval_metadata_to_gff3(imd, fh, seq_id='ctg123')
+            fh.seek(0)
+            obs = _gff3_to_interval_metadata(fh, seq_id='ctg123')
+
+        self.assertEqual(obs._intervals[0].metadata, md)
 
     def test_roundtrip_interval_metadata_generator(self):
         with io.StringIO() as fh:
