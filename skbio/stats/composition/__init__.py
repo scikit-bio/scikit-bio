@@ -149,16 +149,13 @@ dependence of the test statistics under which this control is proven:
      - ``"lfdr"``
      - Local FDR
      - Independent test statistics, with a non-increasing density of the *p*-values
-       under the alternative. An estimate of the probability that a test is null
-       given its own *p*-value, not an adjusted *p*-value; assumes that all tests may
-       be null.
+       under the alternative. Estimates the probability that a test is null given its
+       own *p*-value: not an adjusted *p*-value.
 
 The adaptive methods (the last three FDR methods) estimate the number of true null
 hypotheses from the data, and gain power when many hypotheses are false. The local FDR
-estimates the density of the *p*-values instead, and is smaller for *p*-values in
-regions where they are dense. Its values are not nested in the others: compare them
-with the FDR level, but do not expect them to grow with the family size. A *p*-value of
-zero has a local FDR of zero.
+estimates the density of the *p*-values instead: compare it with the FDR level, but it
+does not grow with the family size. A *p*-value of zero has a local FDR of zero.
 
 - **Names**: Method names are case-insensitive. The names and aliases of statsmodels'
   :func:`~statsmodels.stats.multitest.multipletests` are also accepted, such as
@@ -172,10 +169,9 @@ zero has a local FDR of zero.
 - **Missing values**: *p*-values that are NaN are left out of the family. They do not
   count toward its size, and their adjusted values remain NaN, except where noted
   below.
-- **Computation**: A family of *n* *p*-values takes O(*n* log *n*) time (O(*n*) for
-  Bonferroni and Šidák) and O(*n*) memory, which is dominated by sorting. This
-  includes Hommel's procedure, for which an exact shortcut [11]_ replaces the
-  quadratic time of the algorithm of R's ``p.adjust`` [10]_.
+- **Computation**: A family of *n* *p*-values takes O(*n* log *n*) time, including
+  Hommel's procedure, for which an exact shortcut [11]_ replaces the quadratic time
+  of R's ``p.adjust`` [10]_.
 
 .. _composition_p_adjust_family:
 

@@ -2953,13 +2953,11 @@ class ANCOMBCResult:
             upstream. It is also the FDR level of the two-stage *p*-value correction
             methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
-            Family wise error rate (FWER) controlling method of the mdFDR correction.
-            Options are: Bonferroni ("bonf"/"bonferroni"), Holm-Bonferroni
-            ("holm"/"holm-bonferroni"), Hochberg ("simes-hochberg"/"hochberg"), Sidak
-            ("sidak") and Holm-Sidak ("holm-sidak"), which accept the non-integer
-            number of tests that this correction adjusts for. Any other method
-            raises a ValueError. Default is "inherit", which will use the method
-            supplied upstream, which must then be one of these. Case-insensitive.
+            Method of the mdFDR correction, which adjusts for a non-integer number of
+            tests and must control the family wise error rate: "bonf", "holm",
+            "hochberg", "sidak" or "holm-sidak" (see :ref:`Multiple testing correction
+            <composition_p_adjust>`). Any other raises a ValueError. Default is
+            "inherit", which will use the method supplied upstream.
 
         Returns
         -------
@@ -3032,13 +3030,11 @@ class ANCOMBCResult:
             upstream. It is also the FDR level of the two-stage *p*-value correction
             methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
-            Family wise error rate (FWER) controlling method of the mdFDR correction.
-            Options are: Bonferroni ("bonf"/"bonferroni"), Holm-Bonferroni
-            ("holm"/"holm-bonferroni"), Hochberg ("simes-hochberg"/"hochberg"), Sidak
-            ("sidak") and Holm-Sidak ("holm-sidak"), which accept the non-integer
-            number of tests that this correction adjusts for. Any other method
-            raises a ValueError. Default is "inherit", which will use the method
-            supplied upstream, which must then be one of these. Case-insensitive.
+            Method of the mdFDR correction, which adjusts for a non-integer number of
+            tests and must control the family wise error rate: "bonf", "holm",
+            "hochberg", "sidak" or "holm-sidak" (see :ref:`Multiple testing correction
+            <composition_p_adjust>`). Any other raises a ValueError. Default is
+            "inherit", which will use the method supplied upstream.
         bootstraps : int, optional
             Number of bootstrap iterations. Default is 100.
         seed : int, Generator, or RandomState, optional

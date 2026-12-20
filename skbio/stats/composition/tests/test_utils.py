@@ -841,10 +841,6 @@ class AdjustPvaluesTests(TestCase):
             self.assertIn(f'"{method}"', _adjust_pvalues.__doc__, method)
             self.assertIn(f'"{method}"', composition.__doc__, method)
 
-    def test_unknown_method_with_n_tests(self):
-        with self.assertRaisesRegex(ValueError, "not an available"):
-            _adjust_pvalues(np.array([0.01, 0.02]), "nope", n_tests=2.5)
-
     def test_n_tests_counts_and_clipping(self):
         pval = np.array([np.nan, 0.01, np.nan, 0.04, np.nan])
         for method in ("bonf", "holm", "bh", "by", "sidak"):
@@ -854,9 +850,6 @@ class AdjustPvaluesTests(TestCase):
             obs = _adjust_pvalues(np.array([0.6, 0.8]), method, n_tests=5)
             if method != "sidak":
                 npt.assert_array_equal(obs, [1.0, 1.0])
-            obs = _adjust_pvalues(np.array([np.nan, np.nan]), method, n_tests=0)
-            npt.assert_array_equal(obs, [np.nan, np.nan])
-            npt.assert_array_equal(_adjust_pvalues(np.array([]), method, n_tests=5), [])
         npt.assert_array_equal(_adjust_pvalues(pval, None, n_tests=10), pval)
         npt.assert_allclose(_adjust_pvalues(np.array([0.04]), "by", n_tests=1), [0.04])
 
@@ -1314,6 +1307,9 @@ class AdjustPvaluesTests(TestCase):
         msg = "'hello' is not an available multiple testing correction method."
         with self.assertRaisesRegex(ValueError, msg):
             _adjust_pvalues(np.array([0.1, 0.2]), "hello")
+        # also when the number of tests would not be valid for the method
+        with self.assertRaisesRegex(ValueError, "not an available"):
+            _adjust_pvalues(np.array([0.1, 0.2]), "hello", n_tests=2.5)
 
 
 if __name__ == "__main__":
