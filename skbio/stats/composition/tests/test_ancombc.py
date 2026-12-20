@@ -1384,10 +1384,14 @@ class CoreTests(TestCase):
 
             for methods in (("global_test", "pairwise_test"),
                             ("pairwise_test", "global_test")):
-                calls = [(method, alpha, adjust)
-                         for alpha, adjust in ((0.05, "holm"), (0.5, "bh"),
-                                               (0.1, None))
-                         for method in methods]
+                # the pairwise test needs an FWER controlling method
+                settings = {
+                    "global_test": ((0.05, "holm"), (0.5, "bh"), (0.1, None)),
+                    "pairwise_test": ((0.05, "holm"), (0.5, "hochberg"),
+                                      (0.1, "sidak")),
+                }
+                calls = [(method, *settings[method][k])
+                         for k in range(3) for method in methods]
                 expected = [getattr(fresh(), method)(alpha=alpha, p_adjust=adjust)
                             for method, alpha, adjust in calls]
                 result = fresh()
@@ -1403,6 +1407,112 @@ class CoreTests(TestCase):
                         again = getattr(result, method)(alpha=alpha, p_adjust=adjust)
                         pdt.assert_frame_equal(again, exp)
                     calculate.assert_called_once()
+
+    def test_alpha_reaches_p_adjust(self):
+        # Two-stage correction depends on the FDR level: every correction must use
+        # the significance level in effect, including levels set post hoc.
+        from skbio.stats.composition._utils import _adjust_pvalues
+
+        table = pd.DataFrame(
+            np.arange(1, 73, dtype=float).reshape(9, 8),
+            index=[f"S{i}" for i in range(9)],
+        )
+        metadata = pd.DataFrame(
+            {
+                "grouping": pd.Categorical(["a"] * 3 + ["b"] * 3 + ["c"] * 3),
+                "age": np.arange(9, dtype=float),
+            },
+            index=table.index,
+        )
+        target = "skbio.stats.composition._ancombc._adjust_pvalues"
+        with patch(target, wraps=_adjust_pvalues) as spy:
+            res = ancombc(
+                table,
+                metadata,
+                "grouping + age",
+                grouping="grouping",
+                alpha=0.1,
+                p_adjust="fdr_tsbh",
+                max_iter=2,
+            )
+        self.assertGreater(spy.call_count, 0)
+        for call in spy.call_args_list:
+            self.assertEqual(call.kwargs["alpha"], 0.1)
+        # post-hoc analyses inherit, or override, the level
+        for kwargs, exp in (({}, 0.1), ({"alpha": 0.2}, 0.2)):
+            with patch(target, wraps=_adjust_pvalues) as spy:
+                res.global_test(**kwargs)
+            self.assertGreater(spy.call_count, 0)
+            for call in spy.call_args_list:
+                self.assertEqual(call.kwargs["alpha"], exp)
+        for name in ("pairwise_test", "dunnett_test", "trend_test"):
+            kwargs = {} if name == "pairwise_test" else {"bootstraps": 5, "seed": 1}
+            if name != "trend_test":
+                # mdFDR does not accept the two-stage method set at fit time
+                kwargs["p_adjust"] = "holm"
+            with patch(target, wraps=_adjust_pvalues) as spy:
+                getattr(res, name)(alpha=0.2, **kwargs)
+            self.assertGreater(spy.call_count, 0, name)
+            for call in spy.call_args_list:
+                self.assertEqual(call.kwargs["alpha"], 0.2, name)
+
+    def test_mdfdr_requires_fwer_method(self):
+        # The mdFDR correction of pairwise and Dunnett's tests needs a family wise
+        # error rate (FWER) controlling method that accepts a non-integer number of
+        # tests: Bonferroni, Holm, Hochberg, Sidak or Holm-Sidak. Anything else must
+        # be rejected upfront, whatever the data, while the other tests keep
+        # accepting every method.
+        table = pd.DataFrame(
+            np.arange(1, 73, dtype=float).reshape(9, 8),
+            index=[f"S{i}" for i in range(9)],
+        )
+        metadata = pd.DataFrame(
+            {
+                "grouping": pd.Categorical(["a"] * 3 + ["b"] * 3 + ["c"] * 3),
+                "age": np.arange(9, dtype=float),
+            },
+            index=table.index,
+        )
+        args = (table, metadata, "grouping + age")
+        kwargs = dict(grouping="grouping", alpha=0.1, max_iter=2)
+        res = ancombc(*args, p_adjust="holm", **kwargs)
+        small = dict(bootstraps=5, seed=1)
+
+        suitable = ("bonferroni", "bonf", "holm", "Holm", "holm-bonferroni", "hochberg",
+                    "simes-hochberg", "sidak", "holm-sidak", "b", "h", "s", "hs", "sh")
+        for method in suitable:
+            self.assertIsInstance(res.pairwise_test(p_adjust=method), pd.DataFrame)
+            self.assertIsInstance(res.dunnett_test(p_adjust=method, **small),
+                                  pd.DataFrame)
+
+        # FDR methods are not FWER controlling; Hommel's procedure is, but needs an
+        # integer number of tests; None applies no correction; unknown names
+        unsuitable = ("bh", "by", "fdr_bh", "fdr_by", "hommel", "ho", "fdr_tsbh",
+                      "fdr_tsbky", "fdr_gbs", None, "nope")
+        for method in unsuitable:
+            with self.assertRaisesRegex(ValueError, "FWER"):
+                res.pairwise_test(p_adjust=method)
+            with self.assertRaisesRegex(ValueError, "FWER"):
+                res.dunnett_test(p_adjust=method, **small)
+        # the error says how to fix it
+        with self.assertRaisesRegex(ValueError, r'p_adjust="holm"'):
+            res.pairwise_test(p_adjust="bh")
+
+        # a method set at fit time is inherited, and rejected the same way, while the
+        # tests without mdFDR accept it
+        for method in ("bh", "fdr_tsbh", None):
+            res = ancombc(*args, p_adjust=method, **kwargs)
+            with self.assertRaisesRegex(ValueError, "FWER"):
+                res.pairwise_test()
+            with self.assertRaisesRegex(ValueError, "FWER"):
+                res.dunnett_test(**small)
+            self.assertIsInstance(res.global_test(), pd.DataFrame)
+            self.assertIsInstance(res.trend_test(**small), pd.DataFrame)
+            # and an explicit method overrides it
+            self.assertIsInstance(res.pairwise_test(p_adjust="holm"), pd.DataFrame)
+        # an inherited suitable method works
+        res = ancombc(*args, p_adjust="hochberg", **kwargs)
+        self.assertIsInstance(res.pairwise_test(), pd.DataFrame)
 
     def test_post_hoc_methods_inherit_fit_settings(self):
         table = pd.DataFrame(

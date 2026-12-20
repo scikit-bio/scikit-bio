@@ -80,12 +80,11 @@ def ancom(
         be significantly different. This can can be anywhere between 0 and 1
         exclusive.
     p_adjust : str, optional
-        Method to correct *p*-values for multiple comparisons. Options are: Bonferroni
-        ("bonf"/"bonferroni"), Holm-Bonferroni ("holm"/"holm-bonferroni", default),
-        Benjamini-Hochberg ("bh"/"benjamini-hochberg"), and Benjamini-Yekutieli
-        ("by"/"benjamini-yekutieli"), or any method supported by statsmodels'
-        :func:`~statsmodels.stats.multitest.multipletests` function. Case-insensitive.
-        If None, no correction will be performed.
+        Method to correct *p*-values for multiple comparisons. Default is "holm". See
+        :ref:`Multiple testing correction <composition_p_adjust>` for the options, their
+        assumptions and the testing family of each analysis. The tests of each feature
+        against all features form one testing family. The two-stage methods use `alpha`
+        as their FDR level. If None, no correction will be performed.
     sig_test : str or callable, optional
         A function to test for significance between classes. It must be able to
         accept at least two vectors of floats and returns a test statistic and
@@ -324,7 +323,7 @@ def ancom(
     pval_mat = _log_compare(matrix, labels, n_groups, test_f)
 
     # multiple testing correction
-    _adjust_pvalues(pval_mat, p_adjust, axis=1, out=pval_mat)
+    _adjust_pvalues(pval_mat, p_adjust, alpha=alpha, axis=1, out=pval_mat)
 
     np.fill_diagonal(pval_mat, 1)
 

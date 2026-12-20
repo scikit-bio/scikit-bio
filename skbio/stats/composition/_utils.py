@@ -108,30 +108,384 @@ def _check_sig_test(test, n_groups=None):
     return func
 
 
-def _adjust_pvalues(pval, method="bh", *, axis=0, n_tests=None, out=None):
+# Canonical names of the supported multiple testing correction methods. The code only
+# handles these names; every other accepted name is an alias.
+_METHODS = frozenset({
+    "bonf", "holm", "sidak", "holm-sidak", "hochberg", "hommel", "bh", "by",
+    "fdr_tsbh", "fdr_tsbky", "fdr_gbs", "lfdr",
+})  # fmt: skip
+
+# Other accepted names of the methods, which are matched case-insensitively: longer
+# names, and the aliases of statsmodels' `multipletests`.
+_ALIASES = {
+    "bonferroni": "bonf", "b": "bonf",
+    "holm-bonferroni": "holm", "h": "holm",
+    "s": "sidak",
+    "hs": "holm-sidak",
+    "simes-hochberg": "hochberg", "sh": "hochberg",
+    "ho": "hommel",
+    "benjamini-hochberg": "bh", "fdr_bh": "bh", "fdr_i": "bh", "fdr_p": "bh",
+    "fdri": "bh", "fdrp": "bh",
+    "benjamini-yekutieli": "by", "fdr_by": "by", "fdr_n": "by", "fdr_c": "by",
+    "fdrn": "by", "fdrcorr": "by",
+    "fdr_2sbh": "fdr_tsbh", "fdr_2sbky": "fdr_tsbky", "fdr_twostage": "fdr_tsbky",
+}  # fmt: skip
+
+# Methods that require an integer number of tests (`n_tests`). Hommel's procedure
+# pads the family with unobserved p-values of one. The adaptive procedures (two-stage
+# and GBS) estimate the number of true null hypotheses from how many of the given
+# number of hypotheses are rejected, for which no error-control guarantee is
+# established when that number is fractional. The other methods only evaluate
+# thresholds that grow with the number of tests, so any real number at least as large
+# as the true one is conservative.
+_INTEGER_N_TESTS = frozenset({"hommel", "fdr_tsbh", "fdr_tsbky", "fdr_gbs", "lfdr"})
+
+
+# Methods that control the family wise error rate (FWER), as opposed to the false
+# discovery rate. Some do so under assumptions on the dependence of the p-values.
+_FWER_METHODS = frozenset({
+    "bonf", "holm", "sidak", "holm-sidak", "hochberg", "hommel",
+})  # fmt: skip
+
+
+def _method_key(method):
+    """Canonical name of a multiple testing correction method.
+
+    A name that is not supported is returned in lower case, as it is not in `_METHODS`.
+    """
+    key = method.lower()
+    return _ALIASES.get(key, key)
+
+
+def _is_fwer_method(method):
+    """Whether a correction method controls the family wise error rate."""
+    return isinstance(method, str) and _method_key(method) in _FWER_METHODS
+
+
+def _accepts_fractional_n_tests(method):
+    """Whether a correction method accepts a non-integer number of tests."""
+    return method is None or _method_key(method) not in _INTEGER_N_TESTS
+
+
+def _hommel(sp, total):
+    r"""Calculate Hommel adjusted p-values from sorted p-values, in O(n log n) time.
+
+    Parameters
+    ----------
+    sp : ndarray of float of shape (n,)
+        Observed p-values in ascending order.
+    total : int
+        Number of tests, at least `n`. The ``total - n`` unobserved tests have a
+        p-value of one, as in R's `p.adjust`.
+
+    Returns
+    -------
+    ndarray of float of shape (n,)
+        Adjusted p-values of the observed tests.
+
+    Notes
+    -----
+    Hommel's procedure [1]_ is an exact shortcut of closed testing with the Simes
+    test, and its adjusted p-values [2]_ can be calculated in four steps [3]_. Let
+    :math:`p_1 \le \dots \le p_N` be the p-values of all :math:`N` = `total` tests.
+
+    1. For :math:`m = 1, \dots, N`, the Simes p-value of the :math:`m` largest
+       p-values, capped at one, is
+       :math:`a^*_m = \min(1, m \min_{k > N - m} p_k / (k - (N - m)))`.
+    2. :math:`a_m = \max_{j \ge m} a^*_j`, the suffix maxima, which are
+       non-increasing, and :math:`a_{N + 1} = 0`.
+    3. :math:`t_i = \max \{j \le N + 1: (j - 1) p_i \le a_j\}`.
+    4. The adjusted p-value of :math:`p_i` is :math:`\min(t_i p_i, a_{t_i})`.
+
+    The minimum in step 1 is the smallest slope from the point :math:`(N - m, 0)` to
+    the points :math:`(k, p_k)` on its right, which is reached at a vertex of the
+    lower convex hull of all points. The vertex moves left as :math:`m` increases,
+    so a single pass of a pointer over the hull, built in one pass over the sorted
+    p-values, finds the minima for all :math:`m` in linear time. Steps 2 to 4 are
+    vectorized; :math:`t_i` is found by binary search, as the condition in step 3
+    holds for a prefix of :math:`j`. R's `p.adjust` and statsmodels instead
+    evaluate step 1 for each :math:`m` separately, which takes quadratic time.
+
+    The unobserved tests lie at :math:`(k, 1)` for :math:`n < k \le N`, of which
+    only :math:`(N, 1)` can be nearest to a point on the x-axis. For
+    :math:`m \le N - n`, step 1 gives :math:`a^*_m = 1` and the :math:`a_j` of those
+    :math:`m` are one. Therefore only :math:`n` values are calculated, and no array
+    of size `total` is created, regardless of the number of unobserved tests.
+
+    References
+    ----------
+    .. [1] Hommel, G. (1988). A stagewise rejective multiple test procedure based on
+       a modified Bonferroni test. Biometrika, 75(2), 383-386.
+    .. [2] Wright, S. P. (1992). Adjusted P-values for simultaneous inference.
+       Biometrics, 48(4), 1005-1013.
+    .. [3] Meijer, R. J., Krebs, T. J. P., & Goeman, J. J. (2019). Hommel's
+       procedure in linear time. Biometrical Journal, 61(1), 73-82.
+
+    """
+    n = sp.size
+    if total < 2:  # a single test needs no adjustment
+        return sp.copy()
+    pad = total - n
+
+    # Points (k, p_k). The unobserved tests are represented by (total, 1).
+    xs = list(range(1, n + 1))
+    ys = sp.tolist()
+    if pad:
+        xs.append(total)
+        ys.append(1.0)
+
+    # Lower convex hull of the points (Andrew's monotone chain)
+    hx, hy = [], []
+    for x, y in zip(xs, ys):
+        while len(hx) > 1 and (hx[-1] - hx[-2]) * (y - hy[-2]) <= (hy[-1] - hy[-2]) * (
+            x - hx[-2]
+        ):
+            hx.pop()
+            hy.pop()
+        hx.append(x)
+        hy.append(y)
+
+    # Step 1, for the m = pad + 1, ..., total whose Simes p-value is not trivially
+    # one, i.e., s = total - m = n - 1, ..., 0. Slopes from (s, 0) are compared by
+    # cross-multiplication to avoid division.
+    a_star = np.empty(n)
+    j = len(hx) - 1
+    for s in range(n - 1, -1, -1):
+        while (
+            j > 0
+            and hx[j - 1] > s
+            and hy[j - 1] * (hx[j] - s) <= hy[j] * (hx[j - 1] - s)
+        ):
+            j -= 1
+        a_star[n - s - 1] = (total - s) * hy[j] / (hx[j] - s)
+    np.minimum(a_star, 1.0, out=a_star)
+
+    # Step 2. a[u - 1] is a_j for j = pad + u; a_j is one for j <= pad. For the Simes
+    # test a* is already non-increasing (adding a smaller p-value to a set cannot
+    # raise its Simes p-value), so the suffix maxima only remove rounding noise,
+    # which keeps the binary search below valid.
+    a = np.maximum.accumulate(a_star[::-1])[::-1]
+
+    # Step 3. (j - 1) p_i <= a_j  <=>  p_i <= g_j := a_j / (j - 1), and g_j is
+    # non-increasing in j. At j = 1 the condition always holds.
+    j_minus_1 = np.arange(pad, pad + n)
+    g = np.divide(a, j_minus_1, out=np.full(n, np.inf), where=j_minus_1 > 0)
+    count = np.searchsorted(-g, -sp, side="right")  # j > pad satisfying it
+    t = pad + count
+
+    # Step 4. t = pad if no j > pad satisfies the condition, where a_j is one.
+    a_t = np.where(count > 0, a[np.maximum(count, 1) - 1], 1.0)
+    return np.minimum(np.minimum(t * sp, a_t), 1.0)
+
+
+def _bonferroni(pval, total):
+    """Calculate Bonferroni adjusted p-values. `total` is a float64 (array)."""
+    return np.minimum(pval * total, 1)  # in float64, which low precision lacks
+
+
+def _sidak(pval, total):
+    """Calculate Sidak adjusted p-values, ``1 - (1 - p) ^ m``, stably for small p."""
+    with np.errstate(divide="ignore"):  # p = 1 gives log1p(-1) = -inf
+        return -np.expm1(total * np.log1p(-pval))
+
+
+def _two_stage(sp, total, alpha, fact):
+    """Calculate two-stage step-up adjusted p-values from sorted p-values.
+
+    Parameters
+    ----------
+    sp : ndarray of float of shape (n,)
+        Observed p-values in ascending order.
+    total : int
+        Number of tests, at least `n`. The unobserved tests have p-values of one.
+    alpha : float
+        FDR level.
+    fact : float
+        1 for the method of Benjamini and Hochberg [1]_, or 1 + `alpha` for that of
+        Benjamini, Krieger and Yekutieli [2]_ (their Definition 6).
+
+    Returns
+    -------
+    ndarray of float of shape (n,)
+        Adjusted p-values, in the order of `sp`. They are specific to `alpha`.
+
+    Notes
+    -----
+    Stage one runs the linear step-up (BH) procedure at level ``alpha / fact``, and
+    its number of rejections r1 estimates the number of true null hypotheses as
+    ``total - r1``. Stage two multiplies the BH adjusted p-values by
+    ``(total - r1) / total``, unless every hypothesis is rejected, and by `fact`.
+
+    References
+    ----------
+    .. [1] Benjamini, Y., & Hochberg, Y. (2000). On the adaptive control of the false
+       discovery rate in multiple testing with independent statistics. Journal of
+       Educational and Behavioral Statistics, 25(1), 60-83.
+    .. [2] Benjamini, Y., Krieger, A. M., & Yekutieli, D. (2006). Adaptive linear
+       step-up procedures that control the false discovery rate. Biometrika, 93(3),
+       491-507.
+
+    """
+    n = sp.size
+    adjusted = sp * (np.float64(total) / np.arange(1, n + 1))
+    np.minimum.accumulate(adjusted[::-1], out=adjusted[::-1])
+    np.minimum(adjusted, 1, out=adjusted)
+    # Stage 1: BH at alpha / fact estimates the number of true nulls. Count
+    # rejections from the raw p-values against the BH thresholds, as statsmodels
+    # does: adjusted p-values are rounded (e.g., p * total can exceed alpha by one
+    # ulp when p = alpha / total), which would miss a rejection exactly at the
+    # threshold.
+    passed = sp <= np.arange(1, n + 1) / total * (alpha / fact)
+    r1 = passed.nonzero()[0][-1] + 1 if passed.any() else 0
+    if r1 < total:
+        adjusted *= (total - r1) / total
+    adjusted *= fact
+    np.minimum(adjusted, 1, out=adjusted)
+    return adjusted
+
+
+def _lfdr(sp, total):
+    """Calculate local false discovery rates by the support line procedure.
+
+    Parameters
+    ----------
+    sp : ndarray of float of shape (n,)
+        Observed p-values in ascending order.
+    total : int
+        Number of tests, at least `n`. The unobserved tests have p-values of one.
+
+    Returns
+    -------
+    ndarray of float of shape (n,)
+        Estimated local false discovery rates, in the order of `sp`.
+
+    Notes
+    -----
+    The density of the p-values is estimated by the Grenander estimator, which is the
+    slope of the least concave majorant of their empirical distribution function [1]_.
+    The local false discovery rate is ``min(1, 1 / slope)``, assuming that all tests are
+    null (a proportion of true nulls of one), as in statsmodels' `multipletests`.
+
+    The slope is computed by pooling adjacent violators on the distinct p-values: a
+    block of ``c`` observations spanning a width ``w`` of the p-value axis has a slope
+    of ``c / (total * w)``. A p-value of zero has an infinite density, and a local false
+    discovery rate of zero. (Statsmodels raises an error for it.) Tied p-values share a
+    support point.
+
+    The unobserved tests only enter through `total`. Adding them as p-values of one
+    would pool them with the blocks before them into a slope of at most one, as the
+    slopes average to one over the unit interval, and any block of slope above one
+    ends before them. Capped at one, the local false discovery rates are the same.
+
+    References
+    ----------
+    .. [1] Soloff, J. A., Xiang, D., & Fithian, W. (2024). The edge of discovery:
+       Controlling the local false discovery rate at the margin. The Annals of
+       Statistics, 52(2), 580-601.
+
+    """
+    # Distinct p-values, as `sp` is sorted: their counts, and widths on the p-value axis
+    ends = np.append(np.flatnonzero(sp[1:] != sp[:-1]), sp.size - 1)
+    counts = np.diff(ends, prepend=-1)
+    widths = np.diff(sp[ends], prepend=0.0)
+
+    # Pool adjacent violators: blocks of (number of observations, width), whose slopes
+    # must not increase. Compared by cross-multiplication, to allow a width of zero
+    # (an infinite slope).
+    cnt, wid = [], []
+    for c, w in zip(counts.tolist(), widths.tolist()):
+        while cnt and cnt[-1] * w <= c * wid[-1]:
+            c += cnt.pop()
+            w += wid.pop()
+        cnt.append(c)
+        wid.append(w)
+
+    # local false discovery rate of each block, 1 / slope, repeated for its observations
+    cnt = np.array(cnt, dtype=np.intp)
+    block = np.minimum(total * np.array(wid) / cnt, 1.0)
+    return np.repeat(block, cnt)
+
+
+def _gbs(sp, total):
+    """Calculate GBS adjusted p-values from sorted p-values, overwriting them.
+
+    Parameters
+    ----------
+    sp : ndarray of float of shape (n,)
+        Observed p-values in ascending order.
+    total : int
+        Number of tests, at least `n`. The unobserved tests have p-values of one.
+
+    Returns
+    -------
+    ndarray of float of shape (n,)
+        Adjusted p-values, in the order of `sp`.
+
+    Notes
+    -----
+    The adaptive step-down procedure of Gavrilov, Benjamini and Sarkar [1]_ rejects
+    the ``i``-th smallest p-value if it is below ``i * alpha / (total + 1 - i * (1 -
+    alpha))``, and all those before it. The adjusted p-value is the running maximum of
+    the ``alpha`` that makes each threshold equal to its p-value,
+    ``(total + 1 - i) / i * p / (1 - p)``, capped at one. It does not depend on the
+    FDR level.
+
+    References
+    ----------
+    .. [1] Gavrilov, Y., Benjamini, Y., & Sarkar, S. K. (2009). An adaptive step-down
+       procedure with proven FDR control under independence. The Annals of
+       Statistics, 37(2), 619-629.
+
+    """
+    i = np.arange(1, sp.size + 1, dtype=float)
+    # (total + 1 - i) / i, not (total + 1) / i - 1, which loses precision near the end
+    with np.errstate(divide="ignore"):  # p = 1 gives inf
+        adjusted = (total + 1 - i) / i * sp / (1 - sp)
+    return np.minimum(np.maximum.accumulate(adjusted), 1)  # step-down
+
+
+def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=None):
     """Perform multiple testing correction of p-values.
 
     Parameters
     ----------
     pval : array_like of float
-        Real p-values in [0, 1], optionally containing NaNs.
+        Real p-values in [0, 1], optionally containing NaNs. A ValueError is raised
+        for any value outside the range, including infinities.
     method : str or None, optional
         Method to correct p-values. Options are: Bonferroni ("bonf" or "bonferroni"),
         Holm-Bonferroni ("holm" or "holm-bonferroni"), Benjamini-Hochberg ("bh" or
         "benjamini-hochberg") (default), and Benjamini-Yekutieli ("by" or
-        "benjamini-yekutieli"), or any method supported by statsmodels' `multipletests`
-        function. Case-insensitive. If None, no correction will be performed.
+        "benjamini-yekutieli"), Sidak ("sidak"), Holm-Sidak ("holm-sidak") and
+        Hochberg ("simes-hochberg" or "hochberg"), Hommel ("hommel"), two-stage
+        Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
+        ("fdr_tsbky"), adaptive Gavrilov-Benjamini-Sarkar ("fdr_gbs") and the local
+        false discovery rate by the support line procedure ("lfdr"). The
+        method names and aliases of statsmodels' `multipletests` are also accepted.
+        Case-insensitive. If None, no correction will be performed.
+    alpha : float, optional
+        FDR level in (0, 1), used by the two-stage methods ("fdr_tsbh" and
+        "fdr_tsbky") to estimate the number of true null hypotheses, and ignored by
+        all other methods. Default is 0.05. See Notes.
     axis : int or None, optional
         Axis along which correction will be performed. Each vector on this axis is
         considered as an independent family of p-values. Default is 0. If None, the
         entire array is treated as one family.
     n_tests : int or float, optional
         Effective number of hypotheses in each family, including unobserved tests.
-        Must be at least the non-NaN count of every family. If None, use each
-        family's non-NaN count. Integer sizes correspond to padding with p-values
-        of one. Fractional sizes are supported for Bonferroni, Holm, BH and BY,
-        following R's `p.adjust`. Names dispatched to statsmodels require an
-        integer size. Ignored when no correction is requested.
+        Must be finite and at least the non-NaN count of every family (otherwise a
+        ValueError is raised), which is counted along `axis`, and does not include
+        NaNs. Zero is therefore valid only if no family has a non-NaN p-value, in
+        which case the result is all NaN. If None, use each family's non-NaN count.
+        Integer sizes correspond to padding with p-values of one. A fractional size is
+        a formal device for an inflated family size, as in the mixed directional FDR
+        (mdFDR) correction of ANCOM-BC2: the formulas of the method are evaluated at
+        that size, as R's `p.adjust` does for the methods it provides. It is supported
+        by Bonferroni, Holm, Hochberg, Sidak, Holm-Sidak, Benjamini-Hochberg and
+        Benjamini-Yekutieli, whose adjusted p-values never decrease as the size grows.
+        Hommel's procedure, the two-stage methods and GBS require an integer number of
+        tests, and raise a ValueError otherwise. Ignored when no correction is
+        requested.
     out : ndarray of float, optional
         Location to store the result. Must have the same shape and data type as `pval`.
         Can be `pval` itself for in-place correction. If not provided, a new array will
@@ -149,21 +503,41 @@ def _adjust_pvalues(pval, method="bh", *, axis=0, n_tests=None, out=None):
     array. The expected use cases involve large feature-by-covariate matrices, in which
     p-values of each covariate are to be corrected independently.
 
-    The algorithmic core is still iterative over individual families of p-values, rather
-    than full-array vectorization, which is memory inefficient. Certain calculations are
+    Bonferroni and Sidak are computed on the whole array at once. The other methods
+    iterate over individual families of p-values, rather than sorting the whole array,
+    which is memory inefficient. Certain calculations are
     performed prior to iteration for re-use. Overall, this function is more efficient
     than statsmodels' `multipletests`.
+
+    The adjusted p-values of the two-stage methods depend on `alpha`: stage one
+    rejects hypotheses at that FDR level, and the number of rejections scales the
+    stage-two correction. They are valid only for deciding significance at the same
+    level (reject if adjusted p-value <= `alpha`). Compare them to a different level,
+    or reuse them after changing `alpha`, and the FDR guarantee is lost; recompute
+    them instead. Pass the significance level that will be used to call results
+    significant. The other methods give the same adjusted p-values for any `alpha`.
 
     NaN p-values are omitted from the calculation. This behavior matches R's `p.adjust`,
     whereas `multipletests` has inconsistent behavior in some methods. This is important
     because ill-conditioned features and covariates often produce non-estimable model
-    parameters and p-values. When falling back to `multipletests`, only non-NaN p-values
-    are passed to it, ensuring consistent behavior.
+    parameters and p-values.
+
+    A fractional `n_tests` does not mean that the error-control guarantee of a method
+    holds for a fractional number of hypotheses. It is a conservative device for the
+    methods listed above, because their adjusted p-values do not decrease with the
+    size. For Hommel's procedure and the adaptive two-stage and GBS procedures, which
+    estimate the number of true null hypotheses from the rejections among the
+    given number of hypotheses, no such guarantee is established, so an integer is
+    required.
 
     With explicit `n_tests`, the native methods account for unobserved tests
     without padding. BY uses H_floor(n) = digamma(floor(n) + 1) + Euler's
     constant, matching R while avoiding a rank array of length `n_tests`.
-    Fallback methods pad with ones.
+    Hommel treats unobserved tests as p-values of one, as R does, but does not
+    create them. It takes O(n log n) time and O(n) memory per family, where n is
+    the number of observed p-values, regardless of `n_tests`, whereas R's
+    `p.adjust` and statsmodels take quadratic time and memory in the total number
+    of tests (see `_hommel` for the algorithm and references).
 
     """
     # As a future optimization path, batch calculation may be more efficient than
@@ -184,46 +558,103 @@ def _adjust_pvalues(pval, method="bh", *, axis=0, n_tests=None, out=None):
     # TODO: There should be a generic helper validating provided `out`.
     if out is None:
         out = np.empty_like(pval, dtype=dtype)
+    elif not isinstance(out, np.ndarray):
+        raise TypeError("`out` must be a NumPy array.")
+    elif out.shape != pval.shape or out.dtype != dtype:
+        raise ValueError(
+            f"`out` must have the shape {pval.shape} and data type {dtype} of "
+            f"`pval`, not {out.shape} and {out.dtype}."
+        )
 
-    # No correction, or an empty testing family; just return input.
-    if method is None or n_tests == 0:
+    # No correction; just return input.
+    if method is None:
         if out is not pval:
             out[...] = pval
         return out
+
+    # Validate the declared family size. That it covers every family is checked
+    # below, after the method is known, and before anything is written to `out`.
+    if n_tests is not None and (
+        isinstance(n_tests, bool)
+        or not isinstance(n_tests, (int, float, np.integer, np.floating))
+        or not np.isfinite(n_tests)
+        or n_tests < 0
+    ):
+        raise ValueError(f"`n_tests` must be a finite, non-negative number, not "
+                         f"{n_tests!r}.")  # fmt: skip
 
     # Empty input
     if not pval.size:
         return out
 
+    # P-values must be in [0, 1] (NaN is allowed and ignored by fmin and fmax). Others,
+    # including infinities, would give invalid logarithms or meaningless ratios.
+    if np.fmin.reduce(pval, axis=None) < 0 or np.fmax.reduce(pval, axis=None) > 1:
+        raise ValueError("`pval` must be in the range [0, 1] (or NaN).")
+
     size = pval.size if axis is None else pval.shape[axis]
     total = size if n_tests is None else n_tests
 
-    # Determine built-in method, or fallback to statsmodels
-    key = method.lower()
-    bonf = key in ("bonf", "bonferroni")
-    holm = key in ("holm", "holm-bonferroni")
-    bh = key in ("bh", "benjamini-hochberg")
-    by = key in ("by", "benjamini-yekutieli")
-    if holm:
+    # Resolve the method once, as a canonical name
+    key = _method_key(method)
+    if key not in _METHODS:
+        raise ValueError(
+            f"'{method}' is not an available multiple testing correction method."
+        )
+    if n_tests is not None and key in _INTEGER_N_TESTS:
+        if n_tests != int(n_tests):
+            raise ValueError(
+                f"Fractional `n_tests` is not supported for method {method!r}, which "
+                "requires an integer number of tests."
+            )
+        n_tests = int(n_tests)
+    if n_tests is not None:
+        # Every family must fit within `n_tests`. Families are counted by their
+        # non-NaN p-values, which are the only ones tested. A family without any
+        # needs no correction, so `n_tests` = 0 suits only when all are empty.
+        largest = int(np.max(np.count_nonzero(~np.isnan(pval), axis=axis)))
+        if n_tests < largest:
+            raise ValueError(
+                f"`n_tests` ({n_tests}) must be at least the number of non-NaN "
+                f"p-values in every family, but the largest family has {largest}."
+            )
+        if largest == 0:  # nothing to correct (every p-value is NaN)
+            if out is not pval:
+                out[...] = pval
+            return out
+    if key in ("fdr_tsbh", "fdr_tsbky"):
+        if (
+            isinstance(alpha, bool)
+            or not isinstance(alpha, (int, float, np.integer, np.floating))
+            or not 0 < alpha < 1
+        ):
+            raise ValueError(
+                f"`alpha` must be a number within 0 and 1 for method {method!r}, "
+                f"not {alpha!r}."
+            )
+        alpha = float(alpha)
+    if key == "holm":
         factors = total - np.arange(size, dtype=float)
-    elif bh or by:
+    elif key in ("bh", "by"):
         rank = np.arange(1, size + 1, dtype=float)
         factors = rank / total
-        if by:
+        if key == "by":
             if n_tests is None:
                 harmonic = np.cumsum(1 / rank)
             else:
                 from scipy.special import digamma
 
                 harmonic = digamma(np.floor(n_tests) + 1) + np.euler_gamma
-    elif not bonf:
-        if n_tests is not None:
-            if n_tests != int(n_tests):
-                raise ValueError(
-                    f"Fractional `n_tests` is not supported for method {method!r}."
-                )
-            n_tests = int(n_tests)
-        func = _sm_p_adjust(method)
+
+    if key in ("bonf", "sidak"):
+        # Elementwise once the size of each family is known: no sorting, no loop.
+        sizes = (
+            np.float64(n_tests)
+            if n_tests is not None
+            else (size - np.isnan(pval).sum(axis=axis, keepdims=True, dtype=np.float64))
+        )
+        out[...] = (_bonferroni if key == "bonf" else _sidak)(pval, sizes)
+        return out
 
     # Determine p-value family axis
     if axis is None:
@@ -245,14 +676,24 @@ def _adjust_pvalues(pval, method="bh", *, axis=0, n_tests=None, out=None):
         else:
             values, result = col, dest
 
-        # Per-method calculation
+        # Per-method calculation, simple methods in place
         n = values.size
         total = n if n_tests is None else n_tests
-        if bonf:
-            result[:] = np.minimum(values * np.float64(total), 1)
-        elif holm or bh or by:
+        if key in ("holm-sidak", "hochberg"):
             order = np.argsort(values)
-            if holm:
+            scale = np.float64(total) - np.arange(n, dtype=float)
+            if key == "holm-sidak":  # step-down
+                with np.errstate(divide="ignore"):
+                    adjusted = -np.expm1(scale * np.log1p(-values[order]))
+                np.maximum.accumulate(adjusted, out=adjusted)
+            else:  # step-up
+                adjusted = values[order] * scale
+                np.minimum.accumulate(adjusted[::-1], out=adjusted[::-1])
+            np.minimum(adjusted, 1, out=adjusted)
+            result[order] = adjusted
+        elif key in ("holm", "bh", "by"):
+            order = np.argsort(values)
+            if key == "holm":
                 scale = factors[-n:] if n_tests is None else factors[:n]
                 adjusted = values[order] * scale
                 np.maximum.accumulate(adjusted, out=adjusted)
@@ -263,74 +704,30 @@ def _adjust_pvalues(pval, method="bh", *, axis=0, n_tests=None, out=None):
                 )
                 adjusted = values[order] / scale
                 np.minimum.accumulate(adjusted[::-1], out=adjusted[::-1])
-                if by:
+                if key == "by":
                     adjusted *= harmonic[n - 1] if n_tests is None else harmonic
-                if by or n_tests is not None:
+                if key == "by" or n_tests is not None:
                     np.minimum(adjusted, 1, out=adjusted)
             result[order] = adjusted
-        else:
-            if total > n:
-                values = np.pad(values, (0, total - n), constant_values=1.0)
-            result[:] = func(values)[:n]
+        else:  # computed from the sorted p-values
+            order = np.argsort(values)
+            sp = values[order]  # a copy
+            if key == "hommel":
+                adjusted = _hommel(sp, total)
+            elif key == "fdr_gbs":
+                adjusted = _gbs(sp, total)
+            elif key == "lfdr":
+                adjusted = _lfdr(sp, total)
+            elif key in ("fdr_tsbh", "fdr_tsbky"):  # depend on the FDR level `alpha`
+                fact = 1.0 + alpha if key == "fdr_tsbky" else 1.0
+                adjusted = _two_stage(sp, total, alpha, fact)
+            else:  # a method of `_METHODS` that is not implemented above
+                raise NotImplementedError(f"Method {key!r} is not implemented.")
+            result[order] = adjusted
 
         if missing:
             dest[valid] = result
     return out
-
-
-def _sm_p_adjust(name):
-    r"""Import a p-value correction method from statsmodels.
-
-    Parameters
-    ----------
-    name : str
-        The name of the p-value correction method. This should match one of the
-        method names supported by statsmodels' `multipletests`.
-
-    Returns
-    -------
-    callable, optional
-        Function to correct p-values.
-
-    """
-    if name is None:
-        return
-    method = name.lower()
-
-    # TODO: Make statsmodels an optional dependency
-    from statsmodels.stats.multitest import multipletests as sm_multipletests
-
-    def func(pvals):
-        r"""Correct p-values for multiple testing problems.
-
-        Parameters
-        ----------
-        pvals : ndarray of shape (n_tests,)
-            Original p-values.
-
-        Returns
-        -------
-        qvals : ndarray of shape (n_tests,)
-            Corrected p-values.
-
-        """
-        try:
-            res = sm_multipletests(pvals, alpha=0.05, method=method)
-        except ValueError as e:
-            if "method not recognized" in str(e):
-                raise ValueError(
-                    f"'{name}' is not an available multiple testing correction method "
-                    "supported by scikit-bio or statsmodels."
-                )
-            else:  # pragma: no cover
-                raise ValueError(
-                    f"Cannot perform multiple testing correction using the {name} "
-                    "method."
-                )
-        else:
-            return res[1]
-
-    return func
 
 
 def _check_grouping(grouping, matrix, samples=None):

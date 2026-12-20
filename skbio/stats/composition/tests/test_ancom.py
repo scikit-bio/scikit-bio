@@ -7,6 +7,7 @@
 # ----------------------------------------------------------------------------
 
 from unittest import TestCase, main
+from unittest.mock import patch
 from copy import deepcopy
 
 import numpy as np
@@ -18,6 +19,7 @@ from scipy.stats import f_oneway, ConstantInputWarning
 from skbio.util import assert_data_frame_almost_equal
 from skbio.stats.composition import closure
 from skbio.stats.composition._ancom import ancom
+from skbio.stats.composition._utils import _adjust_pvalues
 
 
 class AncomTests(TestCase):
@@ -597,6 +599,17 @@ class AncomTests(TestCase):
              'Signif': np.array([True, True, False, False, False, False, False],
                                 dtype=bool)})
         assert_data_frame_almost_equal(result[0], exp)
+
+    def test_ancom_alpha_reaches_p_adjust(self):
+        # The two-stage correction depends on the FDR level, which must be the
+        # significance level used to count significant tests.
+        for method in ("fdr_tsbh", "fdr_tsbky"):
+            for alpha in (0.05, 0.3):
+                with patch("skbio.stats.composition._ancom._adjust_pvalues",
+                           wraps=_adjust_pvalues) as spy:
+                    ancom(self.table1, self.cats1, alpha=alpha, p_adjust=method)
+                spy.assert_called_once()
+                self.assertEqual(spy.call_args.kwargs["alpha"], alpha)
 
     def test_ancom_alpha(self):
         result = ancom(self.table1, self.cats1, p_adjust=None, alpha=0.5)

@@ -187,12 +187,11 @@ def dirmult_ttest(
         draws provide more robust estimates of uncertainty for the log-fold changes and
         *p*-values. Default is 128.
     p_adjust : str, optional
-        Method to correct *p*-values for multiple comparisons. Options are: Bonferroni
-        ("bonf"/"bonferroni"), Holm-Bonferroni ("holm"/"holm-bonferroni", default),
-        Benjamini-Hochberg ("bh"/"benjamini-hochberg"), and Benjamini-Yekutieli
-        ("by"/"benjamini-yekutieli"), or any method supported by statsmodels'
-        :func:`~statsmodels.stats.multitest.multipletests` function. Case-insensitive.
-        If None, no correction will be performed.
+        Method to correct *p*-values for multiple comparisons. Default is "holm". See
+        :ref:`Multiple testing correction <composition_p_adjust>` for the options, their
+        assumptions and the testing family of each analysis. The *p*-values of all
+        features form one testing family. The two-stage methods use an FDR level of
+        0.05. If None, no correction will be performed.
     seed : int, Generator or RandomState, optional
         A user-provided random seed or random generator instance for drawing from the
         Dirichlet distribution. See :func:`details <skbio.util.get_rng>`.
@@ -522,12 +521,12 @@ def dirmult_lme(
         Number of draws from the Dirichlet-multinomial posterior distribution.
         Default is 128.
     p_adjust : str, optional
-        Method to correct *p*-values for multiple comparisons. Options are: Bonferroni
-        ("bonf"/"bonferroni"), Holm-Bonferroni ("holm"/"holm-bonferroni", default),
-        Benjamini-Hochberg ("bh"/"benjamini-hochberg"), and Benjamini-Yekutieli
-        ("by"/"benjamini-yekutieli"), or any method supported by statsmodels'
-        :func:`~statsmodels.stats.multitest.multipletests` function. Case-insensitive.
-        If None, no correction will be performed.
+        Method to correct *p*-values for multiple comparisons. Default is "holm". See
+        :ref:`Multiple testing correction <composition_p_adjust>` for the options, their
+        assumptions and the testing family of each analysis. The *p*-values of the model
+        terms of each feature form one testing family, so features are not corrected for
+        each other. The two-stage methods use an FDR level of 0.05. If None, no
+        correction will be performed.
     seed : int, Generator or RandomState, optional
         A user-provided random seed or random generator instance for drawing from the
         Dirichlet distribution. See :func:`details <skbio.util.get_rng>`.

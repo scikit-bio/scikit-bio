@@ -30,7 +30,13 @@ from scipy.optimize import minimize
 from skbio.util import get_rng
 from skbio.table._tabular import _ingest_table, _aggregate_features
 from ._base import _check_composition
-from ._utils import _check_metadata, _build_dmatrix, _adjust_pvalues
+from ._utils import (
+    _check_metadata,
+    _build_dmatrix,
+    _adjust_pvalues,
+    _accepts_fractional_n_tests,
+    _is_fwer_method,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from skbio.util._typing import SeedLike
@@ -85,12 +91,12 @@ def ancombc(
         Significance level for the statistical tests. Must be in the range of (0, 1).
         Default is 0.05.
     p_adjust : str, optional
-        Method to correct *p*-values for multiple comparisons. Options are: Bonferroni
-        ("bonf"/"bonferroni"), Holm-Bonferroni ("holm"/"holm-bonferroni", default),
-        Benjamini-Hochberg ("bh"/"benjamini-hochberg"), and Benjamini-Yekutieli
-        ("by"/"benjamini-yekutieli"), or any method supported by statsmodels'
-        :func:`~statsmodels.stats.multitest.multipletests` function. Case-insensitive.
-        If None, no correction will be performed.
+        Method to correct *p*-values for multiple comparisons. Default is "holm". See
+        :ref:`Multiple testing correction <composition_p_adjust>` for the options, their
+        assumptions and the testing family of each analysis. The *p*-values of each
+        model coefficient across all features form one testing family. The two-stage
+        methods use `alpha` as their FDR level. If None, no correction will be
+        performed.
 
     Returns
     -------
@@ -467,12 +473,12 @@ def ancombc2(
         Significance level for the statistical tests. Must be in the range of (0, 1).
         Default is 0.05.
     p_adjust : str, optional
-        Method to correct *p*-values for multiple comparisons. Options are: Bonferroni
-        ("bonf"/"bonferroni"), Holm-Bonferroni ("holm"/"holm-bonferroni", default),
-        Benjamini-Hochberg ("bh"/"benjamini-hochberg"), and Benjamini-Yekutieli
-        ("by"/"benjamini-yekutieli"), or any method supported by statsmodels'
-        :func:`~statsmodels.stats.multitest.multipletests` function. Case-insensitive.
-        If None, no correction will be performed.
+        Method to correct *p*-values for multiple comparisons. Default is "holm". See
+        :ref:`Multiple testing correction <composition_p_adjust>` for the options, their
+        assumptions and the testing family of each analysis. The *p*-values of each
+        model coefficient across all features form one testing family. The two-stage
+        methods use `alpha` as their FDR level. If None, no correction will be
+        performed.
 
     Returns
     -------
@@ -2720,7 +2726,7 @@ def _calc_statistics(
         pval[non_estimable] = 1.0
 
     # Adjust p-values
-    qval = _adjust_pvalues(pval, p_adjust)
+    qval = _adjust_pvalues(pval, p_adjust, alpha=alpha)
     reject = qval <= alpha
 
     return lfc, se, W, pval, qval, reject
@@ -2888,7 +2894,8 @@ class ANCOMBCResult:
         ----------
         alpha : float or "inherit", optional
             Significance level. Default is "inherit", which will use the value supplied
-            upstream.
+            upstream. It is also the FDR level of the two-stage *p*-value correction
+            methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
             Multiple testing correction method. Default is "inherit", which will use
             the *p*-value correction method supplied upstream.
@@ -2943,10 +2950,14 @@ class ANCOMBCResult:
         ----------
         alpha : float or "inherit", optional
             Significance level. Default is "inherit", which will use the value supplied
-            upstream.
+            upstream. It is also the FDR level of the two-stage *p*-value correction
+            methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
-            Family wise error (FWER) controlling method. Default is "inherit", which
-            will use the *p*-value correction method supplied upstream.
+            Method of the mdFDR correction, which adjusts for a non-integer number of
+            tests and must control the family wise error rate: "bonf", "holm",
+            "hochberg", "sidak" or "holm-sidak" (see :ref:`Multiple testing correction
+            <composition_p_adjust>`). Any other raises a ValueError. Default is
+            "inherit", which will use the method supplied upstream.
 
         Returns
         -------
@@ -3016,10 +3027,14 @@ class ANCOMBCResult:
         ----------
         alpha : float or "inherit", optional
             Significance level. Default is "inherit", which will use the value supplied
-            upstream.
+            upstream. It is also the FDR level of the two-stage *p*-value correction
+            methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
-            Family wise error (FWER) controlling method. Default is "inherit", which
-            will use the *p*-value correction method supplied upstream.
+            Method of the mdFDR correction, which adjusts for a non-integer number of
+            tests and must control the family wise error rate: "bonf", "holm",
+            "hochberg", "sidak" or "holm-sidak" (see :ref:`Multiple testing correction
+            <composition_p_adjust>`). Any other raises a ValueError. Default is
+            "inherit", which will use the method supplied upstream.
         bootstraps : int, optional
             Number of bootstrap iterations. Default is 100.
         seed : int, Generator, or RandomState, optional
@@ -3100,7 +3115,8 @@ class ANCOMBCResult:
         ----------
         alpha : float or "inherit", optional
             Significance level. Default is "inherit", which will use the value supplied
-            upstream.
+            upstream. It is also the FDR level of the two-stage *p*-value correction
+            methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
             Multiple testing correction method. Default is "inherit", which will use
             the *p*-value correction method supplied upstream.
@@ -3182,7 +3198,7 @@ def _global_test(
     if global_stats is None:
         global_stats = _global_stats(groups, beta_hat, vcov_hat, dof, estimable)
     W_global, pval = global_stats
-    qval = _adjust_pvalues(pval, p_adjust)
+    qval = _adjust_pvalues(pval, p_adjust, alpha=alpha)
     qval = np.where(np.isnan(qval), 1.0, qval)
     reject = qval <= alpha
     return W_global, pval, qval, reject
@@ -3225,6 +3241,22 @@ def _global_stats(groups, beta_hat, vcov_hat, dof=None, estimable=None):
     return W_global, pval
 
 
+def _check_mdfdr_method(p_adjust):
+    """Reject methods that cannot adjust the mdFDR family size, upfront.
+
+    That size, ``n_comps * n_feats / n_signs``, is generally not an integer, and the
+    correction needs the family wise error rate to be controlled.
+    """
+    if not (_is_fwer_method(p_adjust) and _accepts_fractional_n_tests(p_adjust)):
+        raise ValueError(
+            f"`p_adjust`={p_adjust!r} cannot be used with the mdFDR correction of the "
+            "pairwise and Dunnett's tests, which requires a family wise error rate "
+            "(FWER) controlling method that accepts a non-integer number of tests: "
+            "Bonferroni, Holm, Hochberg, Sidak or Holm-Sidak. For example, pass "
+            '`p_adjust="holm"` to the test.'
+        )
+
+
 def _pairwise_test(
     dmat,
     groups,
@@ -3242,6 +3274,7 @@ def _pairwise_test(
     For each pair of group levels, compute the difference in coefficients
     and its variance, then apply mdFDR correction.
     """
+    _check_mdfdr_method(p_adjust)
     covariates = dmat.design_info.column_names
     beta_hat_sub = beta_hat[:, groups]
     group_covars = [covariates[i] for i in groups]
@@ -3350,7 +3383,7 @@ def _mdfdr_pairwise(
     # the global-screening factor n_feats / n_signs.
     if n_signs:
         n_tests = n_comps * n_feats / n_signs
-        q_val = _adjust_pvalues(p_val, fwer_ctrl, axis=1, n_tests=n_tests)
+        q_val = _adjust_pvalues(p_val, fwer_ctrl, alpha=alpha, axis=1, n_tests=n_tests)
     else:
         q_val = np.ones_like(p_val)
 
@@ -3397,6 +3430,7 @@ def _dunnett_test(
 
     Compare each group to the reference group with mdFDR correction.
     """
+    _check_mdfdr_method(p_adjust)
     covariates = dmat.design_info.column_names
     # `groups` is an index array not a slice, so this will guarantee to create copies
     # of data, therefore is safe.
@@ -3457,7 +3491,7 @@ def _mdfdr_dunnett(W, dof, fwer_ctrl, bootstraps, alpha, rng, estimable=None):
     # Step 3: Adjust each feature's comparisons using the inflated family size.
     if n_signs:
         n_tests = n_comps * n_feats / n_signs
-        q_val = _adjust_pvalues(p_val, fwer_ctrl, axis=1, n_tests=n_tests)
+        q_val = _adjust_pvalues(p_val, fwer_ctrl, alpha=alpha, axis=1, n_tests=n_tests)
     else:
         q_val = np.ones_like(p_val)
 
@@ -3497,7 +3531,7 @@ def _dunn_global(W, bootstraps, dof, p_adjust, alpha, rng, estimable=None):
 
     # R's p.adjust excludes NA values; ANCOM-BC2 then treats invalid global
     # tests as nonsignificant.
-    q_global = _adjust_pvalues(p_global, p_adjust)
+    q_global = _adjust_pvalues(p_global, p_adjust, alpha=alpha)
     q_global = np.where(np.isnan(q_global), 1.0, q_global)
     reject = q_global <= alpha
 
@@ -3613,7 +3647,7 @@ def _trend_test(
         pval = np.ones(n_feats, dtype=beta_hat.dtype)
         pval[work_idx] = p_work
 
-    qval = _adjust_pvalues(pval, p_adjust)
+    qval = _adjust_pvalues(pval, p_adjust, alpha=alpha)
     qval = np.where(np.isnan(qval), 1.0, qval)
     reject = qval <= alpha
 
