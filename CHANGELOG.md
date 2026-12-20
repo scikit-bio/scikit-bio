@@ -39,6 +39,7 @@
 * Dropped support for Python 3.10 as it has reached end-of-life (EOL). scikit-bio now supports Python 3.11 through 3.14 ([#2601](https://github.com/scikit-bio/scikit-bio/pull/2601)).
 * `GrammaredSequence` subclasses may define only `definite_chars`, without defining gap or degenerate characters. When a subclass defines `gap_chars` but not `default_gap_char`, its first sorted gap character is used as the default.
 * The `p_adjust` parameter no longer accepts statsmodels' local FDR methods (`"lfdr"` and `"lfdr_sl"`). An unrecognized `p_adjust` method now raises `ValueError` before any computation is performed.
+* The `p_adjust` parameter of the `pairwise_test` and `dunnett_test` methods of `ancombc` and `ancombc2` results, which apply the mixed directional FDR (mdFDR) correction, is restricted to family wise error rate controlling methods that accept the non-integer number of tests it adjusts for: Bonferroni, Holm, Hochberg, Sidak and Holm-Sidak. Other methods now raise `ValueError` upfront, including those controlling the false discovery rate (e.g., `"bh"`, also when inherited from the fit), Hommel's procedure, which needs an integer number of tests, and `None`. Previously, integer-only methods failed only for datasets in which that number happened to be fractional. Other uses of `p_adjust` are unchanged.
 * Clarified the notion of "internal node" in `TreeNode`, which are nodes with at least one child. The root of a tree is an internal node as long as it has any children. Fixed `TreeNode.__repr__` internal node count to match this definition.
 
 

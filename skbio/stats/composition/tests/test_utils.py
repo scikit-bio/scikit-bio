@@ -20,8 +20,10 @@ from skbio.stats.composition._utils import (
     _check_metadata,
     _build_dmatrix,
     _check_sig_test,
+    _accepts_fractional_n_tests,
     _adjust_pvalues,
     _hommel,
+    _is_fwer_method,
 )
 
 
@@ -593,6 +595,65 @@ class AdjustPvaluesTests(TestCase):
             with self.assertRaisesRegex(ValueError, "Fractional `n_tests`"):
                 _adjust_pvalues(np.array([0.01]), method, n_tests=7.5)
 
+    def test_n_tests_fractional_scope(self):
+        # Fractional sizes are a formal device for an inflated family size (as in
+        # the mdFDR correction of ANCOM-BC2), valid for methods whose adjusted
+        # p-values only grow with the size. Hommel's procedure and the adaptive
+        # two-stage and GBS procedures require an integer number of tests.
+        integer_only = ("hommel", "ho", "fdr_tsbh", "fdr_2sbh", "fdr_tsbky",
+                        "fdr_2sbky", "fdr_twostage", "fdr_gbs", "FDR_GBS")
+        fractional_ok = ("bonf", "holm", "bh", "by", "sidak", "holm-sidak",
+                         "hochberg", "h", "fdr_bh", "hs", "sh")
+        pval = np.array([0.001, 0.008, 0.039, 0.041, 0.042, 0.06])
+        for method in integer_only:
+            self.assertFalse(_accepts_fractional_n_tests(method), method)
+            for n_tests in (7.5, 6.5, np.float32(8.25)):
+                with self.assertRaisesRegex(ValueError, "Fractional `n_tests` .* "
+                                                        "requires an integer"):
+                    _adjust_pvalues(pval, method, n_tests=n_tests)
+            # whole numbers in any type are fine and equal the integer size
+            exp = _adjust_pvalues(pval, method, n_tests=9)
+            for n_tests in (9.0, np.float32(9), np.int64(9)):
+                npt.assert_array_equal(_adjust_pvalues(pval, method, n_tests=n_tests),
+                                       exp)
+        for method in fractional_ok:
+            self.assertTrue(_accepts_fractional_n_tests(method), method)
+            # adjusted p-values never decrease as the size grows, so any size at
+            # least as large as the true one is conservative
+            prev = _adjust_pvalues(pval, method, n_tests=6)
+            for n_tests in (6.5, 7, 7.25, 9.9, 10, 100.5):
+                cur = _adjust_pvalues(pval, method, n_tests=n_tests)
+                self.assertTrue((cur >= prev - 1e-15).all(), (method, n_tests))
+                prev = cur
+        self.assertTrue(_accepts_fractional_n_tests(None))
+
+    def test_general_function_keeps_all_methods(self):
+        # Restrictions on the methods of specific analyses (e.g., the mdFDR
+        # correction of ANCOM-BC2, which needs an FWER method) do not apply here.
+        pval = np.array([0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205])
+        everything = ("bonf", "holm", "bh", "by", "sidak", "holm-sidak", "hochberg",
+                      "hommel", "fdr_tsbh", "fdr_tsbky", "fdr_gbs")
+        for method in everything:
+            for n_tests in (None, 8, 12):
+                obs = _adjust_pvalues(pval, method, n_tests=n_tests)
+                self.assertTrue(((obs >= 0) & (obs <= 1)).all(), (method, n_tests))
+                if method not in ("fdr_tsbh", "fdr_tsbky", "fdr_gbs"):
+                    # adaptive methods may go below the raw p-values
+                    self.assertTrue((obs >= pval).all(), (method, n_tests))
+        # which of them control the family wise error rate
+        fwer = ("bonf", "bonferroni", "holm", "holm-bonferroni", "hochberg",
+                "simes-hochberg", "sidak", "holm-sidak", "hommel",
+                "b", "h", "s", "hs", "sh", "ho", "HOLM")
+        for method in fwer:
+            self.assertTrue(_is_fwer_method(method), method)
+        for method in ("bh", "by", "fdr_bh", "fdr_tsbh", "fdr_tsbky", "fdr_gbs",
+                       "nope", None, 5):
+            self.assertFalse(_is_fwer_method(method), method)
+
+    def test_unknown_method_with_n_tests(self):
+        with self.assertRaisesRegex(ValueError, "not an available"):
+            _adjust_pvalues(np.array([0.01, 0.02]), "nope", n_tests=2.5)
+
     def test_n_tests_counts_and_clipping(self):
         pval = np.array([np.nan, 0.01, np.nan, 0.04, np.nan])
         for method in ("bonf", "holm", "bh", "by", "sidak"):
@@ -617,6 +678,8 @@ class AdjustPvaluesTests(TestCase):
         msg = r"at least the number of non-NaN p-values .* largest family has 3"
         for method in methods:
             for n_tests in (1, 2, 2.5, 0):
+                if n_tests == 2.5 and not _accepts_fractional_n_tests(method):
+                    continue  # rejected for being fractional (tested separately)
                 with self.assertRaisesRegex(ValueError, msg):
                     _adjust_pvalues(pval, method, n_tests=n_tests)
             # exactly the family size is the smallest valid declaration
@@ -658,7 +721,7 @@ class AdjustPvaluesTests(TestCase):
                     _adjust_pvalues(pval, method, n_tests=n_tests)
             # valid NumPy numbers are accepted
             for n_tests in (np.int64(5), np.float32(5), np.float64(5.5)):
-                if method == "hommel" and n_tests != int(n_tests):
+                if n_tests != int(n_tests) and not _accepts_fractional_n_tests(method):
                     continue
                 _adjust_pvalues(pval, method, n_tests=n_tests)
 
@@ -699,7 +762,7 @@ class AdjustPvaluesTests(TestCase):
         from fractions import Fraction
 
         rng = np.random.default_rng(3)
-        for n, n_tests in ((1, None), (2, None), (7, None), (7, 20), (30, 30.5),
+        for n, n_tests in ((1, None), (2, None), (7, None), (7, 20), (30, 45),
                            (200, None)):
             pval = rng.uniform(0, 0.5, n) ** 2
             pval[rng.random(n) < 0.1] = 0.0

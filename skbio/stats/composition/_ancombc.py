@@ -30,7 +30,13 @@ from scipy.optimize import minimize
 from skbio.util import get_rng
 from skbio.table._tabular import _ingest_table, _aggregate_features
 from ._base import _check_composition
-from ._utils import _check_metadata, _build_dmatrix, _adjust_pvalues
+from ._utils import (
+    _check_metadata,
+    _build_dmatrix,
+    _adjust_pvalues,
+    _accepts_fractional_n_tests,
+    _is_fwer_method,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from skbio.util._typing import SeedLike
@@ -2973,8 +2979,13 @@ class ANCOMBCResult:
             upstream. It is also the FDR level of the two-stage *p*-value correction
             methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
-            Family wise error (FWER) controlling method. Default is "inherit", which
-            will use the *p*-value correction method supplied upstream.
+            Family wise error rate (FWER) controlling method of the mdFDR correction.
+            Options are: Bonferroni ("bonf"/"bonferroni"), Holm-Bonferroni
+            ("holm"/"holm-bonferroni"), Hochberg ("simes-hochberg"/"hochberg"), Sidak
+            ("sidak") and Holm-Sidak ("holm-sidak"), which accept the non-integer
+            number of tests that this correction adjusts for. Any other method
+            raises a ValueError. Default is "inherit", which will use the method
+            supplied upstream, which must then be one of these. Case-insensitive.
 
         Returns
         -------
@@ -3047,8 +3058,13 @@ class ANCOMBCResult:
             upstream. It is also the FDR level of the two-stage *p*-value correction
             methods, whose adjusted *p*-values are specific to it.
         p_adjust : str, optional
-            Family wise error (FWER) controlling method. Default is "inherit", which
-            will use the *p*-value correction method supplied upstream.
+            Family wise error rate (FWER) controlling method of the mdFDR correction.
+            Options are: Bonferroni ("bonf"/"bonferroni"), Holm-Bonferroni
+            ("holm"/"holm-bonferroni"), Hochberg ("simes-hochberg"/"hochberg"), Sidak
+            ("sidak") and Holm-Sidak ("holm-sidak"), which accept the non-integer
+            number of tests that this correction adjusts for. Any other method
+            raises a ValueError. Default is "inherit", which will use the method
+            supplied upstream, which must then be one of these. Case-insensitive.
         bootstraps : int, optional
             Number of bootstrap iterations. Default is 100.
         seed : int, Generator, or RandomState, optional
@@ -3255,6 +3271,27 @@ def _global_stats(groups, beta_hat, vcov_hat, dof=None, estimable=None):
     return W_global, pval
 
 
+def _check_mdfdr_method(p_adjust):
+    """Check that a correction method is suitable for the mdFDR correction.
+
+    The mdFDR correction of the pairwise and Dunnett's tests adjusts the comparisons
+    of each feature, which are screened by a global test, with a method that controls
+    the family wise error rate (FWER), for ``n_comps * n_feats / n_signs`` tests. That
+    size is generally not an integer, which Hommel's procedure does not accept. Other
+    methods, such as those controlling the false discovery rate, are not FWER
+    controlling. Reject them upfront, instead of failing only for some datasets or
+    giving results without the intended guarantee.
+    """
+    if not (_is_fwer_method(p_adjust) and _accepts_fractional_n_tests(p_adjust)):
+        raise ValueError(
+            f"`p_adjust`={p_adjust!r} cannot be used with the mdFDR correction of the "
+            "pairwise and Dunnett's tests, which requires a family wise error rate "
+            "(FWER) controlling method that accepts a non-integer number of tests: "
+            "Bonferroni, Holm, Hochberg, Sidak or Holm-Sidak. For example, pass "
+            '`p_adjust="holm"` to the test.'
+        )
+
+
 def _pairwise_test(
     dmat,
     groups,
@@ -3272,6 +3309,7 @@ def _pairwise_test(
     For each pair of group levels, compute the difference in coefficients
     and its variance, then apply mdFDR correction.
     """
+    _check_mdfdr_method(p_adjust)
     covariates = dmat.design_info.column_names
     beta_hat_sub = beta_hat[:, groups]
     group_covars = [covariates[i] for i in groups]
@@ -3427,6 +3465,7 @@ def _dunnett_test(
 
     Compare each group to the reference group with mdFDR correction.
     """
+    _check_mdfdr_method(p_adjust)
     covariates = dmat.design_info.column_names
     # `groups` is an index array not a slice, so this will guarantee to create copies
     # of data, therefore is safe.

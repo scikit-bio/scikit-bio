@@ -108,6 +108,49 @@ def _check_sig_test(test, n_groups=None):
     return func
 
 
+# Names under which statsmodels' `multipletests` knows the native methods.
+_METHOD_ALIASES = {
+    "b": "bonf", "h": "holm", "s": "sidak", "hs": "holm-sidak",
+    "sh": "simes-hochberg", "ho": "hommel", "fdr_bh": "bh", "fdr_i": "bh",
+    "fdr_p": "bh", "fdri": "bh", "fdrp": "bh", "fdr_by": "by", "fdr_n": "by",
+    "fdr_c": "by", "fdrn": "by", "fdrcorr": "by", "fdr_2sbh": "fdr_tsbh",
+    "fdr_2sbky": "fdr_tsbky", "fdr_twostage": "fdr_tsbky",
+}  # fmt: skip
+
+# Methods that require an integer number of tests (`n_tests`). Hommel's procedure
+# pads the family with unobserved p-values of one. The adaptive procedures (two-stage
+# and GBS) estimate the number of true null hypotheses from how many of the given
+# number of hypotheses are rejected, for which no error-control guarantee is
+# established when that number is fractional. The other methods only evaluate
+# thresholds that grow with the number of tests, so any real number at least as large
+# as the true one is conservative.
+_INTEGER_N_TESTS = frozenset({"hommel", "fdr_tsbh", "fdr_tsbky", "fdr_gbs"})
+
+
+# Methods that control the family wise error rate (FWER), as opposed to the false
+# discovery rate. Some do so under assumptions on the dependence of the p-values.
+_FWER_METHODS = frozenset({
+    "bonf", "bonferroni", "holm", "holm-bonferroni", "simes-hochberg", "hochberg",
+    "sidak", "holm-sidak", "hommel",
+})  # fmt: skip
+
+
+def _method_key(method):
+    """Canonical lower-case name of a multiple testing correction method."""
+    key = method.lower()
+    return _METHOD_ALIASES.get(key, key)
+
+
+def _is_fwer_method(method):
+    """Whether a correction method controls the family wise error rate."""
+    return isinstance(method, str) and _method_key(method) in _FWER_METHODS
+
+
+def _accepts_fractional_n_tests(method):
+    """Whether a correction method accepts a non-integer number of tests."""
+    return method is None or _method_key(method) not in _INTEGER_N_TESTS
+
+
 def _hommel(sp, total):
     r"""Calculate Hommel adjusted p-values from sorted p-values, in O(n log n) time.
 
@@ -250,9 +293,15 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
         ValueError is raised), which is counted along `axis`, and does not include
         NaNs. Zero is therefore valid only if no family has a non-NaN p-value, in
         which case the result is all NaN. If None, use each family's non-NaN count.
-        Integer sizes correspond to padding with p-values of one. Fractional sizes
-        are supported for all methods except Hommel, following R's `p.adjust`.
-        Ignored when no correction is requested.
+        Integer sizes correspond to padding with p-values of one. A fractional size is
+        a formal device for an inflated family size, as in the mixed directional FDR
+        (mdFDR) correction of ANCOM-BC2: the formulas of the method are evaluated at
+        that size, as R's `p.adjust` does for the methods it provides. It is supported
+        by Bonferroni, Holm, Hochberg, Sidak, Holm-Sidak, Benjamini-Hochberg and
+        Benjamini-Yekutieli, whose adjusted p-values never decrease as the size grows.
+        Hommel's procedure, the two-stage methods and GBS require an integer number of
+        tests, and raise a ValueError otherwise. Ignored when no correction is
+        requested.
     out : ndarray of float, optional
         Location to store the result. Must have the same shape and data type as `pval`.
         Can be `pval` itself for in-place correction. If not provided, a new array will
@@ -287,6 +336,14 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
     whereas `multipletests` has inconsistent behavior in some methods. This is important
     because ill-conditioned features and covariates often produce non-estimable model
     parameters and p-values.
+
+    A fractional `n_tests` does not mean that the error-control guarantee of a method
+    holds for a fractional number of hypotheses. It is a conservative device for the
+    methods listed above, because their adjusted p-values do not decrease with the
+    size. For Hommel's procedure and the adaptive two-stage and GBS procedures, which
+    estimate the number of true null hypotheses from the rejections among the
+    given number of hypotheses, no such guarantee is established, so an integer is
+    required.
 
     With explicit `n_tests`, the native methods account for unobserved tests
     without padding. BY uses H_floor(n) = digamma(floor(n) + 1) + Euler's
@@ -342,15 +399,7 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
     total = size if n_tests is None else n_tests
 
     # Determine built-in method
-    key = method.lower()
-    # statsmodels aliases of the native methods
-    key = {
-        "b": "bonf", "h": "holm", "s": "sidak", "hs": "holm-sidak",
-        "sh": "simes-hochberg", "ho": "hommel", "fdr_bh": "bh", "fdr_i": "bh",
-        "fdr_p": "bh", "fdri": "bh", "fdrp": "bh", "fdr_by": "by", "fdr_n": "by",
-        "fdr_c": "by", "fdrn": "by", "fdrcorr": "by", "fdr_2sbh": "fdr_tsbh",
-        "fdr_2sbky": "fdr_tsbky", "fdr_twostage": "fdr_tsbky",
-    }.get(key, key)  # fmt: skip
+    key = _method_key(method)
     bonf = key in ("bonf", "bonferroni")
     holm = key in ("holm", "holm-bonferroni")
     bh = key in ("bh", "benjamini-hochberg")
@@ -367,6 +416,13 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
         raise ValueError(
             f"'{method}' is not an available multiple testing correction method."
         )
+    if n_tests is not None and key in _INTEGER_N_TESTS:
+        if n_tests != int(n_tests):
+            raise ValueError(
+                f"Fractional `n_tests` is not supported for method {method!r}, which "
+                "requires an integer number of tests."
+            )
+        n_tests = int(n_tests)
     if n_tests is not None:
         # Every family must fit within `n_tests`. Families are counted by their
         # non-NaN p-values, which are the only ones tested. A family without any
@@ -404,13 +460,6 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
                 from scipy.special import digamma
 
                 harmonic = digamma(np.floor(n_tests) + 1) + np.euler_gamma
-    elif hommel and n_tests is not None:
-        # Hommel's unobserved tests have p-values of one, as in R's `p.adjust`.
-        if n_tests != int(n_tests):
-            raise ValueError(
-                f"Fractional `n_tests` is not supported for method {method!r}."
-            )
-        n_tests = int(n_tests)
 
     # Determine p-value family axis
     if axis is None:
