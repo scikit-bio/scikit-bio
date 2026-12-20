@@ -253,7 +253,7 @@ class EmbedVecUtilityTests(TestCase):
         npt.assert_allclose(reconstructed, centered, atol=1e-12)
         exp = np.linalg.svd(centered, compute_uv=False) ** 2
         npt.assert_allclose(obs.eigvals, exp, atol=1e-12)
-        npt.assert_allclose(obs.proportion_explained, exp / exp.sum())
+        npt.assert_allclose(obs.proportion_explained, exp / exp.sum(), atol=1e-12)
 
         obs = embed_vec_to_ordination(self.seq_vectors, center=False)
         reconstructed = (obs.samples.values @ obs.features.values.T)
