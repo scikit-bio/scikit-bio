@@ -417,9 +417,9 @@ def _lfdr(sp, total):
     The slope is computed by pooling adjacent violators on the distinct p-values: a
     block of ``c`` observations spanning a width ``w`` of the p-value axis has a slope
     of ``c / (total * w)``. With many distinct p-values, those that are not on the
-    majorant are first dropped in bulk, which is several times faster. A p-value of zero has an infinite density, and a local false
-    discovery rate of zero. (Statsmodels raises an error for it.) Tied p-values share a
-    support point.
+    majorant are first dropped in bulk, which is several times faster. A p-value of
+    zero has an infinite density, and a local false discovery rate of zero. (Statsmodels
+    raises an error for it.) Tied p-values share a support point.
 
     The unobserved tests only enter through `total`. Adding them as p-values of one
     would pool them with the blocks before them into a slope of at most one, as the
