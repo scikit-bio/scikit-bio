@@ -692,6 +692,49 @@ class AdjustPvaluesTests(TestCase):
                 _adjust_pvalues(pval, "bh", n_tests=n_tests, out=pval)
             npt.assert_array_equal(pval, original)
 
+    def test_gbs_formula(self):
+        # Gavrilov-Benjamini-Sarkar step-down: the running maximum of
+        # (n_tests + 1 - i) / i * p / (1 - p) over the sorted p-values, capped at 1,
+        # evaluated here in exact rational arithmetic.
+        from fractions import Fraction
+
+        rng = np.random.default_rng(3)
+        for n, n_tests in ((1, None), (2, None), (7, None), (7, 20), (30, 30.5),
+                           (200, None)):
+            pval = rng.uniform(0, 0.5, n) ** 2
+            pval[rng.random(n) < 0.1] = 0.0
+            pval[rng.random(n) < 0.1] = 1.0
+            sp = np.sort(pval)
+            total = Fraction(n if n_tests is None else n_tests)
+            exp, best = [], Fraction(0)
+            for i, p in enumerate(sp, 1):
+                p = Fraction(p)
+                term = (total + 1 - i) / i * p / (1 - p) if p != 1 else Fraction(10**9)
+                best = max(best, term)
+                exp.append(float(min(best, 1)))
+            obs = _adjust_pvalues(pval, "fdr_gbs", n_tests=n_tests)
+            npt.assert_allclose(obs[np.argsort(pval, kind="stable")], exp,
+                                rtol=1e-14, atol=0)
+            self.assertTrue((np.diff(obs[np.argsort(pval)]) >= 0).all())
+        # the dtype of the input is preserved
+        for dtype in (np.float32, np.float16):
+            obs = _adjust_pvalues(np.array([0.01, 0.2, 0.9], dtype=dtype), "fdr_gbs")
+            self.assertEqual(obs.dtype, dtype)
+
+    def test_gbs_precision_large_family(self):
+        # In a large family, the first factor (n + 1 - i) / i is small and must be
+        # exact for i close to n: writing it as (n + 1) / i - 1 subtracts nearly
+        # equal numbers and gives a relative error of about 1e-16 * n in the last
+        # adjusted p-value here, which it decides alone.
+        from fractions import Fraction
+
+        n = 100_000
+        rng = np.random.default_rng(1)
+        pval = np.r_[rng.uniform(0, 1e-9, n - 1), 0.99999]
+        exp = Fraction(1, n) * Fraction(0.99999) / (1 - Fraction(0.99999))
+        obs = _adjust_pvalues(pval, "fdr_gbs")[-1]
+        npt.assert_allclose(obs, float(exp), rtol=1e-14, atol=0)
+
     def test_hommel_matches_quadratic(self):
         # The shortcut must be exact: compare with closed testing in quadratic
         # time on structured and random p-values, with ties, zeros, ones, and

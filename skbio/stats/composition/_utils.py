@@ -498,12 +498,19 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
         else:  # gbs
             # Adaptive step-down (Gavrilov, Benjamini & Sarkar 2009).
             order = np.argsort(values)
-            sp = values[order]
+            sp = values[order]  # a copy, so it can be overwritten
+            # (total + 1 - i) / i * p / (1 - p) in place and in this order. Writing
+            # the first factor as (total + 1) / i - 1 would lose precision for i
+            # close to the total, by subtracting nearly equal numbers.
             i = np.arange(1, n + 1, dtype=float)
+            adjusted = np.float64(total) + 1 - i
+            adjusted /= i
+            adjusted *= sp
+            np.subtract(1, sp, out=sp)
             with np.errstate(divide="ignore"):  # p = 1 gives inf
-                adjusted = (np.float64(total) + 1 - i) / i * sp / (1 - sp)
+                adjusted /= sp
+            # Step-down: the running maximum is already non-decreasing
             np.maximum.accumulate(adjusted, out=adjusted)
-            np.minimum.accumulate(adjusted[::-1], out=adjusted[::-1])
             np.minimum(adjusted, 1, out=adjusted)
             result[order] = adjusted
 
