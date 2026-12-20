@@ -428,6 +428,13 @@ class AlignDistsTests(TestCase):
         with self.assertRaises(ValueError):
             align_dists(self.msa1, "k2p", gamma=0.0)
 
+        # exact saturation boundary & zero-overlap under pairwise deletion
+        msa_sat = TabularMSA([DNA("A-AA"), DNA("G-CA"), DNA("----")])
+        obs = align_dists(msa_sat, "k2p", shared_by_all=False)
+        self.assertTrue(np.isnan(obs.condensed_form()).all())
+        obs = align_dists(msa_sat, "k2p", shared_by_all=False, gamma=1.0)
+        self.assertTrue(np.isnan(obs.condensed_form()).all())
+
     def test_align_dists_f84(self):
         """F84 distance."""
         # normal DNA sequences
@@ -469,6 +476,13 @@ class AlignDistsTests(TestCase):
 
         with self.assertRaises(TypeError):
             align_dists(self.msa2, "f84")
+
+        # exact saturation boundary & zero-overlap at equal frequencies
+        msa_sat = TabularMSA([DNA("A-AA"), DNA("G-CA"), DNA("----")])
+        obs = align_dists(
+            msa_sat, "f84", shared_by_all=False, freqs=np.full(4, 0.25)
+        )
+        self.assertTrue(np.isnan(obs.condensed_form()).all())
 
     def test_align_dists_tn93(self):
         """TN93 distance."""
@@ -528,6 +542,21 @@ class AlignDistsTests(TestCase):
             align_dists(self.msa1, "tn93", gamma=-2.0)
         with self.assertRaises(ValueError):
             align_dists(self.msa1, "tn93", gamma=0.0)
+
+        # exact saturation boundary & zero-overlap at equal frequencies
+        msa_sat = TabularMSA([DNA("A-AAAAA"), DNA("G-CCAAA"), DNA("-------")])
+        obs = align_dists(
+            msa_sat, "tn93", shared_by_all=False, freqs=np.full(4, 0.25)
+        )
+        self.assertTrue(np.isnan(obs.condensed_form()).all())
+        obs = align_dists(
+            msa_sat,
+            "tn93",
+            shared_by_all=False,
+            freqs=np.full(4, 0.25),
+            gamma=1.0,
+        )
+        self.assertTrue(np.isnan(obs.condensed_form()).all())
 
     def test_align_dists_logdet(self):
         """LogDet distance."""

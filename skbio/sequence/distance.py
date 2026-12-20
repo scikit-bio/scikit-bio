@@ -1083,7 +1083,7 @@ def _k2p(seqs, mask, seqtype, gamma=None):
         K2P distance matrix.
 
     """
-    npos = float(seqs.shape[1])
+    npos = seqs.shape[1]
     masked = mask is not None
 
     # convert sequences to integers 0-4, which will facilitate bitwise operations.
@@ -1098,27 +1098,36 @@ def _k2p(seqs, mask, seqtype, gamma=None):
         # pairwise deletion of invalid sites followed by length re-calculation
         if masked:
             sites = mask[i] & mask[i + 1 :]
-            L = np.count_nonzero(sites, axis=1).astype(float)
-
-            # set empty sequences to NaN to avoid zero division
-            L[L == 0] = np.nan
+            L = np.count_nonzero(sites, axis=1)
 
             # filter transversions (transitions are not affected)
             tv &= sites
         else:
             L = npos
 
-        # counts of transitions (P) and tranversions (Q)
-        P = np.count_nonzero(ts, axis=1) / L
-        Q = np.count_nonzero(tv, axis=1) / L
+        # counts of transitions and transversions
+        n_ts = np.count_nonzero(ts, axis=1)
+        n_tv = np.count_nonzero(tv, axis=1)
 
-        # calculate arguments and set non-positive values (over-saturated
-        # substitutions) to NaN to skip logarithm
-        a1 = 1.0 - 2.0 * P - Q
-        a1[a1 <= 0] = np.nan
+        # calculate exact integer numerators of (1 - 2P - Q) and (1 - 2Q) before
+        # dividing by L to avoid floating-point drift at exact saturation
+        # (e.g., 2 * n_ts + n_tv == L); non-positive values (incl. L == 0) -> NaN
+        num1 = L - 2 * n_ts - n_tv
+        num2 = L - 2 * n_tv
 
-        a2 = 1.0 - 2.0 * Q
-        a2[a2 <= 0] = np.nan
+        if masked:
+            L_f = L.astype(float)
+            L_f[L == 0] = np.nan
+        else:
+            L_f = float(L) if L > 0 else np.nan
+
+        a1 = num1.astype(float)
+        a1[num1 <= 0] = np.nan
+        a1 /= L_f
+
+        a2 = num2.astype(float)
+        a2[num2 <= 0] = np.nan
+        a2 /= L_f
 
         if gamma is None:
             # the formula (Eq. 10 of Kimura, 1980)
@@ -1268,17 +1277,20 @@ def _f84(seqs, mask, seqtype, freqs):
             L[L == 0] = np.nan
             tv &= sites
         else:
-            L = npos
+            L = npos if npos > 0 else np.nan
 
-        P = np.count_nonzero(ts, axis=1) / L
-        Q = np.count_nonzero(tv, axis=1) / L
+        n_ts = np.count_nonzero(ts, axis=1)
+        n_tv = np.count_nonzero(tv, axis=1)
 
-        # arguments
-        a1 = 1.0 - A2inv * P - AmB2AxC * Q
+        # evaluate numerators before dividing by L to avoid floating-point drift at
+        # exact saturation (e.g., equal base frequencies matching K2P)
+        a1 = L - A2inv * n_ts - AmB2AxC * n_tv
         a1[a1 <= 0] = np.nan
+        a1 /= L
 
-        a2 = 1.0 - C2inv * Q
+        a2 = L - C2inv * n_tv
         a2[a2 <= 0] = np.nan
+        a2 /= L
 
         # the formula (Eq. 3 of McGuire et al., 1999)
         out[:] = c1 * np.log(a1) + c2 * np.log(a2)
@@ -1445,22 +1457,26 @@ def _tn93(seqs, mask, seqtype, freqs, gamma=None):
             L[L == 0] = np.nan
             tv &= sites
         else:
-            L = npos
+            L = npos if npos > 0 else np.nan
 
-        P = np.count_nonzero(ts, axis=1) / L
-        Q = np.count_nonzero(tv, axis=1) / L
-        P2 = np.count_nonzero(ts2, axis=1) / L
-        P1 = P - P2
+        n_ts = np.count_nonzero(ts, axis=1)
+        n_tv = np.count_nonzero(tv, axis=1)
+        n_ts2 = np.count_nonzero(ts2, axis=1)
+        n_ts1 = n_ts - n_ts2
 
-        # arguments
-        a1 = 1.0 - P1 * piR_AxG - Q / piR
+        # evaluate numerators before dividing by L to avoid floating-point drift at
+        # exact saturation (e.g., equal base frequencies matching K2P)
+        a1 = L - n_ts1 * piR_AxG - n_tv / piR
         a1[a1 <= 0] = np.nan
+        a1 /= L
 
-        a2 = 1.0 - P2 * piY_CxT - Q / piY
+        a2 = L - n_ts2 * piY_CxT - n_tv / piY
         a2[a2 <= 0] = np.nan
+        a2 /= L
 
-        a3 = 1.0 - Q / piRxY
+        a3 = L - n_tv / piRxY
         a3[a3 <= 0] = np.nan
+        a3 /= L
 
         if gamma is None:
             # the formula (Eq. 3 of Tamura & Nei, 1993)

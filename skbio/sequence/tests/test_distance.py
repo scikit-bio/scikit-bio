@@ -797,6 +797,21 @@ class TestK2P(TestCase):
 
         self.assertTrue(np.isnan(k2p(seq1, seq2, gamma=2.0)))
 
+        # exact saturation boundary (2P + Q == 1 with L = 3, n_ts = 1, n_tv = 1,
+        # where float64 1 - 2*(1/3) - 1/3 would otherwise be +5.55e-17 > 0)
+        seq1, seq2 = DNA("AAA"), DNA("GCA")
+        self.assertTrue(np.isnan(k2p(seq1, seq2)))
+        self.assertTrue(np.isnan(k2p(seq1, seq2, gamma=1.0)))
+
+        # exact transversion saturation boundary (2Q == 1)
+        self.assertTrue(np.isnan(k2p(DNA("AA"), DNA("CA"))))
+        self.assertTrue(np.isnan(k2p(DNA("AA"), DNA("CA"), gamma=1.0)))
+
+        # exact saturation under pairwise deletion (masked path)
+        seq1, seq2 = DNA("A-AA"), DNA("G-CA")
+        self.assertTrue(np.isnan(k2p(seq1, seq2)))
+        self.assertTrue(np.isnan(k2p(seq1, seq2, gamma=1.0)))
+
         # RNA sequences
         seq1, seq2 = RNA("AUCU-CGGU"), RNA("AGGUUCA--")
         self.assertEqual(round(k2p(seq1, seq2), 5), 0.82396)
@@ -851,6 +866,14 @@ class TestF84(TestCase):
         seq1 = DNA("ACGTATGT")
         seq2 = DNA("GTCTACAT")
         self.assertTrue(np.isnan(f84(seq1, seq2)))
+
+        # exact saturation boundary at equal frequencies (matches K2P)
+        self.assertTrue(
+            np.isnan(f84(DNA("AAA"), DNA("GCA"), freqs=(0.25, 0.25, 0.25, 0.25)))
+        )
+        self.assertTrue(
+            np.isnan(f84(DNA("AA"), DNA("CA"), freqs=(0.25, 0.25, 0.25, 0.25)))
+        )
 
         # RNA sequences
         seq1, seq2 = RNA("AUCU-CGGU"), RNA("AGGUUCA--")
@@ -923,6 +946,15 @@ class TestTN93(TestCase):
         self.assertTrue(np.isnan(tn93(seq1, seq2)))
 
         self.assertTrue(np.isnan(tn93(seq1, seq2, gamma=2.0)))
+
+        # exact saturation boundaries at equal frequencies (a1 == 0, a2 == 0, a3 == 0)
+        eq_freqs = (0.25, 0.25, 0.25, 0.25)
+        self.assertTrue(np.isnan(tn93(DNA("AAAAAA"), DNA("GCCAAA"), freqs=eq_freqs)))
+        self.assertTrue(
+            np.isnan(tn93(DNA("AAAAAA"), DNA("GCCAAA"), freqs=eq_freqs, gamma=1.0))
+        )
+        self.assertTrue(np.isnan(tn93(DNA("CCCCCC"), DNA("TAACCC"), freqs=eq_freqs)))
+        self.assertTrue(np.isnan(tn93(DNA("AA"), DNA("CA"), freqs=eq_freqs)))
 
         # RNA sequences
         seq1 = RNA("AUCU-CGCAGU")
