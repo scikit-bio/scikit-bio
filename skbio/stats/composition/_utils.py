@@ -442,7 +442,8 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
     Parameters
     ----------
     pval : array_like of float
-        Real p-values in [0, 1], optionally containing NaNs.
+        Real p-values in [0, 1], optionally containing NaNs. A ValueError is raised
+        for any value outside the range, including infinities.
     method : str or None, optional
         Method to correct p-values. Options are: Bonferroni ("bonf" or "bonferroni"),
         Holm-Bonferroni ("holm" or "holm-bonferroni"), Benjamini-Hochberg ("bh" or
@@ -493,8 +494,9 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
     array. The expected use cases involve large feature-by-covariate matrices, in which
     p-values of each covariate are to be corrected independently.
 
-    The algorithmic core is still iterative over individual families of p-values, rather
-    than full-array vectorization, which is memory inefficient. Certain calculations are
+    Bonferroni and Sidak are computed on the whole array at once. The other methods
+    iterate over individual families of p-values, rather than sorting the whole array,
+    which is memory inefficient. Certain calculations are
     performed prior to iteration for re-use. Overall, this function is more efficient
     than statsmodels' `multipletests`.
 
@@ -547,6 +549,13 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
     # TODO: There should be a generic helper validating provided `out`.
     if out is None:
         out = np.empty_like(pval, dtype=dtype)
+    elif not isinstance(out, np.ndarray):
+        raise TypeError("`out` must be a NumPy array.")
+    elif out.shape != pval.shape or out.dtype != dtype:
+        raise ValueError(
+            f"`out` must have the shape {pval.shape} and data type {dtype} of "
+            f"`pval`, not {out.shape} and {out.dtype}."
+        )
 
     # No correction; just return input.
     if method is None:
@@ -568,6 +577,11 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
     # Empty input
     if not pval.size:
         return out
+
+    # P-values must be in [0, 1] (NaN is allowed and ignored by fmin and fmax). Others,
+    # including infinities, would give invalid logarithms or meaningless ratios.
+    if np.fmin.reduce(pval, axis=None) < 0 or np.fmax.reduce(pval, axis=None) > 1:
+        raise ValueError("`pval` must be in the range [0, 1] (or NaN).")
 
     size = pval.size if axis is None else pval.shape[axis]
     total = size if n_tests is None else n_tests

@@ -841,6 +841,48 @@ class AdjustPvaluesTests(TestCase):
                 (_adjust_pvalues(pval, "bonferroni", n_tests=7) != lo).any()
             )
 
+    def test_pvalue_range(self):
+        # Values outside [0, 1] (including infinities) are rejected for every method,
+        # wherever they are, and nothing is written. NaN, 0 and 1 are valid.
+        msg = "`pval` must be in the range [0, 1] (or NaN)."
+        for method in sorted(_METHODS):
+            for bad in (-1e-12, -np.inf, 1 + 1e-12, 2.0, np.inf):
+                for pos in (0, 3):
+                    pval = np.array([0.01, 0.2, np.nan, 0.5])
+                    pval[pos] = bad
+                    out = np.full(4, -7.0)
+                    with self.assertRaises(ValueError) as cm:
+                        _adjust_pvalues(pval, method, out=out)
+                    self.assertEqual(str(cm.exception), msg)
+                    npt.assert_array_equal(out, -7.0)
+            obs = _adjust_pvalues(np.array([0.0, np.nan, 1.0, 0.5]), method)
+            self.assertTrue(np.isnan(obs[1]))
+            self.assertTrue(((obs[[0, 2, 3]] >= 0) & (obs[[0, 2, 3]] <= 1)).all())
+        # A bad value in a different family still fails the whole call.
+        with self.assertRaises(ValueError):
+            _adjust_pvalues(np.array([[0.1, 0.2], [0.3, 1.5]]), "holm", axis=1)
+        # All-NaN input is fine; no correction skips the check.
+        self.assertTrue(np.isnan(_adjust_pvalues(np.full(3, np.nan))).all())
+        npt.assert_array_equal(_adjust_pvalues([2.0, 0.1], None), [2.0, 0.1])
+
+    def test_out_validation(self):
+        pval = np.array([0.01, 0.04, 0.03])
+        for out, exc in (
+            (np.empty(2), ValueError),
+            (np.empty((3, 1)), ValueError),
+            (np.empty(3, dtype=np.float32), ValueError),
+            (np.empty(3, dtype=np.int64), ValueError),
+            ([0.0, 0.0, 0.0], TypeError),
+        ):
+            for method in ("bh", "bonf", None):
+                with self.assertRaises(exc):
+                    _adjust_pvalues(pval, method, out=out)
+        # Even for empty input and for a failed call, valid arguments stay untouched.
+        with self.assertRaises(ValueError):
+            _adjust_pvalues(np.empty(0), out=np.empty(1))
+        out = np.empty(3)
+        self.assertIs(_adjust_pvalues(pval, out=out), out)
+
     def test_method_names_and_aliases(self):
         # Every accepted name resolves once to one of the canonical names, which
         # are the only ones the code dispatches on.
