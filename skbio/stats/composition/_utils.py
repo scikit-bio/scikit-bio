@@ -112,7 +112,7 @@ def _check_sig_test(test, n_groups=None):
 # handles these names; every other accepted name is an alias.
 _METHODS = frozenset({
     "bonf", "holm", "sidak", "holm-sidak", "hochberg", "hommel", "bh", "by",
-    "fdr_tsbh", "fdr_tsbky", "fdr_gbs",
+    "fdr_tsbh", "fdr_tsbky", "fdr_gbs", "lfdr",
 })  # fmt: skip
 
 # Other accepted names of the methods, which are matched case-insensitively: longer
@@ -138,7 +138,7 @@ _ALIASES = {
 # established when that number is fractional. The other methods only evaluate
 # thresholds that grow with the number of tests, so any real number at least as large
 # as the true one is conservative.
-_INTEGER_N_TESTS = frozenset({"hommel", "fdr_tsbh", "fdr_tsbky", "fdr_gbs"})
+_INTEGER_N_TESTS = frozenset({"hommel", "fdr_tsbh", "fdr_tsbky", "fdr_gbs", "lfdr"})
 
 
 # Methods that control the family wise error rate (FWER), as opposed to the false
@@ -387,6 +387,98 @@ def _two_stage(sp, total, alpha, fact):
     return adjusted
 
 
+# Number of distinct p-values above which `_lfdr` prunes vertices in bulk. Below it, the
+# few calls of NumPy cost more than the pooling they save.
+_LFDR_PRUNE_MIN = 512
+
+
+def _lfdr(sp, total):
+    """Calculate local false discovery rates by the support line procedure.
+
+    Parameters
+    ----------
+    sp : ndarray of float of shape (n,)
+        Observed p-values in ascending order.
+    total : int
+        Number of tests, at least `n`. The unobserved tests have p-values of one.
+
+    Returns
+    -------
+    ndarray of float of shape (n,)
+        Estimated local false discovery rates, in the order of `sp`.
+
+    Notes
+    -----
+    The density of the p-values is estimated by the Grenander estimator, which is the
+    slope of the least concave majorant of their empirical distribution function [1]_.
+    The local false discovery rate is ``min(1, 1 / slope)``, assuming that all tests are
+    null (a proportion of true nulls of one), as in statsmodels' `multipletests`.
+
+    The slope is computed by pooling adjacent violators on the distinct p-values: a
+    block of ``c`` observations spanning a width ``w`` of the p-value axis has a slope
+    of ``c / (total * w)``. With many distinct p-values, those that are not on the
+    majorant are first dropped in bulk, which is several times faster. A p-value of zero has an infinite density, and a local false
+    discovery rate of zero. (Statsmodels raises an error for it.) Tied p-values share a
+    support point.
+
+    The unobserved tests only enter through `total`. Adding them as p-values of one
+    would pool them with the blocks before them into a slope of at most one, as the
+    slopes average to one over the unit interval, and any block of slope above one
+    ends before them. Capped at one, the local false discovery rates are the same.
+
+    References
+    ----------
+    .. [1] Soloff, J. A., Xiang, D., & Fithian, W. (2024). The edge of discovery:
+       Controlling the local false discovery rate at the margin. The Annals of
+       Statistics, 52(2), 580-601.
+
+    """
+    n = sp.size
+    if not n:
+        return np.empty(0, dtype=np.float64)
+
+    # Vertices (p-value, number of p-values up to it) of the empirical distribution
+    # function: its distinct p-values, found in one pass as `sp` is sorted.
+    ends = np.append(np.flatnonzero(sp[1:] != sp[:-1]), n - 1)
+    x = np.concatenate(([0.0], sp[ends]))
+    y = np.concatenate(([0], ends + 1)).astype(np.float64)
+
+    # The slopes of the least concave majorant are those between the vertices that stay
+    # on its upper hull. For many vertices, first drop in bulk those that cannot: a
+    # vertex on or below the line between its neighbors. Every round removes a large
+    # share of them for ordinary data, but one vertex at a time in the worst case (a
+    # long, strictly concave run before a mass at one), so stop once it removes less
+    # than a twentieth, and leave the rest to the sequential pooling below.
+    while x.size > _LFDR_PRUNE_MIN:
+        dy_l, dy_r = y[1:-1] - y[:-2], y[2:] - y[1:-1]
+        dx_l, dx_r = x[1:-1] - x[:-2], x[2:] - x[1:-1]
+        drop = dy_l * dx_r <= dy_r * dx_l  # left slope <= right slope
+        k = np.count_nonzero(drop)
+        if not k:
+            break
+        keep = np.ones(x.size, dtype=bool)
+        keep[1:-1] = ~drop
+        x, y = x[keep], y[keep]
+        if k * 20 < x.size + k:
+            break
+
+    # Pool adjacent violators: blocks of (number of observations, width), whose slopes
+    # must not increase. Compared by cross-multiplication, to allow a width of zero
+    # (an infinite slope).
+    cnt, wid = [], []
+    for c, w in zip(np.diff(y).tolist(), np.diff(x).tolist()):
+        while cnt and cnt[-1] * w <= c * wid[-1]:
+            c += cnt.pop()
+            w += wid.pop()
+        cnt.append(c)
+        wid.append(w)
+
+    # local false discovery rate of each block, 1 / slope, repeated for its observations
+    cnt = np.array(cnt, dtype=np.intp)
+    block = np.minimum(total * np.array(wid) / cnt, 1.0)
+    return np.repeat(block, cnt)
+
+
 def _gbs(sp, total):
     """Calculate GBS adjusted p-values from sorted p-values, overwriting them.
 
@@ -451,7 +543,8 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
         "benjamini-yekutieli"), Sidak ("sidak"), Holm-Sidak ("holm-sidak") and
         Hochberg ("simes-hochberg" or "hochberg"), Hommel ("hommel"), two-stage
         Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
-        ("fdr_tsbky") and adaptive Gavrilov-Benjamini-Sarkar ("fdr_gbs"). The
+        ("fdr_tsbky"), adaptive Gavrilov-Benjamini-Sarkar ("fdr_gbs") and the local
+        false discovery rate by the support line procedure ("lfdr"). The
         method names and aliases of statsmodels' `multipletests` are also accepted.
         Case-insensitive. If None, no correction will be performed.
     alpha : float, optional
@@ -719,6 +812,8 @@ def _adjust_pvalues(pval, method="bh", *, alpha=0.05, axis=0, n_tests=None, out=
                 adjusted = _hommel(sp, total)
             elif key == "fdr_gbs":
                 adjusted = _gbs(sp, total)  # overwrites `sp`
+            elif key == "lfdr":
+                adjusted = _lfdr(sp, total)
             elif key in ("fdr_tsbh", "fdr_tsbky"):  # depend on the FDR level `alpha`
                 fact = 1.0 + alpha if key == "fdr_tsbky" else 1.0
                 adjusted = _two_stage(sp, total, alpha, fact)

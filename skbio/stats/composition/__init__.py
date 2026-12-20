@@ -145,9 +145,20 @@ dependence of the test statistics under which this control is proven:
      - ``"fdr_gbs"``
      - FDR
      - Independent test statistics, proven. Adaptive step-down.
+   * - Support line local FDR [17]_
+     - ``"lfdr"``
+     - Local FDR
+     - Independent test statistics, with a non-increasing density of the *p*-values
+       under the alternative. An estimate of the probability that a test is null
+       given its own *p*-value, not an adjusted *p*-value; assumes that all tests may
+       be null.
 
-The adaptive methods (the last three) estimate the number of true null hypotheses
-from the data, and gain power when many hypotheses are false.
+The adaptive methods (the last three FDR methods) estimate the number of true null
+hypotheses from the data, and gain power when many hypotheses are false. The local FDR
+estimates the density of the *p*-values instead, and is smaller for *p*-values in
+regions where they are dense. Its values are not nested in the others: compare them
+with the FDR level, but do not expect them to grow with the family size. A *p*-value of
+zero has a local FDR of zero.
 
 - **Names**: Method names are case-insensitive. The names and aliases of statsmodels'
   :func:`~statsmodels.stats.multitest.multipletests` are also accepted, such as
@@ -344,6 +355,10 @@ References
 .. [16] Gavrilov, Y., Benjamini, Y., & Sarkar, S. K. (2009). An adaptive step-down
    procedure with proven FDR control under independence. The Annals of Statistics,
    37(2), 619-629.
+
+.. [17] Soloff, J. A., Xiang, D., & Fithian, W. (2024). The edge of discovery:
+   Controlling the local false discovery rate at the margin. The Annals of Statistics,
+   52(2), 580-601.
 
 """  # noqa: D205, D415
 

@@ -883,6 +883,112 @@ class AdjustPvaluesTests(TestCase):
         out = np.empty(3)
         self.assertIs(_adjust_pvalues(pval, out=out), out)
 
+    def test_lfdr_values(self):
+        # Worked by hand: the slope of the least concave majorant of the empirical cdf
+        # on each block of p-values, and the local FDR is 1 / slope, capped at one.
+        # [0.2, 0.2, 0.4]: 2 of 3 in (0, 0.2] (slope 10 / 3), 1 in (0.2, 0.4] (5 / 3).
+        npt.assert_allclose(_adjust_pvalues([0.2, 0.2, 0.4], "lfdr"), [0.3, 0.3, 0.6])
+        # A single p-value, and all ones: the density cannot exceed one beyond them.
+        npt.assert_allclose(_adjust_pvalues([0.3], "lfdr"), [0.3])
+        npt.assert_array_equal(_adjust_pvalues([1.0, 1.0], "lfdr"), [1, 1])
+        # An increasing density is pooled into one block: 4 of 4 in (0, 0.8].
+        npt.assert_allclose(_adjust_pvalues([0.2, 0.4, 0.6, 0.8], "lfdr"), [0.8] * 4)
+        # Unobserved tests have p-values of one. [0.01, 0.02, 0.03] among 5: the
+        # first three in (0, 0.03] have a slope of 3 / (5 * 0.03).
+        npt.assert_allclose(
+            _adjust_pvalues([0.01, 0.02, 0.03], "lfdr", n_tests=5), [0.05] * 3
+        )
+        # Order and NaN do not matter, and a zero has a local FDR of zero (statsmodels
+        # raises an error for it): 2 of 5 at zero, then 3 in (0, 0.01], and so on.
+        pval = np.array([0.9, np.nan, 0.0, 0.2, 0.01, 0.0])
+        obs = _adjust_pvalues(pval, "lfdr")
+        npt.assert_allclose(obs, [1, np.nan, 0, 0.95, 0.05, 0])
+        # The local FDR does not decrease with the p-value.
+        rng = np.random.default_rng(5)
+        for _ in range(50):
+            p = rng.beta(0.4, 2, size=int(rng.integers(2, 80)))
+            q = _adjust_pvalues(p, "lfdr")
+            self.assertTrue((np.diff(q[np.argsort(p)]) >= -1e-15).all())
+            self.assertTrue(((q >= 0) & (q <= 1)).all())
+
+    def test_lfdr_matches_statsmodels(self):
+        from statsmodels.stats.multitest import multipletests, multitest_methods_names
+
+        if "lfdr" not in multitest_methods_names:
+            self.skipTest("statsmodels without lfdr (needs SciPy 1.12)")
+        rng = np.random.default_rng(1)
+        for _ in range(300):
+            n = int(rng.integers(1, 50))
+            kind = int(rng.integers(0, 5))
+            p = [
+                rng.uniform(0, 1, n),
+                rng.uniform(0, 0.05, n) ** 2 + 1e-12,
+                np.round(rng.uniform(0.05, 1, n), 1),  # ties
+                rng.choice([0.2, 0.5, 1.0], n),
+                np.sort(rng.beta(0.3, 2, n)) + 1e-9,
+            ][kind].clip(1e-12, 1)
+            pad = int(rng.choice([0, 0, 1, 3, 40]))
+            exp = multipletests(np.r_[p, np.ones(pad)], method="lfdr")[1][:n]
+            for name in ("lfdr", "LFDR"):
+                obs = _adjust_pvalues(p, name, n_tests=n + pad if pad else None)
+                npt.assert_allclose(obs, exp, rtol=1e-11, atol=1e-14)
+        # Along an axis, with NaNs, as the families are corrected independently.
+        pval = rng.uniform(0, 1, size=(12, 5))
+        pval[rng.random(pval.shape) < 0.2] = np.nan
+        obs = _adjust_pvalues(pval, "lfdr", axis=0)
+        for j in range(5):
+            valid = ~np.isnan(pval[:, j])
+            npt.assert_allclose(
+                obs[valid, j], multipletests(pval[valid, j], method="lfdr")[1]
+            )
+            self.assertTrue(np.isnan(obs[~valid, j]).all())
+
+    def test_lfdr_large_families(self):
+        # Many distinct p-values are pruned in bulk before the sequential pooling. The
+        # result must be that of the sequential pooling alone, and of statsmodels.
+        from unittest import mock
+
+        from skbio.stats.composition import _utils
+
+        rng = np.random.default_rng(7)
+        n = 1500
+        i = np.arange(1, n + 1)
+        families = {
+            "uniform": rng.uniform(0, 1, n),
+            "signal": np.r_[rng.beta(0.3, 3, n // 5), rng.uniform(0, 1, n - n // 5)],
+            "ties": np.round(rng.beta(0.5, 2, n), 2) + 1e-3,
+            "mass at one": np.r_[rng.uniform(0, 1, 1000), np.ones(500)],
+            "increasing density": np.sqrt(rng.uniform(0, 1, n)),
+            # Strictly decreasing density, then a mass at one: bulk pruning removes
+            # one vertex per round, and must hand over to the sequential pooling.
+            "cascade": np.r_[(i / n) ** 2 * 0.999, np.ones(n)],
+            "zeros": np.r_[np.zeros(100), rng.uniform(0, 1, n)],
+        }
+        for name, pval in families.items():
+            pval = rng.permutation(pval)
+            obs = _adjust_pvalues(pval, "lfdr")
+            with mock.patch.object(_utils, "_LFDR_PRUNE_MIN", 10**12):
+                exp = _adjust_pvalues(pval, "lfdr")  # no bulk pruning
+            npt.assert_allclose(obs, exp, rtol=1e-12, atol=1e-15, err_msg=name)
+            if name != "zeros":  # statsmodels raises an error for them
+                from statsmodels.stats.multitest import multipletests
+
+                exp = multipletests(pval, method="lfdr")[1]
+                npt.assert_allclose(obs, exp, rtol=1e-11, atol=1e-14, err_msg=name)
+
+    def test_lfdr_scope(self):
+        # Like the other adaptive methods, it takes an integer number of tests, and
+        # it does not control the family-wise error rate, so it is not for mdFDR.
+        with self.assertRaises(ValueError):
+            _adjust_pvalues([0.01, 0.2], "lfdr", n_tests=2.5)
+        self.assertFalse(_accepts_fractional_n_tests("lfdr"))
+        self.assertFalse(_is_fwer_method("lfdr"))
+        # It does not depend on alpha, and it keeps the data type.
+        pval = np.array([0.01, 0.04, 0.2, 0.7], dtype=np.float32)
+        obs = _adjust_pvalues(pval, "lfdr", alpha=0.01)
+        npt.assert_array_equal(obs, _adjust_pvalues(pval, "lfdr", alpha=0.2))
+        self.assertEqual(obs.dtype, np.float32)
+
     def test_method_names_and_aliases(self):
         # Every accepted name resolves once to one of the canonical names, which
         # are the only ones the code dispatches on.
