@@ -80,19 +80,11 @@ def ancom(
         be significantly different. This can can be anywhere between 0 and 1
         exclusive.
     p_adjust : str, optional
-        Method to correct *p*-values for multiple comparisons. Options are: Bonferroni
-        ("bonf"/"bonferroni"), Holm-Bonferroni ("holm"/"holm-bonferroni", default),
-        Benjamini-Hochberg ("bh"/"benjamini-hochberg"), and Benjamini-Yekutieli
-        ("by"/"benjamini-yekutieli"), Sidak ("sidak"), Holm-Sidak ("holm-sidak"),
-        Hochberg ("simes-hochberg"/"hochberg"), Hommel ("hommel"), two-stage
-        Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
-        ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
-        statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
-        accepted. Case-insensitive. Hommel's procedure [2]_ [3]_ is computed by the
-        fast algorithm of [4]_. The adjusted *p*-values of the two-stage methods
-        ("fdr_tsbh", "fdr_tsbky") are specific to the FDR level used to compute them,
-        which is `alpha`; use them only at that level.
-        If None, no correction will be performed.
+        Method to correct *p*-values for multiple comparisons. Default is "holm". See
+        :ref:`Multiple testing correction <composition_p_adjust>` for the options, their
+        assumptions and the testing family of each analysis. The tests of each feature
+        against all features form one testing family. The two-stage methods use `alpha`
+        as their FDR level. If None, no correction will be performed.
     sig_test : str or callable, optional
         A function to test for significance between classes. It must be able to
         accept at least two vectors of floats and returns a test statistic and
@@ -180,12 +172,6 @@ def ancom(
     .. [1] Mandal et al. "Analysis of composition of microbiomes: a novel
        method for studying microbial composition", Microbial Ecology in Health
        & Disease, (2015), 26.
-    .. [2] Hommel, G. (1988). A stagewise rejective multiple test procedure based on
-       a modified Bonferroni test. Biometrika, 75(2), 383-386.
-    .. [3] Wright, S. P. (1992). Adjusted P-values for simultaneous inference.
-       Biometrics, 48(4), 1005-1013.
-    .. [4] Meijer, R. J., Krebs, T. J. P., & Goeman, J. J. (2019). Hommel's procedure
-       in linear time. Biometrical Journal, 61(1), 73-82.
 
     Examples
     --------

@@ -187,19 +187,11 @@ def dirmult_ttest(
         draws provide more robust estimates of uncertainty for the log-fold changes and
         *p*-values. Default is 128.
     p_adjust : str, optional
-        Method to correct *p*-values for multiple comparisons. Options are: Bonferroni
-        ("bonf"/"bonferroni"), Holm-Bonferroni ("holm"/"holm-bonferroni", default),
-        Benjamini-Hochberg ("bh"/"benjamini-hochberg"), and Benjamini-Yekutieli
-        ("by"/"benjamini-yekutieli"), Sidak ("sidak"), Holm-Sidak ("holm-sidak"),
-        Hochberg ("simes-hochberg"/"hochberg"), Hommel ("hommel"), two-stage
-        Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
-        ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
-        statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
-        accepted. Case-insensitive. Hommel's procedure [2]_ [3]_ is computed by the
-        fast algorithm of [4]_. The adjusted *p*-values of the two-stage methods
-        ("fdr_tsbh", "fdr_tsbky") are computed at an FDR level of 0.05, the
-        significance level of this test.
-        If None, no correction will be performed.
+        Method to correct *p*-values for multiple comparisons. Default is "holm". See
+        :ref:`Multiple testing correction <composition_p_adjust>` for the options, their
+        assumptions and the testing family of each analysis. The *p*-values of all
+        features form one testing family. The two-stage methods use an FDR level of
+        0.05. If None, no correction will be performed.
     seed : int, Generator or RandomState, optional
         A user-provided random seed or random generator instance for drawing from the
         Dirichlet distribution. See :func:`details <skbio.util.get_rng>`.
@@ -278,12 +270,6 @@ def dirmult_ttest(
        sequencing datasets: characterizing RNA-seq, 16S rRNA gene sequencing and
        selective growth experiments by compositional data analysis. Microbiome, 2,
        1-13.
-    .. [2] Hommel, G. (1988). A stagewise rejective multiple test procedure based on
-       a modified Bonferroni test. Biometrika, 75(2), 383-386.
-    .. [3] Wright, S. P. (1992). Adjusted P-values for simultaneous inference.
-       Biometrics, 48(4), 1005-1013.
-    .. [4] Meijer, R. J., Krebs, T. J. P., & Goeman, J. J. (2019). Hommel's procedure
-       in linear time. Biometrical Journal, 61(1), 73-82.
 
     Examples
     --------
@@ -508,19 +494,12 @@ def dirmult_lme(
         Number of draws from the Dirichlet-multinomial posterior distribution.
         Default is 128.
     p_adjust : str, optional
-        Method to correct *p*-values for multiple comparisons. Options are: Bonferroni
-        ("bonf"/"bonferroni"), Holm-Bonferroni ("holm"/"holm-bonferroni", default),
-        Benjamini-Hochberg ("bh"/"benjamini-hochberg"), and Benjamini-Yekutieli
-        ("by"/"benjamini-yekutieli"), Sidak ("sidak"), Holm-Sidak ("holm-sidak"),
-        Hochberg ("simes-hochberg"/"hochberg"), Hommel ("hommel"), two-stage
-        Benjamini-Hochberg ("fdr_tsbh"), two-stage Benjamini-Krieger-Yekutieli
-        ("fdr_tsbky") and Gavrilov-Benjamini-Sarkar ("fdr_gbs"). Method names of
-        statsmodels' :func:`~statsmodels.stats.multitest.multipletests` are also
-        accepted. Case-insensitive. Hommel's procedure [1]_ [2]_ is computed by the
-        fast algorithm of [3]_. The adjusted *p*-values of the two-stage methods
-        ("fdr_tsbh", "fdr_tsbky") are computed at an FDR level of 0.05, the
-        significance level of this test.
-        If None, no correction will be performed.
+        Method to correct *p*-values for multiple comparisons. Default is "holm". See
+        :ref:`Multiple testing correction <composition_p_adjust>` for the options, their
+        assumptions and the testing family of each analysis. The *p*-values of the model
+        terms of each feature form one testing family, so features are not corrected for
+        each other. The two-stage methods use an FDR level of 0.05. If None, no
+        correction will be performed.
     seed : int, Generator or RandomState, optional
         A user-provided random seed or random generator instance for drawing from the
         Dirichlet distribution. See :func:`details <skbio.util.get_rng>`.
@@ -619,15 +598,6 @@ def dirmult_lme(
         iterative optimizer of ``MixedLM`` stopped short of the optimum. Any other
         configuration falls back to running one numeric optimization per feature
         per draw using ``MixedLM``, which can take much longer to finish.
-
-    References
-    ----------
-    .. [1] Hommel, G. (1988). A stagewise rejective multiple test procedure based on
-       a modified Bonferroni test. Biometrika, 75(2), 383-386.
-    .. [2] Wright, S. P. (1992). Adjusted P-values for simultaneous inference.
-       Biometrics, 48(4), 1005-1013.
-    .. [3] Meijer, R. J., Krebs, T. J. P., & Goeman, J. J. (2019). Hommel's procedure
-       in linear time. Biometrical Journal, 61(1), 73-82.
 
     Examples
     --------
