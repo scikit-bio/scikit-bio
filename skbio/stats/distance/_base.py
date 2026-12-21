@@ -2453,7 +2453,8 @@ def _preprocess_input_sng(
                 " providing column at all."
             )
         else:
-            grouping = _df_to_vector(ids, grouping.to_frame(), column=grouping.name)
+            frame = grouping.to_frame()
+            grouping = _df_to_vector(ids, frame, column=frame.columns[0])
     elif column is not None:
         raise ValueError("Must provide a DataFrame if supplying a column name.")
 
