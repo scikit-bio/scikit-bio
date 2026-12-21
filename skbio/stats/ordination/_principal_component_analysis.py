@@ -166,7 +166,8 @@ def pca(
     elif type(dimensions) is not int:
         raise ValueError("Dimensions must be a positive integer")
     else:
-        sub_idx = [n - dimensions, n - 1]
+        p = X.shape[1]
+        sub_idx = [p - dimensions, p - 1]
 
     # Perform eigendecomposition
     if method == "eigh":
@@ -203,7 +204,7 @@ def pca(
         # a valid dimension is specified
         if not iterative or dimensions is None:
             # Perform full dense SVD
-            _, singular_values, components = svd(X_centered)
+            _, singular_values, components = svd(X_centered, full_matrices=False)
 
             # Collect only the specified number of components if applicable
             if dimensions:

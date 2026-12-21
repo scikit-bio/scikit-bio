@@ -217,6 +217,22 @@ class TestPCA(TestCase):
         assert_ordination_results_equal(results, self.reduced_dim_expected_results,
                                         ignore_directionality=True)
         
+    def test_nonsquare(self):
+        # eigh and svd must agree when samples and features differ in number.
+        rng = np.random.default_rng(0)
+        for shape in [(12, 6), (6, 12)]:
+            X = rng.normal(size=shape)
+            assert_ordination_results_equal(
+                pca(X, method="eigh", dimensions=3),
+                pca(X, method="svd", dimensions=3),
+                ignore_directionality=True,
+            )
+            np.testing.assert_allclose(
+                pca(X, method="svd").eigvals,
+                pca(X, method="eigh").eigvals[: min(shape)],
+                atol=1e-12,
+            )
+
     def test_invalid_method(self):
         with self.assertRaises(ValueError):
             pca(self.X, method="invalid_method")
