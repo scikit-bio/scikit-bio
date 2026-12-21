@@ -19,6 +19,7 @@ from ._cutils import geomedian_axis_one
 from ._base import (
     _preprocess_input_sng,
     _run_monte_carlo_stats,
+    _permutation_p_value,
     _build_results,
     DistanceMatrix,
 )
@@ -316,6 +317,10 @@ def permdisp(
     PERMDISP is a multivariate analog of Levene's test for equal variances. It uses
     principal coordinates to measure how far each sample lies from its own group
     center. An *F*-statistic compares the average of these distances across groups.
+
+    .. versionchanged:: 0.7.5
+        Permuted statistics equal to the observed one within roundoff now count
+        as ties, so p-values on tied data can be larger than before.
 
     Parameters
     ----------
@@ -716,7 +721,7 @@ def _run_permdisp_numba(sample_data, grouping, num_groups, permutations, seed, t
     stat = float(stats[0])
     if permutations == 0:
         return stat, np.nan
-    p_value = (1.0 + np.sum(stats[1:] >= stats[0])) / (1.0 + permutations)
+    p_value = _permutation_p_value(stats[1:], stats[0])
     return stat, p_value
 
 

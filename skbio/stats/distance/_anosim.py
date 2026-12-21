@@ -47,6 +47,10 @@ def anosim(
     permutation and the p-value is the proportion of permuted R statistics that
     are equal to or greater than the original (unpermuted) R statistic.
 
+    .. versionchanged:: 0.7.5
+        Permuted statistics equal to the observed one within roundoff now count
+        as ties, so p-values on tied data can be larger than before.
+
     Parameters
     ----------
     distmat : DistanceMatrix

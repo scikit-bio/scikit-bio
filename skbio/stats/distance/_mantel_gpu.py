@@ -30,6 +30,7 @@ from warnings import warn
 from scipy.stats import ConstantInputWarning, NearConstantInputWarning
 
 from skbio.util._array import _get_backend_name
+from ._base import _permutation_p_value
 from ._gpu import _TPB, _get_gpu_rng, _get_kernel
 
 _kernels = {}  # backend name -> compiled kernel (built on first use)
@@ -207,12 +208,6 @@ def _run_mantel_gpu(gpu, x, y, permutations, seed, alternative, spearman=False):
     comp_stat = stats[0]        # identity permutation, matches perm_order[0]
     permuted_stats = stats[1:]
 
-    if alternative == "two-sided":
-        count_better = (np.absolute(permuted_stats) >= np.absolute(comp_stat)).sum()
-    elif alternative == "greater":
-        count_better = (permuted_stats >= comp_stat).sum()
-    else:
-        count_better = (permuted_stats <= comp_stat).sum()
-    p_value = (count_better + 1) / (permutations + 1)
+    p_value = _permutation_p_value(permuted_stats, comp_stat, alternative)
 
     return orig_stat, p_value, n

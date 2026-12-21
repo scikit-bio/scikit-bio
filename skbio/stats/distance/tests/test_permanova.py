@@ -121,6 +121,12 @@ class PERMANOVATests(PERMANOVATestData):
         exp.array[5] = obs.array[5]
         self.assert_series_equal(obs, exp)
 
+    def test_call_equal_distances(self):
+        # every grouping gives the same statistic
+        dm = DistanceMatrix(0.3 * (1 - np.eye(7)))
+        obs = permanova(dm, list("aaaaabb"), permutations=99, seed=0)
+        self.assertEqual(obs["p-value"], 1.0)
+
     def test_call_no_permutations(self):
         exp = pd.Series(index=self.exp_index,
                         data=['PERMANOVA', 'pseudo-F', 4, 2, 4.4, np.nan, 0],

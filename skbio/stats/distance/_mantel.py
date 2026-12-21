@@ -17,6 +17,7 @@ import pandas as pd
 import scipy.special
 from scipy.stats import kendalltau, ConstantInputWarning, NearConstantInputWarning
 
+from ._base import _permutation_p_value
 from ._cutils import mantel_perm_pearsonr_cy, mantel_perm_pearsonr_condensed_cy
 from ._gpu import _GpuAttemptSeed, _numba_gpu_module_for, _mark_gpu_unavailable
 from ._mantel_gpu import _run_mantel_gpu
@@ -245,6 +246,10 @@ def mantel(
     correlation coefficient is 'more extreme' than the original correlation
     coefficient depends on the alternative hypothesis (controlled via
     `alternative`).
+
+    .. versionchanged:: 0.7.5
+        Permuted statistics equal to the observed one within roundoff now count
+        as ties, so p-values on tied data can be larger than before.
 
     Parameters
     ----------
@@ -595,14 +600,7 @@ def mantel(
     if permutations == 0 or np.isnan(orig_stat):
         p_value = np.nan
     else:
-        if alternative == "two-sided":
-            count_better = (np.absolute(permuted_stats) >= np.absolute(comp_stat)).sum()
-        elif alternative == "greater":
-            count_better = (permuted_stats >= comp_stat).sum()
-        else:
-            count_better = (permuted_stats <= comp_stat).sum()
-
-        p_value = (count_better + 1) / (permutations + 1)
+        p_value = _permutation_p_value(permuted_stats, comp_stat, alternative)
 
     return orig_stat, p_value, n
 
@@ -715,13 +713,7 @@ def _mantel_stats_pearson_xp(x, y, permutations, seed, alternative, spearman=Fal
     if permutations == 0 or np.isnan(orig_stat):
         p_value = np.nan
     else:
-        if alternative == "two-sided":
-            count_better = (np.absolute(permuted_stats) >= np.absolute(comp_stat)).sum()
-        elif alternative == "greater":
-            count_better = (permuted_stats >= comp_stat).sum()
-        else:
-            count_better = (permuted_stats <= comp_stat).sum()
-        p_value = (count_better + 1) / (permutations + 1)
+        p_value = _permutation_p_value(permuted_stats, comp_stat, alternative)
     return orig_stat, p_value, n
 
 

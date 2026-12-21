@@ -456,6 +456,16 @@ class MantelTests(MantelTestData):
             obs = mantel(self.minx, self.minz, method=method)[0]
             self.assertAlmostEqual(obs, exp)
 
+    def test_tied_permutations(self):
+        # x has its center at the first sample and y at the second, so no
+        # permutation can correlate less than the observed order
+        x, y = np.full((2, 6, 6), 2.0)
+        x[0] = x[:, 0] = y[1] = y[:, 1] = 1.0
+        np.fill_diagonal(x, 0)
+        np.fill_diagonal(y, 0)
+        obs = mantel(x, y, alternative="greater", permutations=99, seed=0)[1]
+        self.assertEqual(obs, 1.0)
+
     def test_zero_permutations(self):
         for alt in self.alternatives:
             for method, exp in (('pearson', self.exp_x_vs_y),
