@@ -216,6 +216,10 @@ def _nodes_by_counts(np.ndarray counts,
             count_array[taxa_in_nodes[i], j] = counts_t[observed_indices[i], j]
 
     child_index = indexed['child_index'].astype(INDEX_DTYPE, copy=False)
-    _traverse_reduce(child_index, count_array)
+
+    # a tree made of a single node has no children to reduce, and its child_index
+    # has shape (1, 0), which must not be read without bounds checking
+    if child_index.size:
+        _traverse_reduce(child_index, count_array)
 
     return count_array
