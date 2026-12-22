@@ -45,6 +45,7 @@
 
 ### Bug Fixes
 
+* The GFF3 reader now decodes percent-encoded characters in the attributes column, so values written by the GFF3 writer (which escapes `;`, `=`, `&` and `,`) read back unchanged. The writer now also escapes `%`, tabs and line breaks ([#2790](https://github.com/scikit-bio/scikit-bio/issues/2790)).
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
 

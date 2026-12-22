@@ -214,6 +214,7 @@ Specifications/blob/master/gff3.md
 
 import re
 from collections.abc import Iterable
+from urllib.parse import unquote
 
 from skbio.sequence import DNA, Sequence
 from skbio.io import create_format, GFF3FormatError
@@ -462,6 +463,8 @@ def _parse_attr(s):
     s = s.rstrip(";")
     for attr in s.split(";"):
         k, v = attr.split("=")
+        # reserved characters are percent-encoded in column 9
+        k, v = unquote(k), unquote(v)
         if k in voca_change:
             k = voca_change[k]
         md[k] = v
@@ -490,8 +493,21 @@ def _serialize_interval_metadata(interval_metadata, seq_id, fh, skip_subregion=T
     voca_skip.extend(column_keys)
 
     # these characters have reserved meanings in column 9 and must be
-    # escaped when used in other contexts
-    escape = str.maketrans({";": "%3B", "=": "%3D", "&": "%26", ",": "%2C"})
+    # escaped when used in other contexts. "%" is escaped too, so that the
+    # reader can decode the values back, and so are tabs and line breaks,
+    # which would break the line.
+    escape = str.maketrans(
+        {
+            ";": "%3B",
+            "=": "%3D",
+            "&": "%26",
+            ",": "%2C",
+            "%": "%25",
+            "\t": "%09",
+            "\n": "%0A",
+            "\r": "%0D",
+        }
+    )
 
     for interval in interval_metadata._intervals:
         md = interval.metadata
