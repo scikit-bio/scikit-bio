@@ -88,6 +88,89 @@ class PERMANOVATestData(TestCase):
 class PERMANOVATests(PERMANOVATestData):
     """All results were verified with R (vegan::adonis)."""
 
+    def test_non_c_contiguous_matrix_layouts(self):
+        base = self.dm_no_ties.data
+
+        backing = np.empty(
+            (base.shape[0], base.shape[1] * 2), dtype=base.dtype
+        )
+        strided = backing[:, ::2]
+        strided[:] = base
+
+        layouts = {
+            "C-contiguous": np.array(base, order="C", copy=True),
+            "Fortran-contiguous": np.array(base, order="F", copy=True),
+            "strided": strided,
+        }
+
+        expected = permanova(
+            self.dm_no_ties,
+            self.grouping_equal,
+            permutations=99,
+            seed=42,
+            engine="cython",
+        )
+
+        for name, data in layouts.items():
+            with self.subTest(layout=name):
+                dm = DistanceMatrix(
+                    data, self.dm_no_ties.ids, validate=False
+                )
+
+                self.assertTrue(np.shares_memory(data, dm.data))
+
+                obs = permanova(
+                    dm,
+                    self.grouping_equal,
+                    permutations=99,
+                    seed=42,
+                    engine="cython",
+                )
+
+                self.assertAlmostEqual(
+                    obs.iloc[4], expected.iloc[4], places=12
+                )
+                self.assertEqual(obs.iloc[5], expected.iloc[5])
+
+    def test_non_c_contiguous_condensed_layout(self):
+        full = self.dm_no_ties.data
+        base = full[np.triu_indices(full.shape[0], k=1)]
+
+        backing = np.empty(base.size * 2, dtype=base.dtype)
+        strided = backing[::2]
+        strided[:] = base
+
+        dm = DistanceMatrix(
+            strided,
+            self.dm_no_ties.ids,
+            condensed=True,
+            validate=False,
+        )
+
+        self.assertFalse(dm.data.flags.c_contiguous)
+        self.assertTrue(np.shares_memory(strided, dm.data))
+
+        expected = permanova(
+            self.dm_no_ties,
+            self.grouping_equal,
+            permutations=99,
+            seed=42,
+            engine="cython",
+        )
+
+        obs = permanova(
+            dm,
+            self.grouping_equal,
+            permutations=99,
+            seed=42,
+            engine="cython",
+        )
+
+        self.assertAlmostEqual(
+            obs.iloc[4], expected.iloc[4], places=12
+        )
+        self.assertEqual(obs.iloc[5], expected.iloc[5])
+
     def test_call_ties(self):
         # Ensure we get the same results if we rerun the method using the same
         # inputs. Also ensure we get the same results if we run the method
@@ -636,6 +719,40 @@ class InternalPERMANOVATests(PERMANOVATestData):
         self.assertAlmostEqual(obs['test statistic'], exp['test statistic'])
         self.assertAlmostEqual(obs['p-value'], exp['p-value'])
 
+
+    @numba_code
+    def test_permanova_rowtile_nb_noncontiguous_layouts(self):
+        # The row-tile Numba kernel must support non-C-contiguous
+        # distance matrices without changing PERMANOVA results.
+        n = self.dm_full.shape[0]
+        backing = np.empty((2 * n, 2 * n), dtype=self.dm_full.dtype)
+        strided = backing[::2, ::2]
+        strided[...] = self.dm_full
+
+        layouts = [
+            ("Fortran-contiguous", np.asfortranarray(self.dm_full)),
+            ("strided", strided),
+        ]
+
+        for layout, data in layouts:
+            with self.subTest(layout=layout):
+                self.assertFalse(data.flags.c_contiguous)
+                dm = DistanceMatrix(data, self.ids)
+                self.assertFalse(dm.data.flags.c_contiguous)
+
+                obs = permanova(
+                    dm, self.grouping_labels,
+                    permutations=99, seed=42, engine='numba'
+                )
+                exp = permanova(
+                    dm, self.grouping_labels,
+                    permutations=99, seed=42, engine='cython'
+                )
+
+                self.assertAlmostEqual(
+                    obs['test statistic'], exp['test statistic']
+                )
+                self.assertAlmostEqual(obs['p-value'], exp['p-value'])
 
 class PermanovaArrayAPITests(TestCase, ArrayAPITestMixin):
     """permanova on a DistanceMatrix backed by a non-NumPy array-API buffer."""

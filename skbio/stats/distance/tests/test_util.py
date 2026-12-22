@@ -57,6 +57,18 @@ class UtilsTests(TestCase):
             [7, 8, 9],
         ]).astype(float)), [False, False])
 
+    def test_is_symmetric_and_hollow_readonly_array(self):
+        data = np.array([
+            [0, 1, 2],
+            [1, 0, 3],
+            [2, 3, 0],
+        ], dtype=float)
+        data.setflags(write=False)
+
+        self.assertTrue(data.flags.c_contiguous)
+        self.assertFalse(data.flags.writeable)
+        self.assertListEqual(is_symmetric_and_hollow(data), [True, True])
+
     def test_is_symmetric(self):
         self.assertTrue(is_symmetric(np.array([
             [1, 2, 3], [2, 4, 5], [3, 5, 6],
@@ -100,6 +112,14 @@ class UtilsTests(TestCase):
         obs = distmat_reorder(np.asfortranarray(mat), vec)
         npt.assert_array_equal(obs, exp)
 
+        # Writable strided input
+        backing = np.empty((4, 8), dtype=float)
+        strided = backing[:, ::2]
+        strided[:] = mat
+        self.assertFalse(strided.flags.c_contiguous)
+        obs = distmat_reorder(strided, vec)
+        npt.assert_array_equal(obs, exp)
+
         # partial and repeated elements
         obs = distmat_reorder(mat, [2, 1, 2])
         exp = np.array([
@@ -134,6 +154,14 @@ class UtilsTests(TestCase):
 
         # F-contiguous order
         obs = distmat_reorder_condensed(np.asfortranarray(mat), vec)
+        npt.assert_array_equal(obs, exp)
+
+        # Writable strided input
+        backing = np.empty((4, 8), dtype=float)
+        strided = backing[:, ::2]
+        strided[:] = mat
+        self.assertFalse(strided.flags.c_contiguous)
+        obs = distmat_reorder_condensed(strided, vec)
         npt.assert_array_equal(obs, exp)
 
         # partial and repeated elements

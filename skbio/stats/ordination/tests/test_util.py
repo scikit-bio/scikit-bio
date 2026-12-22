@@ -126,6 +126,64 @@ class TestUtils(TestCase):
         # and ensure that the result of inplace centering was correct
         npt.assert_almost_equal(dm_expected, dm_centered_inp)
 
+    def test_center_distance_matrix_inplace_non_c_contiguous(self):
+        dm_expected = f_matrix(e_matrix(self.dist_mat))
+
+        for layout in ("fortran", "strided"):
+            with self.subTest(layout=layout):
+                if layout == "fortran":
+                    matrix = np.array(self.dist_mat, order="F")
+                else:
+                    backing = np.empty((8, 8), dtype=self.dist_mat.dtype)
+                    matrix = backing[::2, ::2]
+                    matrix[...] = self.dist_mat
+
+                original = matrix.copy()
+
+                # Non-in-place centering must leave the original unchanged.
+                centered = center_distance_matrix(matrix, inplace=False)
+                npt.assert_allclose(centered, dm_expected)
+                npt.assert_array_equal(matrix, original)
+
+                # In-place centering must modify and return the original view.
+                result = center_distance_matrix(matrix, inplace=True)
+                self.assertIs(result, matrix)
+                self.assertTrue(np.shares_memory(result, matrix))
+                npt.assert_allclose(matrix, dm_expected)
+                npt.assert_allclose(result, dm_expected)
+
+    def test_center_distance_matrix_inplace_read_only(self):
+        for layout in ("c", "strided"):
+            with self.subTest(layout=layout):
+                if layout == "c":
+                    matrix = np.array(self.dist_mat, order="C")
+                else:
+                    backing = np.empty((8, 8), dtype=self.dist_mat.dtype)
+                    matrix = backing[::2, ::2]
+                    matrix[...] = self.dist_mat
+
+                matrix.setflags(write=False)
+                original = matrix.copy()
+
+                with self.assertRaisesRegex(
+                    ValueError, "read-only.*in-place"
+                ):
+                    center_distance_matrix(matrix, inplace=True)
+
+                npt.assert_array_equal(matrix, original)
+
+    def test_center_distance_matrix_read_only_non_inplace(self):
+        matrix = np.array(self.dist_mat, order="C")
+        matrix.setflags(write=False)
+        original = matrix.copy()
+
+        expected = f_matrix(e_matrix(self.dist_mat))
+        result = center_distance_matrix(matrix, inplace=False)
+
+        npt.assert_allclose(result, expected)
+        npt.assert_array_equal(matrix, original)
+        self.assertFalse(matrix.flags.writeable)
+
     def test_center_distance_matrix_single(self):
         dm_expected = f_matrix(e_matrix(self.dist_mat_fp32))
 
