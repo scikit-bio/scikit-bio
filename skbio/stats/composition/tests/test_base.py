@@ -822,6 +822,18 @@ class CompositionTests(TestCase, ArrayAPITestMixin):
         with self.assertRaises(ValueError):
             ilr_inv(table, basis=basis)
 
+    def test_ilr_3d_first_axis(self):
+        data = np.arange(1, 25, dtype=float).reshape(2, 3, 4)
+        # the other two axes keep their order
+        obs = ilr(data, axis=0)
+        self.assertEqual(obs.shape, (1, 3, 4))
+        npt.assert_allclose(obs, np.apply_along_axis(ilr, 0, data))
+
+        coords = np.log(data)
+        obs = ilr_inv(coords, axis=0)
+        self.assertEqual(obs.shape, (3, 3, 4))
+        npt.assert_allclose(obs, np.apply_along_axis(ilr_inv, 0, coords))
+
     @array_backends("numpy", "jax", "torch", "cupy")
     def test_ilr_backends(self, xp, device):
         axis = 1
