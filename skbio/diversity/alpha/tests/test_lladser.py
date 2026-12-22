@@ -55,6 +55,15 @@ class LladserTests(unittest.TestCase):
         obs = lladser_pe([1], r=3)
         self.assertTrue(np.isnan(obs))
 
+    def test_lladser_pe_seed_reproducibility(self):
+        """lladser_pe produces reproducible estimates with a fixed seed."""
+        counts = [12, 3, 1, 1, 15]
+
+        result1 = lladser_pe(counts, r=3, seed=1)
+        result2 = lladser_pe(counts, r=3, seed=1)
+
+        self.assertEqual(result1, result2)
+
     def test_lladser_ci_nan(self):
         """lladser_ci returns nan if sample is too short to make an estimate"""
         obs = lladser_ci([3], r=4)
