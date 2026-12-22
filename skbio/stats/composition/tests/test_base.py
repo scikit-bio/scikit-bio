@@ -1087,7 +1087,7 @@ class TestTreeBasis(TestCase):
         self.assertListEqual(exp_keys, res_keys)
 
 
-class VLRTests(TestCase):
+class VLRTests(TestCase, ArrayAPITestMixin):
     def setUp(self):
         self.mat = np.array([[1, 1, 2], [3, 5, 8], [13, 21, 55]])
         self.mat_neg = np.array([[-1, 1, 2], [3, -5, 8], [13, 21, -55]])
@@ -1140,6 +1140,36 @@ class VLRTests(TestCase):
             robust=True,
         )
         self.assertAlmostEqual(output, 0.024896522246558722)
+
+    def test_robust_vlr_undefined(self):
+        # Fewer than ddof + 1 components are non-zero in both vectors.
+        x = np.array([0, 0, 2])
+        y = np.array([3, 5, 8])
+        self.assertTrue(np.isnan(vlr(x, y, ddof=1, robust=True)))
+        self.assertAlmostEqual(vlr(x, y, ddof=0, robust=True), 0.0)
+
+        # No component is non-zero in both vectors.
+        x = np.array([0, 1, 0])
+        y = np.array([1, 0, 1])
+        for ddof in (0, 1):
+            self.assertTrue(np.isnan(vlr(x, y, ddof=ddof, robust=True)))
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_vlr_backends(self, xp, device):
+        # No zeros
+        for robust in (False, True):
+            x = self.make_array(xp, device, self.mat[0])
+            y = self.make_array(xp, device, self.mat[1])
+            result = vlr(x, y, ddof=1, robust=robust)
+            self.assert_type_preserved(result, xp, device)
+            self.assert_close(result, 0.0655828061998637)
+
+        # With zeros
+        x = self.make_array(xp, device, self.mat_with_zero[0])
+        y = self.make_array(xp, device, self.mat_with_zero[1])
+        result = vlr(x, y, ddof=1, robust=True)
+        self.assert_type_preserved(result, xp, device)
+        self.assert_close(result, 0.024896522246558722)
 
     def test_pairwise_vlr(self):
 
