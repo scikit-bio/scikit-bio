@@ -11,7 +11,7 @@ from __future__ import annotations
 import warnings
 from functools import partial
 from itertools import chain
-from inspect import signature, getmembers, isfunction
+from inspect import signature, isfunction
 from typing import Any, TYPE_CHECKING
 
 import numpy as np
@@ -104,7 +104,7 @@ def get_alpha_diversity_metrics() -> list[str]:
     get_beta_diversity_metrics
 
     """
-    return [x[0] for x in getmembers(alpha, isfunction)]
+    return sorted(alpha.__all__)
 
 
 def get_beta_diversity_metrics() -> list[str]:

@@ -226,3 +226,5 @@ from sys import modules
 from skbio.util._decorator import register_aliases
 
 register_aliases(modules[__name__])
+
+del modules, register_aliases
