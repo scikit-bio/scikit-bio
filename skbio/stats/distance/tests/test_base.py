@@ -2294,6 +2294,10 @@ class CategoricalStatsHelperFunctionTests(TestCase):
         obs = _preprocess_input(self.dm, self.df, "Group")
         npt.assert_equal(obs, exp)
 
+        # An unnamed Series is aligned by its index, like a named one.
+        obs = _preprocess_input(self.dm, self.df["Group"].rename(None), None)
+        npt.assert_equal(obs, exp)
+
     def test_preprocess_input_raises_error(self):
         # Requires a DistanceMatrix.
         with self.assertRaises(TypeError):
