@@ -34,7 +34,11 @@ from skbio.stats.distance import (
     SymmetricMatrix,
     randdm,
 )
-from skbio.stats.distance._base import _preprocess_input, _run_monte_carlo_stats
+from skbio.stats.distance._base import (
+    _build_results,
+    _preprocess_input,
+    _run_monte_carlo_stats,
+)
 from skbio.stats.distance._utils import is_symmetric_and_hollow
 from skbio.util import assert_data_frame_almost_equal
 from skbio.util._testing import assert_series_almost_equal
@@ -2336,6 +2340,10 @@ class CategoricalStatsHelperFunctionTests(TestCase):
     def test_run_monte_carlo_stats_no_permutations(self):
         obs = _run_monte_carlo_stats(lambda e: 42, self.grouping, 0)
         npt.assert_equal(obs, (42, np.nan))
+
+    def test_build_results_nan_statistic(self):
+        obs = _build_results("PERMANOVA", "pseudo-F", 6, 2, np.nan, 0.001, 999)
+        self.assertTrue(np.isnan(obs["p-value"]))
 
     def test_run_monte_carlo_stats_invalid_permutations(self):
         with self.assertRaises(ValueError):

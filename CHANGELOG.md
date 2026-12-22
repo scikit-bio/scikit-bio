@@ -46,6 +46,7 @@
 ### Bug Fixes
 
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
+* `permanova` and `permdisp` now return a p-value of NaN when the test statistic is NaN, for example when all distances are zero, instead of the smallest possible p-value.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
 
 ### Performance enhancements
