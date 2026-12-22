@@ -3383,6 +3383,71 @@ class TestConservation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'xyz'):
             msa.conservation(degenerate_mode='xyz')
 
+    def test_zero_positions(self):
+        msa = TabularMSA([DNA(''), DNA('')])
+        actual = msa.conservation()
+        npt.assert_array_equal(actual, np.array([], dtype=float))
+
+    def test_all_gap_column_ignore(self):
+        msa = TabularMSA([DNA('--'), DNA('-.')])
+        actual = msa.conservation(gap_mode='ignore')
+        npt.assert_array_equal(actual, np.array([1.0, 1.0]))
+
+    def test_error_precedence_left_to_right(self):
+        # Gap in column 0 takes precedence over degenerate in column 1.
+        msa = TabularMSA([DNA('-A'), DNA('AN')])
+        with self.assertRaisesRegex(ValueError, r'Gap characters'):
+            msa.conservation(degenerate_mode='error', gap_mode='error')
+
+        # Degenerate in column 0 takes precedence over gap in column 1.
+        msa = TabularMSA([DNA('NA'), DNA('A-')])
+        with self.assertRaisesRegex(ValueError, r'degenerate characters'):
+            msa.conservation(degenerate_mode='error', gap_mode='error')
+
+        # Invalid byte in column 0 (validate=False) takes precedence over
+        # degenerate and gap errors in the same or later columns.
+        msa = TabularMSA([DNA('ZN-', validate=False), DNA('AA-', validate=False)])
+        with self.assertRaisesRegex(ValueError, r'Invalid character'):
+            msa.conservation(degenerate_mode='error', gap_mode='error')
+
+    def test_invalid_char_unvalidated(self):
+        msa = TabularMSA([DNA('AZ', validate=False), DNA('AA', validate=False)])
+        with self.assertRaisesRegex(ValueError, r'Invalid character'):
+            msa.conservation(gap_mode='ignore')
+        with self.assertRaisesRegex(ValueError, r'Invalid character'):
+            msa.conservation(gap_mode='nan')
+
+    def test_gap_mode_include_custom_default_gap_order(self):
+        from skbio.sequence import GrammaredSequence
+        from skbio.util import classproperty
+
+        class MidGapDNA(GrammaredSequence):
+            @classproperty
+            def definite_chars(cls):
+                return set('ACGT')
+
+            @classproperty
+            def degenerate_map(cls):
+                return {'N': set('ACGT')}
+
+            @classproperty
+            def gap_chars(cls):
+                return set('B.')
+
+            @classproperty
+            def default_gap_char(cls):
+                return 'B'
+
+        msa = TabularMSA([MidGapDNA('ACB.'), MidGapDNA('AG.T')])
+        actual = msa.conservation(gap_mode='include')
+        expected = np.array([
+            1. - scipy.stats.entropy([1.0], base=5),
+            1. - scipy.stats.entropy([0.5, 0.5], base=5),
+            1. - scipy.stats.entropy([1.0], base=5),
+            1. - scipy.stats.entropy([0.5, 0.5], base=5),
+        ])
+        npt.assert_array_equal(actual, expected)
+
 
 class TestGapFrequencies(unittest.TestCase):
     def test_default_behavior(self):

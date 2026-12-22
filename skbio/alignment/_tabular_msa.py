@@ -1450,19 +1450,6 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
 
         return dtype("".join(consensus), positional_metadata=positional_metadata)
 
-    def _build_inverse_shannon_uncertainty_f(self, include_gaps):
-        base = len(self.dtype.definite_chars)
-        if include_gaps:
-            # Increment the base by one to reflect the possible inclusion of
-            # the default gap character.
-            base += 1
-
-        def f(p):
-            freqs = list(p.frequencies().values())
-            return 1.0 - scipy.stats.entropy(freqs, base=base)
-
-        return f
-
     def conservation(
         self,
         metric="inverse_shannon_uncertainty",
@@ -1553,51 +1540,88 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
             # handle empty alignment to avoid error on lookup of character sets
             return np.array([])
 
-        # Since the only currently allowed metric is
-        # inverse_shannon_uncertainty, and we already know that a valid metric
-        # was provided, we just define metric_f here. When additional metrics
-        # are supported, this will be handled differently (e.g., via a lookup
-        # or if/elif/else).
-        metric_f = self._build_inverse_shannon_uncertainty_f(gap_mode == "include")
+        dtype = self.dtype
+        def_codes = dtype._definite_codes
+        gap_codes = dtype._gap_codes
+        degen_codes = dtype._degenerate_codes
 
-        result = []
-        for p in self.iter_positions(ignore_metadata=True):
-            cons = None
-            # cast p to self.dtype for access to gap/degenerate related
-            # functionality
-            pos_seq = self.dtype(p)
+        n_pos = self.shape[1]
+        if n_pos == 0:
+            return np.array([], dtype=float)
 
-            # handle degenerate characters if present
-            if pos_seq.has_degenerates():
-                if degenerate_mode == "nan":
-                    cons = np.nan
-                else:  # degenerate_mode == 'error' is the only choice left
-                    degenerate_chars = pos_seq[pos_seq.degenerates()]
-                    raise ValueError(
-                        "Conservation is undefined for positions "
-                        "with degenerate characters. The "
-                        "following degenerate characters were "
-                        "observed: %s." % degenerate_chars
-                    )
+        # Stack sequence bytes once and count byte occurrences per column
+        # instead of allocating Sequence objects and calling entropy per site.
+        data = np.vstack([seq._bytes for seq in self._seqs])
+        counts256 = np.empty((n_pos, 256), dtype=np.int64)
+        for i in range(n_pos):
+            counts256[i] = np.bincount(data[:, i], minlength=256)
 
-            # handle gap characters if present
-            if pos_seq.has_gaps():
-                if gap_mode == "nan":
-                    cons = np.nan
-                elif gap_mode == "error":
-                    raise ValueError("Gap characters present in alignment.")
-                elif gap_mode == "ignore":
-                    pos_seq = pos_seq.degap()
-                else:  # gap_mode == 'include' is the only choice left
-                    # Recode all gap characters with pos_seq.default_gap_char.
-                    pos_seq = pos_seq.replace(pos_seq.gaps(), pos_seq.default_gap_char)
+        invalid_mask = np.ones(256, dtype=bool)
+        invalid_mask[def_codes] = False
+        invalid_mask[gap_codes] = False
+        invalid_mask[degen_codes] = False
+        has_invalid = counts256[:, invalid_mask].any(axis=1)
+        has_degen = counts256[:, degen_codes].any(axis=1)
+        has_gap = counts256[:, gap_codes].any(axis=1)
 
-            if cons is None:
-                cons = metric_f(pos_seq)
+        # Preserve left-to-right checking order: invalid bytes, then
+        # degenerates, then gaps within each position.
+        err_candidates = []
+        if has_invalid.any():
+            err_candidates.append((int(np.argmax(has_invalid)), 0))
+        if degenerate_mode == "error" and has_degen.any():
+            err_candidates.append((int(np.argmax(has_degen)), 1))
+        if gap_mode == "error" and has_gap.any():
+            err_candidates.append((int(np.argmax(has_gap)), 2))
 
-            result.append(cons)
+        if err_candidates:
+            err_idx, err_kind = min(err_candidates)
+            if err_kind == 0:
+                dtype(data[:, err_idx])
+            elif err_kind == 1:
+                pos_seq = dtype(data[:, err_idx])
+                degenerate_chars = pos_seq[pos_seq.degenerates()]
+                raise ValueError(
+                    "Conservation is undefined for positions "
+                    "with degenerate characters. The "
+                    "following degenerate characters were "
+                    "observed: %s." % degenerate_chars
+                )
+            else:
+                raise ValueError("Gap characters present in alignment.")
 
-        return np.array(result)
+        include_gaps = gap_mode == "include"
+        base = len(def_codes) + include_gaps
+        if include_gaps and gap_codes.size > 0:
+            # Insert combined gap counts at default_gap_char's ASCII-sorted
+            # position to match Sequence.frequencies() ordering.
+            default_gap_code = ord(dtype.default_gap_char)
+            gap_insert = int(np.searchsorted(def_codes, default_gap_code))
+            gap_counts = counts256[:, gap_codes].sum(axis=1, keepdims=True)
+            counts = np.hstack(
+                [
+                    counts256[:, def_codes[:gap_insert]],
+                    gap_counts,
+                    counts256[:, def_codes[gap_insert:]],
+                ]
+            )
+        else:
+            counts = counts256[:, def_codes]
+
+        result = np.full(n_pos, np.nan, dtype=float)
+        valid = np.ones(n_pos, dtype=bool)
+        if degenerate_mode == "nan":
+            valid &= ~has_degen
+        if gap_mode == "nan":
+            valid &= ~has_gap
+
+        totals = counts.sum(axis=1)
+        result[valid & (totals == 0)] = 1.0
+        calc = valid & (totals > 0)
+        if calc.any():
+            result[calc] = 1.0 - scipy.stats.entropy(counts[calc], axis=1, base=base)
+
+        return result
 
     def gap_frequencies(self, axis="sequence", relative=False):
         """Compute frequency of gap characters across an axis.
