@@ -55,6 +55,7 @@ class Embedding(SkbioObject):
         return self._ids
 
     def __init__(self, embedding, ids, **kwargs):
+        embedding = np.asarray(embedding)
         # make sure that the embedding has the same length as the sequence
         ids_len = len(ids)
         if embedding.shape[0] != ids_len:
@@ -63,7 +64,7 @@ class Embedding(SkbioObject):
                 f"same length as the ids ({ids_len})."
             )
 
-        self._embedding = np.asarray(embedding)
+        self._embedding = embedding
         self._ids = np.asarray(ids)
 
     def __str__(self):
@@ -254,6 +255,7 @@ def embed_vec_to_numpy(vectors, validate=True):
         If the vectors do not have the same length.
 
     """
+    vectors = list(vectors)
     if validate:
         subcls = [issubclass(type(ev), EmbeddingVector) for ev in vectors]
         if not all(subcls):
@@ -300,15 +302,18 @@ def embed_vec_to_distances(vectors, metric="euclidean", validate=True):
     skbio.stats.distance.DistanceMatrix
 
     """
+    vectors = list(vectors)
     data = embed_vec_to_numpy(vectors, validate=validate)
     ids = [str(ev) for ev in vectors]
     return beta_diversity(metric, data, ids)
 
 
-def embed_vec_to_ordination(vectors, validate=True):
+def embed_vec_to_ordination(vectors, validate=True, center=True):
     r"""Convert EmbeddingVector objects to an Ordination object.
 
-    A singular value decomposition (SVD) is performed on the data.
+    A singular value decomposition (SVD) is performed on the data. By default the
+    data are column-centered first, which makes this a principal component analysis
+    (PCA).
 
     Parameters
     ----------
@@ -318,20 +323,41 @@ def embed_vec_to_ordination(vectors, validate=True):
     validate : bool, optional
         If ``True``, validate that all vectors have the same length and are valid
         types.
+    center : bool, optional
+        If ``True`` (default), subtract the mean vector before the decomposition, so
+        that eigenvalues and proportions explained describe variance among objects.
+        If ``False``, decompose the raw vectors; the first axis then mostly captures
+        the mean vector.
+
+        .. versionadded:: 0.7.5
 
     Returns
     -------
     OrdinationResults
         Ordination results with objects as samples and latent variables as features.
 
+    Raises
+    ------
+    ValueError
+        If the (centered) vectors are all zero, e.g., a single vector or identical
+        vectors with ``center=True``.
+
     See Also
     --------
     skbio.stats.ordination.OrdinationResults
 
     """
+    vectors = list(vectors)
     data = embed_vec_to_numpy(vectors, validate=validate)
+    if center:
+        data = data - data.mean(axis=0)
     u, s, vh = svd(data, full_matrices=False)
     eigvals = s**2
+    if not eigvals.sum():
+        raise ValueError(
+            "Vectors have zero total variance (e.g., a single vector or identical "
+            "vectors), so proportions explained are undefined."
+        )
     short_name = "SVD"
     long_name = "Singular Value Decomposition"
     # note that we are moving half of the singular values
@@ -372,5 +398,6 @@ def embed_vec_to_dataframe(vectors, validate=True):
     pd.DataFrame
 
     """
+    vectors = list(vectors)
     data = embed_vec_to_numpy(vectors, validate=validate)
     return pd.DataFrame(data, index=[str(ev) for ev in vectors])
