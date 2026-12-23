@@ -59,8 +59,11 @@ def _walk_clades(trees, weights):
             else:
                 edge_lengths[tip_names] += length / total
 
-    # sort clades by number times observed
-    clade_counts = sorted(clade_counts.items(), key=lambda x: len(x[0]), reverse=True)
+    # sort clades by support (weighted number of times observed), such that the most
+    # supported clade comes first; ties are broken in favor of the larger clade
+    clade_counts = sorted(
+        clade_counts.items(), key=lambda x: (x[1], len(x[0])), reverse=True
+    )
 
     return clade_counts, edge_lengths
 
