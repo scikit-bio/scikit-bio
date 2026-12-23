@@ -538,8 +538,11 @@ def permanova(
     Returns
     -------
     pandas.Series
-        Results of the statistical test, including ``test statistic`` and
-        ``p-value``.
+        Results of the statistical test, including ``test statistic``,
+        ``p-value`` and ``R-squared``.
+
+        .. versionchanged:: 0.7.5
+            Added ``R-squared``.
 
     See Also
     --------
@@ -564,21 +567,16 @@ def permanova(
     5000 permutations should be performed for a confidence level of 0.01. The
     `p`-value will be ``np.nan`` if ``permutations`` is zero.
 
-    A related statistic reported by some implementations (such as
-    ``vegan::adonis2``) is the :math:`R^2` value, which describes the proportion
-    of variance in the data explained by the grouping:
+    The effect size is reported as :math:`R^2` (``R2`` in ``vegan::adonis2``), the
+    proportion of variation in the distance matrix that is explained by the grouping:
 
     .. math::
-        R^2 = \frac{{SS}_{between}}{{SS}_{total}}
+        R^2 = \frac{{SS}_{between}}{{SS}_{total}} = \frac{(g - 1)F}{(g - 1)F + (n - g)}
 
-    This is not currently computed by this function, but it may be derived from the
-    outputs using the following formula:
-
-    .. math::
-        R^2 = \frac{1}{1 + \frac{n - g}{(g - 1)F}}
-
-    where :math:`F` is the pseudo-`F` statistic, :math:`n` is the number of
-    objects, and :math:`g` is the number of groups.
+    It is 1 when all distances within groups are zero. It can be negative when the
+    distances are not Euclidean and those within groups are larger than those between
+    groups. It tends to increase with the number of groups, even if the grouping is
+    random, so it should be interpreted together with the `p`-value.
 
     PERMANOVA assesses differences in group locations (centroids) in the space
     defined by the distance matrix. Unequal within-group dispersion can affect the
@@ -662,20 +660,11 @@ def permanova(
     test statistic            18.043325
     p-value                       0.028
     number of permutations          999
+    R-squared                   0.75045
     Name: PERMANOVA results, dtype: object
 
-    To quantify the size of the difference, one can use pseudo-`F`, sample size, and
-    number of groups to calculate :math:`R^2`.
-
-    >>> f = result["test statistic"]
-    >>> n = result["sample size"]
-    >>> g = result["number of groups"]
-    >>> r_squared = (g - 1) * f / ((g - 1) * f + n - g)
-    >>> print(f"{r_squared:.2f}")
-    0.75
-
-    Therefore, habitat accounts for about 75% of the variation in the observed
-    dissimilarities between samples.
+    The :math:`R^2` value quantifies the size of the difference: habitat accounts for
+    about 75% of the variation in the observed dissimilarities between samples.
 
     Given the significant result, one may consider performing :func:`permdisp` with
     the sample distance matrix and habitat labels to assess whether communities vary
@@ -737,14 +726,8 @@ def permanova(
         # unlikely to throw here, but just in case
         try:
             stat, p_value = _skbb_permanova(distmat, grouping, permutations, seed)
-            return _build_results(
-                "PERMANOVA",
-                "pseudo-F",
-                sample_size,
-                num_groups,
-                stat,
-                p_value,
-                permutations,
+            return _build_permanova_results(
+                sample_size, num_groups, stat, p_value, permutations
             )
         except Exception as e:
             warn(
@@ -782,9 +765,25 @@ def permanova(
             test_stat_function, grouping, permutations, seed
         )
 
-    return _build_results(
+    return _build_permanova_results(
+        sample_size, num_groups, stat, p_value, permutations
+    )
+
+
+def _build_permanova_results(sample_size, num_groups, stat, p_value, permutations):
+    """Build the result Series, with R-squared as an additional last field.
+
+    R-squared is derived from the pseudo-F statistic, which every compute engine
+    returns, rather than from the sums of squares, which some do not.
+    """
+    results = _build_results(
         "PERMANOVA", "pseudo-F", sample_size, num_groups, stat, p_value, permutations
     )
+    # This equals 1 - SS_within / SS_total. Unlike the other ways to write it, it
+    # needs no special case for F = 0 or for F = inf (no within-group variation).
+    df_between, df_within = num_groups - 1, sample_size - num_groups
+    results["R-squared"] = 1.0 - df_within / (df_between * float(stat) + df_within)
+    return results
 
 
 def _compute_f_stat(
@@ -851,6 +850,6 @@ def _permanova_array_api(distmat, grouping, column, permutations, seed, ids=None
         return float((s_A / (num_groups - 1)) / (s_W / (sample_size - num_groups)))
 
     stat, p_value = _run_monte_carlo_stats(_test_stat, grouping, permutations, seed)
-    return _build_results(
-        "PERMANOVA", "pseudo-F", sample_size, num_groups, stat, p_value, permutations
+    return _build_permanova_results(
+        sample_size, num_groups, stat, p_value, permutations
     )

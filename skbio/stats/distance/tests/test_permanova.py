@@ -13,7 +13,7 @@ from unittest import TestCase, main, skipIf
 import numpy as np
 import pandas as pd
 from pandas.testing import assert_series_equal
-from scipy.spatial.distance import squareform
+from scipy.spatial.distance import pdist, squareform
 
 from skbio import DistanceMatrix
 from skbio.stats.distance import permanova
@@ -77,7 +77,7 @@ class PERMANOVATestData(TestCase):
         # Expected series index is the same across all tests.
         self.exp_index = ['method name', 'test statistic name', 'sample size',
                           'number of groups', 'test statistic', 'p-value',
-                          'number of permutations']
+                          'number of permutations', 'R-squared']
 
         # Stricter series equality testing than the default.
         self.assert_series_equal = partial(assert_series_equal,
@@ -93,7 +93,7 @@ class PERMANOVATests(PERMANOVATestData):
         # inputs. Also ensure we get the same results if we run the method
         # using a grouping vector or a data frame with equivalent groupings.
         exp = pd.Series(index=self.exp_index,
-                        data=['PERMANOVA', 'pseudo-F', 4, 2, 2.0, 0.68, 999],
+                        data=['PERMANOVA', 'pseudo-F', 4, 2, 2.0, 0.68, 999, 0.5],
                         name='PERMANOVA results')
 
         obs = permanova(self.dm_ties, self.grouping_equal, seed=42)
@@ -112,7 +112,7 @@ class PERMANOVATests(PERMANOVATestData):
 
     def test_call_no_ties(self):
         exp = pd.Series(index=self.exp_index,
-                        data=['PERMANOVA', 'pseudo-F', 4, 2, 4.4, 0.345, 999],
+                        data=['PERMANOVA', 'pseudo-F', 4, 2, 4.4, 0.345, 999, 0.6875],
                         name='PERMANOVA results')
         obs = permanova(self.dm_no_ties, self.grouping_equal, seed=42)
         # pstat can change slightly, depending on random source used
@@ -123,7 +123,7 @@ class PERMANOVATests(PERMANOVATestData):
 
     def test_call_no_permutations(self):
         exp = pd.Series(index=self.exp_index,
-                        data=['PERMANOVA', 'pseudo-F', 4, 2, 4.4, np.nan, 0],
+                        data=['PERMANOVA', 'pseudo-F', 4, 2, 4.4, np.nan, 0, 0.6875],
                         name='PERMANOVA results')
         obs = permanova(self.dm_no_ties, self.grouping_equal, permutations=0)
         self.assert_series_equal(obs, exp)
@@ -131,7 +131,8 @@ class PERMANOVATests(PERMANOVATestData):
     def test_call_unequal_group_sizes(self):
         exp = pd.Series(
             index=self.exp_index,
-            data=['PERMANOVA', 'pseudo-F', 6, 3, 0.578848, 0.655, 999],
+            data=['PERMANOVA', 'pseudo-F', 6, 3, 0.578848, 0.655, 999,
+                  0.278447],
             name='PERMANOVA results')
 
         obs = permanova(self.dm_unequal, self.grouping_unequal, seed=42)
@@ -147,6 +148,41 @@ class PERMANOVATests(PERMANOVATestData):
         # update exp accordingly for further tests
         exp.array[5] = obs.array[5]
         self.assert_series_equal(obs, exp)
+
+    def test_r_squared_matches_sums_of_squares(self):
+        # R-squared is derived from the pseudo-F, so check it against its
+        # definition, SS_between / SS_total.
+        rng = np.random.default_rng(42)
+        for sizes in (10, 10), (2, 3, 25), (1, 1, 5), (4,) * 12:
+            grouping = np.repeat(np.arange(len(sizes)), sizes)
+            points = rng.random((len(grouping), 5)) + 0.2 * grouping[:, None]
+            dm = DistanceMatrix(squareform(pdist(points)))
+            ss_total = ((points - points.mean(axis=0)) ** 2).sum()
+            ss_between = sum(
+                size * ((points[grouping == i].mean(axis=0)
+                         - points.mean(axis=0)) ** 2).sum()
+                for i, size in enumerate(sizes)
+            )
+            obs = permanova(dm, grouping, permutations=0)['R-squared']
+            self.assertAlmostEqual(obs, ss_between / ss_total, places=14)
+
+    def test_r_squared_edge_cases(self):
+        # within-group distances (w1, w2), between-group distances, R-squared
+        cases = [
+            # no variation within groups; the pseudo-F is infinite
+            ((0, 0), (1, 1, 1, 1), 1.0),
+            # SS_between is zero
+            ((1, 1), (1, 1, 0, 0), 0.0),
+            # SS_between is negative, which only non-Euclidean distances allow
+            ((1, 1), (0, 0, 0, 0), -1.0),
+            # no variation at all
+            ((0, 0), (0, 0, 0, 0), np.nan),
+        ]
+        for (w1, w2), (b1, b2, b3, b4), exp in cases:
+            dm = DistanceMatrix([w1, b1, b2, b3, b4, w2], condensed=True)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                obs = permanova(dm, self.grouping_equal, permutations=0)
+            np.testing.assert_equal(obs['R-squared'], exp)
 
     def test_call_via_series(self):
         # test https://github.com/scikit-bio/scikit-bio/issues/1877
@@ -659,6 +695,9 @@ class PermanovaArrayAPITests(TestCase, ArrayAPITestMixin):
         self.assertAlmostEqual(
             res['test statistic'], self.ref['test statistic'], places=10
         )
+        self.assertAlmostEqual(
+            res['R-squared'], self.ref['R-squared'], places=10
+        )
         self.assertAlmostEqual(res['p-value'], self.ref['p-value'], places=10)
 
     @array_backends("numpy", "jax", "torch", "cupy")
@@ -671,6 +710,9 @@ class PermanovaArrayAPITests(TestCase, ArrayAPITestMixin):
         self.assertAlmostEqual(
             res['test statistic'], self.ref['test statistic'], places=10
         )
+        self.assertAlmostEqual(
+            res['R-squared'], self.ref['R-squared'], places=10
+        )
         self.assertAlmostEqual(res['p-value'], self.ref['p-value'], places=10)
 
     @numba_code
@@ -682,6 +724,7 @@ class PermanovaArrayAPITests(TestCase, ArrayAPITestMixin):
             dm, self.grouping, permutations=99, seed=0, engine="numba"
         )
         self.assertAlmostEqual(res['test statistic'], self.ref['test statistic'])
+        self.assertAlmostEqual(res['R-squared'], self.ref['R-squared'])
         self.assertAlmostEqual(res['p-value'], self.ref['p-value'])
 
     @numba_code
@@ -698,6 +741,7 @@ class PermanovaArrayAPITests(TestCase, ArrayAPITestMixin):
         # fused kernel sums in a different order than Cython, so the statistic
         # is not expected to agree bit for bit.
         self.assertAlmostEqual(res['test statistic'], self.ref['test statistic'])
+        self.assertAlmostEqual(res['R-squared'], self.ref['R-squared'])
         self.assertAlmostEqual(res['p-value'], self.ref['p-value'])
 
     @numba_code
@@ -746,6 +790,9 @@ class PermanovaArrayAPITests(TestCase, ArrayAPITestMixin):
         )
         self.assertAlmostEqual(
             res['test statistic'], self.ref['test statistic'], places=10
+        )
+        self.assertAlmostEqual(
+            res['R-squared'], self.ref['R-squared'], places=10
         )
         self.assertAlmostEqual(res['p-value'], self.ref['p-value'], places=10)
 
