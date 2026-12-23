@@ -95,15 +95,31 @@ class OrdinationResults(SkbioObject, PlottableMixin):
             self.sample_ids = _extract_row_ids(samples)
         else:
             no_samp_ids = False
+            if len(sample_ids) != samples.shape[0]:
+                raise ValueError(
+                    f"sample_ids must contain {samples.shape[0]} IDs, "
+                    f"but {len(sample_ids)} were provided."
+                )
             self.sample_ids = sample_ids
-
         self.features = features
         if feature_ids is None and features is not None:
             self.feature_ids = _extract_row_ids(features, warn_ids=no_samp_ids)
         else:
+            if feature_ids is not None and features is not None:
+                if len(feature_ids) != features.shape[0]:
+                    raise ValueError(
+                        f"feature_ids must contain {features.shape[0]} IDs, "
+                        f"but {len(feature_ids)} were provided."
+                    )
             self.feature_ids = feature_ids
 
         self.biplot_scores = biplot_scores
+        if sample_constraints is not None:
+            if sample_constraints.shape[0] != samples.shape[0]:
+                raise ValueError(
+                    f"sample_constraints must contain {samples.shape[0]} rows, "
+                    f"but {sample_constraints.shape[0]} were provided."
+                )
         self.sample_constraints = sample_constraints
         self.constraint_ids = constraint_ids
         self.proportion_explained = proportion_explained
