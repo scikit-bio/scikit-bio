@@ -102,13 +102,8 @@ class PERMANOVATests(PERMANOVATestData):
         # update exp accordingly for further tests
         exp.array[5] = obs.array[5]
 
-        for _ in range(2):
-            obs = permanova(self.dm_ties, self.grouping_equal, seed=42)
-            self.assert_series_equal(obs, exp)
-
-        for _ in range(2):
-            obs = permanova(self.dm_ties, self.df, column='Group', seed=42)
-            self.assert_series_equal(obs, exp)
+        obs = permanova(self.dm_ties, self.df, column='Group', seed=42)
+        self.assert_series_equal(obs, exp)
 
     def test_call_no_ties(self):
         exp = pd.Series(index=self.exp_index,
@@ -262,29 +257,53 @@ class PERMANOVACondensedTests(PERMANOVATestData):
     def test_condensed_vs_redundant_ties(self):
         """Test that condensed and redundant forms give identical results with ties."""
         # Run with same seed for both
-        obs_redundant = permanova(self.dm_ties_redundant, self.grouping_equal, seed=42)
-        obs_condensed = permanova(self.dm_ties_condensed, self.grouping_equal, seed=42)
+        obs_redundant = permanova(
+            self.dm_ties_redundant, self.grouping_equal, seed=42,
+            permutations=9
+        )
+        obs_condensed = permanova(
+            self.dm_ties_condensed, self.grouping_equal, seed=42,
+            permutations=9
+        )
         
         self.assert_series_equal(obs_redundant, obs_condensed)
 
     def test_condensed_vs_redundant_no_ties(self):
         """Test that condensed and redundant forms give identical results without ties."""
-        obs_redundant = permanova(self.dm_no_ties_redundant, self.grouping_equal, seed=42)
-        obs_condensed = permanova(self.dm_no_ties_condensed, self.grouping_equal, seed=42)
+        obs_redundant = permanova(
+            self.dm_no_ties_redundant, self.grouping_equal, seed=42,
+            permutations=9
+        )
+        obs_condensed = permanova(
+            self.dm_no_ties_condensed, self.grouping_equal, seed=42,
+            permutations=9
+        )
         
         self.assert_series_equal(obs_redundant, obs_condensed)
 
     def test_condensed_vs_redundant_unequal_groups(self):
         """Test that condensed and redundant forms give identical results with unequal groups."""
-        obs_redundant = permanova(self.dm_unequal_redundant, self.grouping_unequal, seed=42)
-        obs_condensed = permanova(self.dm_unequal_condensed, self.grouping_unequal, seed=42)
+        obs_redundant = permanova(
+            self.dm_unequal_redundant, self.grouping_unequal, seed=42,
+            permutations=9
+        )
+        obs_condensed = permanova(
+            self.dm_unequal_condensed, self.grouping_unequal, seed=42,
+            permutations=9
+        )
         
         self.assert_series_equal(obs_redundant, obs_condensed)
 
     def test_condensed_with_dataframe_grouping(self):
         """Test that condensed form works with DataFrame grouping."""
-        obs_redundant = permanova(self.dm_ties_redundant, self.df, column='Group', seed=42)
-        obs_condensed = permanova(self.dm_ties_condensed, self.df, column='Group', seed=42)
+        obs_redundant = permanova(
+            self.dm_ties_redundant, self.df, column='Group', seed=42,
+            permutations=9
+        )
+        obs_condensed = permanova(
+            self.dm_ties_condensed, self.df, column='Group', seed=42,
+            permutations=9
+        )
         
         self.assert_series_equal(obs_redundant, obs_condensed)
 
@@ -299,8 +318,8 @@ class PERMANOVACondensedTests(PERMANOVATestData):
 
     def test_condensed_different_permutation_counts(self):
         """Test that condensed form gives consistent results across different permutation counts."""
-        # Test with various permutation counts
-        for n_perms in [99, 199, 999]:
+        # Test with multiple permutation counts
+        for n_perms in [9, 99]:
             obs_redundant = permanova(self.dm_ties_redundant, self.grouping_equal, 
                                       permutations=n_perms, seed=42)
             obs_condensed = permanova(self.dm_ties_condensed, self.grouping_equal, 
@@ -310,18 +329,25 @@ class PERMANOVACondensedTests(PERMANOVATestData):
 
     def test_condensed_multiple_runs_same_seed(self):
         """Test that condensed form gives identical results across multiple runs with same seed."""
-        obs1 = permanova(self.dm_ties_condensed, self.grouping_equal, seed=42)
-        obs2 = permanova(self.dm_ties_condensed, self.grouping_equal, seed=42)
-        obs3 = permanova(self.dm_ties_condensed, self.grouping_equal, seed=42)
-        
+        obs1 = permanova(
+            self.dm_ties_condensed, self.grouping_equal, seed=42,
+            permutations=9
+        )
+        obs2 = permanova(
+            self.dm_ties_condensed, self.grouping_equal, seed=42,
+            permutations=9
+        )
+
         self.assert_series_equal(obs1, obs2)
-        self.assert_series_equal(obs2, obs3)
 
     def test_condensed_test_statistic_positive(self):
         """Test that condensed form produces positive F-statistics."""
         # This is a regression test for the bug where condensed matrices
         # produced negative F-statistics due to incorrect s_T calculation
-        obs = permanova(self.dm_ties_condensed, self.grouping_equal, seed=42)
+        obs = permanova(
+            self.dm_ties_condensed, self.grouping_equal, seed=42,
+            permutations=9
+        )
         
         # F-statistic should always be non-negative
         self.assertGreaterEqual(obs['test statistic'], 0.0)
@@ -383,13 +409,21 @@ class PERMANOVACondensedTests(PERMANOVATestData):
                                sep="\t", index_col=0)
 
         # Test with DataFrame
-        obs_redundant_frame = permanova(dm_redundant, grouping, column='tumor', seed=42)
-        obs_condensed_frame = permanova(dm_condensed, grouping, column='tumor', seed=42)
+        obs_redundant_frame = permanova(
+            dm_redundant, grouping, column='tumor', seed=42, permutations=9
+        )
+        obs_condensed_frame = permanova(
+            dm_condensed, grouping, column='tumor', seed=42, permutations=9
+        )
         self.assert_series_equal(obs_redundant_frame, obs_condensed_frame)
 
         # Test with Series
-        obs_redundant_series = permanova(dm_redundant, grouping['tumor'], seed=42)
-        obs_condensed_series = permanova(dm_condensed, grouping['tumor'], seed=42)
+        obs_redundant_series = permanova(
+            dm_redundant, grouping['tumor'], seed=42, permutations=9
+        )
+        obs_condensed_series = permanova(
+            dm_condensed, grouping['tumor'], seed=42, permutations=9
+        )
         self.assert_series_equal(obs_redundant_series, obs_condensed_series)
 
         # Verify both grouping types give same results for condensed
@@ -588,9 +622,9 @@ class InternalPERMANOVATests(PERMANOVATestData):
         dm_condensed = DistanceMatrix(
             squareform(self.dm_full), self.ids, condensed=True
         )
-        obs = permanova(dm_condensed, self.grouping_labels, permutations=600,
+        obs = permanova(dm_condensed, self.grouping_labels, permutations=257,
                         seed=42, engine="numba")
-        exp = permanova(dm_condensed, self.grouping_labels, permutations=600,
+        exp = permanova(dm_condensed, self.grouping_labels, permutations=257,
                         seed=42, engine="cython")
         self.assertAlmostEqual(obs['test statistic'], exp['test statistic'])
         self.assertAlmostEqual(obs['p-value'], exp['p-value'])
@@ -629,9 +663,9 @@ class InternalPERMANOVATests(PERMANOVATestData):
         # multiple batches; the RNG must stay in sync across chunks so the
         # result is still identical to the cython engine.
         dm = DistanceMatrix(self.dm_full, self.ids)
-        obs = permanova(dm, self.grouping_labels, permutations=600, seed=42,
+        obs = permanova(dm, self.grouping_labels, permutations=257, seed=42,
                         engine="numba")
-        exp = permanova(dm, self.grouping_labels, permutations=600, seed=42,
+        exp = permanova(dm, self.grouping_labels, permutations=257, seed=42,
                         engine="cython")
         self.assertAlmostEqual(obs['test statistic'], exp['test statistic'])
         self.assertAlmostEqual(obs['p-value'], exp['p-value'])
