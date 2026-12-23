@@ -19,6 +19,7 @@ from skbio.sequence.distance import (
     _char_hash,
     _char_freqs,
     _check_gamma,
+    _check_freqs,
 )
 import skbio.sequence.distance as sk_seqdist
 
@@ -155,8 +156,11 @@ def align_dists(
     site_mat = None if alphabet is None else valid[seqs]
 
     # Get character frequencies from the entire alignment.
-    if getattr(func, "_has_freqs", None) is True and "freqs" not in kwargs:
-        kwargs["freqs"] = _char_freqs(seqs, valid)
+    if getattr(func, "_has_freqs", None) is True:
+        if kwargs.get("freqs") is None:
+            kwargs["freqs"] = _char_freqs(seqs, valid)
+        else:
+            kwargs["freqs"] = _check_freqs(kwargs["freqs"])
 
     # validate gamma if present
     if getattr(func, "_has_gamma", None) is True and "gamma" in kwargs:

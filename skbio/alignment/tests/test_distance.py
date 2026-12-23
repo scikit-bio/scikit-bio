@@ -529,6 +529,20 @@ class AlignDistsTests(TestCase):
         with self.assertRaises(ValueError):
             align_dists(self.msa1, "tn93", gamma=0.0)
 
+    def test_align_dists_freqs_input(self):
+        """User-provided frequencies are handled as in the sequence metrics."""
+        for metric in ("f81", "f84", "tn93"):
+            exp = align_dists(self.msa_nucl, metric, freqs=np.full(4, 0.25))
+            obs = align_dists(self.msa_nucl, metric, freqs=[0.25] * 4)
+            npt.assert_array_almost_equal(obs.data, exp.data)
+
+            exp = align_dists(self.msa_nucl, metric)
+            obs = align_dists(self.msa_nucl, metric, freqs=None)
+            npt.assert_array_almost_equal(obs.data, exp.data)
+
+            with self.assertRaises(ValueError):
+                align_dists(self.msa_nucl, metric, freqs=[1, 1, 1, 1])
+
     def test_align_dists_logdet(self):
         """LogDet distance."""
         obs = align_dists(self.msa_nucl, "logdet")
