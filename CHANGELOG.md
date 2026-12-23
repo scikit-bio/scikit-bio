@@ -45,6 +45,8 @@
 
 ### Bug Fixes
 
+* `skbio.diversity.alpha.lladser_pe` now honours its `seed` argument. It seeded the shuffle of the sample but not the Poisson-process draws behind the estimate, so repeated calls with the same counts and the same seed returned different values. The seeded generator is now passed to `_lladser_point_estimates`, as `lladser_ci` already did for its own estimator.
+
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
 

@@ -57,7 +57,7 @@ def lladser_pe(counts, r=10, seed=None):
     rng.shuffle(sample)
 
     try:
-        pe = list(_lladser_point_estimates(sample, r))[-1][0]
+        pe = list(_lladser_point_estimates(sample, r, rng))[-1][0]
     except IndexError:
         pe = np.nan
 
