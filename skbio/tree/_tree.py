@@ -215,6 +215,7 @@ class TreeNode(SkbioObject):
         "_tip_cache",
         "_non_tip_cache",
         "_registered_caches",
+        "_write_method",
     }
 
     def _copy(self, deep, memo):
@@ -225,9 +226,6 @@ class TreeNode(SkbioObject):
         exclude_attrs = self._exclude_from_copy
         if hasattr((root := self.root()), "_registered_caches"):
             exclude_attrs = exclude_attrs | root._registered_caches
-
-        # exclude dynamically generated methods
-        exclude_attrs = exclude_attrs | {"_write_method"}
 
         # tree node class (default is TreeNode)
         # this is _possibly_ dangerous, we're assuming the node to copy is
@@ -2422,10 +2420,9 @@ class TreeNode(SkbioObject):
             .. versionadded:: 0.6.2
 
         exclude_attrs : set, optional
-            Node attributes that should not be copied. If None (default), the caches
-            will be excluded. This parameter keeps a memo during recursive copying for
-            efficiency. It should not be customized by the user unless absolutely
-            needed.
+            Additional node attributes to exclude from copying. Structural
+            attributes, caches, and dynamically generated methods are always
+            excluded.
 
             .. versionadded:: 0.6.3
 
@@ -2438,6 +2435,12 @@ class TreeNode(SkbioObject):
 
                 Node attributes other than name and length will also be copied.
 
+            .. versionchanged:: 0.7.5
+
+                No longer limited by Python's recursion limit; preserves custom
+                branch attributes across flipped branches and redirects
+                references to other nodes within the copied tree.
+
         See Also
         --------
         copy
@@ -2445,15 +2448,17 @@ class TreeNode(SkbioObject):
 
         Notes
         -----
-        This method recursively walks a tree from a given node in an unrooted style
+        This method iteratively walks a tree from a given node in an unrooted style
         (i.e., directions of branches are not assumed), and copies each node it
         visits, such that the copy of the given node becomes the root node of a new
         tree and the copies of all other nodes are re-positioned accordingly, whereas
         the topology of the new tree will be identical to the existing one.
 
-        Nodes attributes except for caches will be copied to the new tree. Attributes
-        in ``branch_attrs`` will be transferred to the node at the other end of a
-        branch if the branch is flipped in the new tree.
+        Node attributes except for caches and dynamically generated methods will be
+        copied to the new tree. Attributes in ``branch_attrs`` will be transferred to
+        the node at the other end of a branch if the branch is flipped in the new tree.
+        As in :meth:`copy`, attributes referencing other nodes within the copied tree
+        are redirected to the corresponding nodes in the copy.
 
         Examples
         --------
@@ -2465,64 +2470,88 @@ class TreeNode(SkbioObject):
         <BLANKLINE>
 
         """
-        # determine copy mode
-        _copy = deepcopy if deep else copy
-
         # determine node attributes to exclude
+        base_exclude = self._exclude_from_copy
+        if hasattr((root := self.root()), "_registered_caches"):
+            base_exclude = base_exclude | root._registered_caches
         if exclude_attrs is None:
-            exclude_attrs = self._exclude_from_copy
-            if hasattr((root := self.root()), "_registered_caches"):
-                exclude_attrs = exclude_attrs | root._registered_caches
-
-        # identify neighbors (adjacent nodes) of self, excluding the incoming node
-        neighbors = self.neighbors(ignore=parent)
-
-        # recursively copy each neighbor; they will become outgoing nodes (children)
-        children = [
-            c.unrooted_copy(
-                parent=self,
-                branch_attrs=branch_attrs,
-                root_name=root_name,
-                deep=deep,
-                exclude_attrs=exclude_attrs,
-            )
-            for c in neighbors
-        ]
-
-        # identify node from which branch attributes should be transferred
-        # 1. starting point (becomes root)
-        if parent is None:
-            other = None
-        # 2. walk up (parent becomes child)
-        elif parent.parent is self:
-            other = parent
-        # 3. walk down (retain the same order)
+            exclude_attrs = base_exclude
         else:
-            other = self
+            exclude_attrs = base_exclude | set(exclude_attrs)
 
-        # create a new node and attach children to it, see also `copy`
-        attrs = {
-            x: (
-                (None if other is None else getattr(other, x))
-                if x in branch_attrs
-                else getattr(self, x)
-            )
-            for x in ("name", "length", "support")
-        }
-        result = self.__class__(**attrs, children=children)
+        branch_attrs = set(branch_attrs)
+        treenode = self.__class__
 
-        # transfer attributes to the new node, see also `copy`
-        for key in self.__dict__:
-            if key not in exclude_attrs:
-                source = other if key in branch_attrs else self
-                if source is not None and key in source.__dict__:
-                    result.__dict__[key] = _copy(source.__dict__[key])
+        def _make_node(node, other, new_parent):
+            attrs = {
+                x: (
+                    (None if other is None else getattr(other, x))
+                    if x in branch_attrs
+                    else getattr(node, x)
+                )
+                for x in ("name", "length", "support")
+            }
+            return treenode(**attrs, parent=new_parent)
 
-        # name the new root
-        if root_name and parent is None and result.name is None:
-            result.name = root_name
+        # identify branch-attribute source for the starting node
+        if parent is None:
+            root_other = None
+        elif parent.parent is self:
+            root_other = parent
+        else:
+            root_other = self
 
-        return result
+        new_root = _make_node(self, root_other, None)
+        if root_name and parent is None and new_root.name is None:
+            new_root.name = root_name
+
+        # First pass: iteratively build the rerooted tree structure (built-in
+        # attributes only) and record each (old_node, branch_source, new_node)
+        # triple so every node exists before custom attributes are copied.
+        node_records = [(self, root_other, new_root)]
+        stack = [(self, parent, new_root)]
+
+        while stack:
+            old_node, incoming, new_node = stack.pop()
+            for neighbor in old_node.neighbors(ignore=incoming):
+                other = old_node if old_node.parent is neighbor else neighbor
+                new_child = _make_node(neighbor, other, new_node)
+                new_node.children.append(new_child)
+                node_records.append((neighbor, other, new_child))
+                stack.append((neighbor, old_node, new_child))
+
+        # Second pass: copy custom node and branch attributes, redirecting
+        # references to nodes within the copied tree (matching `_copy`).
+        if deep:
+            memo = {id(old_node): new_node for old_node, _, new_node in node_records}
+
+            def _copy_val(val):
+                return deepcopy(val, memo)
+        else:
+            node_map = None
+
+            def _copy_val(val):
+                nonlocal node_map
+                if isinstance(val, TreeNode):
+                    if node_map is None:
+                        node_map = {
+                            id(old_node): new_node
+                            for old_node, _, new_node in node_records
+                        }
+                    if id(val) in node_map:
+                        return node_map[id(val)]
+                return copy(val)
+
+        for old_node, other, new_node in node_records:
+            for key, val in old_node.__dict__.items():
+                if key not in exclude_attrs and key not in branch_attrs:
+                    new_node.__dict__[key] = _copy_val(val)
+            if other is not None:
+                for key, val in other.__dict__.items():
+                    if key not in exclude_attrs and key in branch_attrs:
+                        new_node.__dict__[key] = _copy_val(val)
+
+        return new_root
 
     def unrooted_move(
         self,
