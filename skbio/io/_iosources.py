@@ -9,9 +9,10 @@
 import io
 import gzip
 import bz2
+from contextlib import ExitStack
 from pathlib import Path
 from itertools import chain
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, SpooledTemporaryFile
 
 
 from skbio.io import IOSourceError
@@ -106,9 +107,18 @@ class HTTPSource(IOSource):
     def get_reader(self):
         import requests  # type: ignore[import-untyped]
 
-        req = requests.get(self.file)
-        req.raise_for_status()
-        return io.BufferedReader(io.BytesIO(req.content))
+        # Format sniffers need to rewind the response. Keep small downloads
+        # in memory and spill larger ones to disk.
+        with ExitStack() as stack:
+            spool = stack.enter_context(SpooledTemporaryFile(max_size=1024 * 1024))
+            with requests.get(self.file, stream=True) as req:
+                req.raise_for_status()
+                for chunk in req.iter_content(chunk_size=64 * 1024):
+                    spool.write(chunk)
+            spool.seek(0)
+            reader = io.BufferedReader(spool)
+            stack.pop_all()  # The reader now owns the temporary file.
+            return reader
 
 
 class BytesIOSource(IOSource):

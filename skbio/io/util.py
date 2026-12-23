@@ -118,6 +118,11 @@ def open(
     | :func:`tempfile.NamedTemporaryFile`  | True   | True    | Binary    |
     +--------------------------------------+--------+---------+-----------+
 
+    .. note:: For HTTP and HTTPS URLs, the download finishes before the file
+       handle is returned so that format detection can rewind it. Downloads
+       larger than 1 MiB use a temporary file that is removed when the handle
+       is closed.
+
     .. note:: When reading a list of unicode (str) lines, the input for
        `newline` is used to determine the number of lines in the resulting file
        handle, not the number of elements in the list. This is to allow
