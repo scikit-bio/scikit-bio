@@ -689,8 +689,25 @@ class GrammaredSequence(Sequence, metaclass=GrammaredSequenceMeta):
             copy=copy,
         )
 
+        self._cached_counts = None
         if validate:
             self._validate()
+
+    def _can_cache_counts(self):
+        # A 128-bin histogram takes 1 KiB on 64-bit systems. Avoid retaining
+        # one per short sequence or caching data in a mutable external buffer.
+        return self._bytes.size >= 64 * 1024 and (
+            self._owns_bytes or isinstance(self._bytes.base, bytes)
+        )
+
+    def _byte_counts(self):
+        """Count ASCII characters, reusing the histogram from validation."""
+        if self._cached_counts is not None:
+            return self._cached_counts
+        counts = np.bincount(self._bytes, minlength=self._num_ascii_codes)
+        if self._can_cache_counts():
+            self._cached_counts = counts
+        return counts
 
     def _validate(self):
         # This is the fastest way that we have found to identify the
@@ -700,10 +717,7 @@ class GrammaredSequence(Sequence, metaclass=GrammaredSequenceMeta):
         # The result is a vector which will propagate counts of invalid
         # numbers and remove counts of valid numbers, so that we need only
         # see if the array is empty to determine validity.
-        invalid_characters = (
-            np.bincount(self._bytes, minlength=self._num_ascii_codes)
-            * self._validation_mask
-        )
+        invalid_characters = self._byte_counts() * self._validation_mask
         if np.any(invalid_characters):
             bad = list(np.where(invalid_characters > 0)[0].astype(np.uint8).view("|S1"))
             raise ValueError(
@@ -763,8 +777,8 @@ class GrammaredSequence(Sequence, metaclass=GrammaredSequenceMeta):
         True
 
         """
-        # TODO use count, there aren't that many gap chars
-        # TODO: cache results
+        if self._cached_counts is not None:
+            return bool(self._cached_counts[self._gap_codes].any())
         return bool(self.gaps().any())
 
     def degenerates(self):
@@ -818,8 +832,8 @@ class GrammaredSequence(Sequence, metaclass=GrammaredSequenceMeta):
         True
 
         """
-        # TODO use bincount!
-        # TODO: cache results
+        if self._cached_counts is not None:
+            return bool(self._cached_counts[self._degenerate_codes].any())
         return bool(self.degenerates().any())
 
     def definites(self):
@@ -905,7 +919,8 @@ class GrammaredSequence(Sequence, metaclass=GrammaredSequenceMeta):
         True
 
         """
-        # TODO: cache results
+        if self._cached_counts is not None:
+            return bool(self._cached_counts[self._definite_codes].any())
         return bool(self.definites().any())
 
     def has_nondegenerates(self):
@@ -1241,6 +1256,9 @@ class GrammaredSequence(Sequence, metaclass=GrammaredSequenceMeta):
     @overrides(Sequence)
     def _repr_stats(self):
         """Define custom statistics to display in the sequence's repr."""
+        # With validate=False, count once here for all the statistics below.
+        if self._cached_counts is None and self._can_cache_counts():
+            self._byte_counts()
         stats = super(GrammaredSequence, self)._repr_stats()
         stats.append(("has gaps", "%r" % self.has_gaps()))
         stats.append(("has degenerates", "%r" % self.has_degenerates()))

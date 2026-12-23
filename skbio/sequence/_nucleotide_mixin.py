@@ -263,9 +263,8 @@ class NucleotideMixin(metaclass=ABCMeta):
         """Calculate the relative frequency of G's and C's in the sequence.
 
         This includes G, C, and S characters. This is equivalent to calling
-        ``gc_frequency(relative=True)``. Note that the sequence will be
-        degapped before the operation, so gap characters will not be included
-        when calculating the length of the sequence.
+        ``gc_frequency(relative=True)``. The sequence length excludes gap
+        characters.
 
         Returns
         -------
@@ -312,12 +311,9 @@ class NucleotideMixin(metaclass=ABCMeta):
         Parameters
         ----------
         relative : bool, optional
-            If False return the frequency of G, C, and S characters (ie the
-            count). If True return the relative frequency, ie the proportion
-            of G, C, and S characters in the sequence. In this case the
-            sequence will also be degapped before the operation, so gap
-            characters will not be included when calculating the length of the
-            sequence.
+            If False, return the count of G, C, and S characters. If True,
+            divide this count by the number of non-gap characters. Return
+            zero if the sequence is empty or contains only gaps.
 
         Returns
         -------
@@ -352,12 +348,12 @@ class NucleotideMixin(metaclass=ABCMeta):
         0
 
         """
-        counts = np.bincount(self._bytes, minlength=self._num_ascii_codes)
+        counts = self._byte_counts()
         gc = counts[self._gc_codes].sum()
         if relative:
-            seq = self.degap()
-            if len(seq) != 0:
-                gc /= len(seq)
+            length = len(self) - counts[self._gap_codes].sum()
+            if length:
+                gc /= length
         return gc
 
 

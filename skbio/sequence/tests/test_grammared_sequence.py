@@ -13,7 +13,7 @@ import numpy as np
 import numpy.testing as npt
 import pandas as pd
 
-from skbio.sequence import DNA, RNA, GrammaredSequence
+from skbio.sequence import DNA, RNA, Protein, GrammaredSequence
 from skbio.util import classproperty
 from skbio.util import assert_data_frame_almost_equal
 from skbio.metadata import IntervalMetadata
@@ -907,6 +907,38 @@ class TestGrammaredSequence(TestCase):
         self.assertIn('has definites: True', obs)
         self.assertIn('...', obs)
         self.assertTrue(obs.endswith('300 A'))
+
+    def test_repr_long_sequences(self):
+        for cls, pattern in (
+            (ExampleGrammaredSequence, "AX-."),
+            (DNA, "AS-."),
+            (RNA, "UCGN"),
+            (DNA, "-.-."),
+            (Protein, "AX-*"),
+            (Protein, "AAAA"),
+        ):
+            # Repeating the pattern only changes the length statistic.
+            expected = cls(pattern)._repr_stats()[1:]
+            for validate in (True, False):
+                with self.subTest(cls=cls, pattern=pattern, validate=validate):
+                    seq = cls(pattern * 16384, validate=validate)
+                    initial = seq._cached_counts
+                    self.assertEqual(initial is not None, validate)
+                    displayed = repr(seq)
+                    for label, value in expected:
+                        self.assertIn(f"{label}: {value}", displayed)
+                    counts = seq._cached_counts
+                    self.assertIsNotNone(counts)
+                    if validate:
+                        self.assertIs(counts, initial)
+                    self.assertEqual(repr(seq), displayed)
+                    self.assertIs(seq._cached_counts, counts)
+
+    def test_repr_uncached_sequences(self):
+        data = np.full(65536, ord("A"), dtype=np.uint8)
+        for seq in (DNA("ACGT"), DNA(data, copy=False)):
+            repr(seq)
+            self.assertIsNone(seq._cached_counts)
 
     def test_to_definites(self):
         seq = ExampleGrammaredSequence("ABCQXYZ")

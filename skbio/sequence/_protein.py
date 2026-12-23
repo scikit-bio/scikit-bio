@@ -185,7 +185,7 @@ class Protein(GrammaredSequence):
     def _stop_codes(cls):
         if cls.__stop_codes is None:
             stops = cls.stop_chars
-            cls.__stop_codes = np.asarray([ord(s) for s in stops])
+            cls.__stop_codes = np.asarray([ord(s) for s in stops], dtype=int)
         return cls.__stop_codes
 
     @classproperty
@@ -290,6 +290,8 @@ class Protein(GrammaredSequence):
         True
 
         """
+        if self._cached_counts is not None:
+            return bool(self._cached_counts[self._stop_codes].any())
         return bool(self.stops().any())
 
     @overrides(GrammaredSequence)
