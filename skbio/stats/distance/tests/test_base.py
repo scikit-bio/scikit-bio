@@ -7,6 +7,7 @@
 # ----------------------------------------------------------------------------
 
 import io
+import tempfile
 from unittest import TestCase, main, skipUnless
 
 import numpy as np
@@ -2367,6 +2368,93 @@ class DistanceMatrixTests(DistanceMatrixTestBase, TestCase):
 
     def setUp(self):
         super(DistanceMatrixTests, self).setUp()
+
+    def test_init_preserves_fortran_contiguous_array(self):
+        data = np.asfortranarray(self.dm_3x3_data)
+
+        obs = DistanceMatrix(data, ["a", "b", "c"])
+
+        self.assertTrue(np.shares_memory(data, obs.data))
+        npt.assert_array_equal(obs.data, data)
+
+    def test_init_preserves_strided_array(self):
+        backing = np.empty((3, 6), dtype=float)
+        data = backing[:, ::2]
+        data[:] = self.dm_3x3_data
+
+        self.assertFalse(data.flags.c_contiguous)
+        self.assertFalse(data.flags.f_contiguous)
+
+        obs = DistanceMatrix(data, ["a", "b", "c"])
+
+        self.assertTrue(np.shares_memory(data, obs.data))
+        npt.assert_array_equal(obs.data, data)
+
+    def test_init_handles_readonly_fortran_array(self):
+        data = np.asfortranarray(self.dm_3x3_data)
+        data.setflags(write=False)
+
+        obs = DistanceMatrix(data, ["a", "b", "c"])
+
+        self.assertFalse(np.shares_memory(data, obs.data))
+        self.assertTrue(obs.data.flags.c_contiguous)
+        self.assertTrue(obs.data.flags.writeable)
+        npt.assert_array_equal(obs.data, data)
+
+    def test_init_preserves_memory_mapped_array(self):
+        with tempfile.TemporaryFile() as file:
+            data = np.memmap(
+                file, dtype=np.float64, mode="w+", shape=(3, 3)
+            )
+            data[:] = self.dm_3x3_data
+
+            obs = DistanceMatrix(data, ["a", "b", "c"])
+
+            self.assertTrue(np.shares_memory(data, obs.data))
+            npt.assert_array_equal(obs.data, data)
+
+            obs.data[0, 1] = 7.0
+            self.assertEqual(data[0, 1], 7.0)
+
+            del obs
+            del data
+
+    def test_filter_preserves_values_from_strided_input(self):
+        backing = np.empty((3, 6), dtype=float)
+        data = backing[:, ::2]
+        data[:] = self.dm_3x3_data
+
+        dm = DistanceMatrix(data, ["a", "b", "c"])
+        observed = dm.filter(["a", "c"])
+        expected = DistanceMatrix(
+            self.dm_3x3_data, ["a", "b", "c"]
+        ).filter(["a", "c"])
+
+        self.assertFalse(dm.data.flags.c_contiguous)
+        npt.assert_array_equal(observed.data, expected.data)
+        self.assertEqual(observed.ids, expected.ids)
+
+    def test_permute_preserves_strided_input(self):
+        backing = np.empty((3, 6), dtype=float)
+        data = backing[:, ::2]
+        data[:] = self.dm_3x3_data
+
+        original = data.copy()
+        dm = DistanceMatrix(data, self.dm_3x3.ids)
+
+        self.assertTrue(np.shares_memory(data, dm.data))
+        self.assertFalse(dm.data.flags.c_contiguous)
+
+        expected = self.dm_3x3.permute(seed=3)
+        observed = dm.permute(seed=3)
+        npt.assert_array_equal(observed.data, expected.data)
+
+        expected_condensed = self.dm_3x3.permute(condensed=True, seed=3)
+        observed_condensed = dm.permute(condensed=True, seed=3)
+        npt.assert_array_equal(observed_condensed, expected_condensed)
+
+        # Permutation must not modify the original strided input.
+        npt.assert_array_equal(data, original)
 
 
 class PairwiseMatrixArrayAPITests(TestCase, ArrayAPITestMixin):

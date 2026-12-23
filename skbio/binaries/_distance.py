@@ -158,6 +158,13 @@ def permanova(
             grouping_data = grouping
         else:
             grouping_data = grouping.astype(np.uint32)
+        # The binary API receives a raw pointer and assumes C-order layout.
+        # Normalize non-contiguous input at this boundary.
+        if not distance_matrix_data.flags.c_contiguous:
+            distance_matrix_data = np.asarray(
+                distance_matrix_data, order="C"
+            )
+
         # ready to call the C functions
         dll = _get_skbb_dll()
         i_mdim = ctypes.c_uint(distance_matrix_shape0)

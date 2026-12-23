@@ -775,8 +775,20 @@ def permanova(
             seed,
         )
     else:
+        distance_matrix_data = distmat.data
+        if not distance_matrix_data.flags.c_contiguous:
+            distance_matrix_data = np.asarray(
+                distance_matrix_data, order="C"
+            )
+
         test_stat_function = partial(
-            _compute_f_stat, sample_size, num_groups, distmat, group_sizes, s_T
+            _compute_f_stat,
+            sample_size,
+            num_groups,
+            distmat._flags["CONDENSED"],
+            distance_matrix_data,
+            group_sizes,
+            s_T,
         )
         stat, p_value = _run_monte_carlo_stats(
             test_stat_function, grouping, permutations, seed
@@ -788,7 +800,8 @@ def permanova(
 
 
 def _compute_f_stat(
-    sample_size, num_groups, distance_matrix, group_sizes, s_T, grouping
+    sample_size, num_groups, condensed, distance_matrix_data,
+    group_sizes, s_T, grouping
 ):
     """Compute PERMANOVA pseudo-F statistic.
 
@@ -798,12 +811,14 @@ def _compute_f_stat(
     matrices.
     """
     # Calculate s_W for each group, accounting for different group sizes.
-    if distance_matrix._flags["CONDENSED"]:
+    if condensed:
         s_W = permanova_f_stat_sW_condensed_cy(
-            distance_matrix.data, group_sizes, grouping
+            distance_matrix_data, group_sizes, grouping
         )
     else:
-        s_W = permanova_f_stat_sW_cy(distance_matrix.data, group_sizes, grouping)
+        s_W = permanova_f_stat_sW_cy(
+            distance_matrix_data, group_sizes, grouping
+        )
 
     s_A = s_T - s_W
     return (s_A / (num_groups - 1)) / (s_W / (sample_size - num_groups))

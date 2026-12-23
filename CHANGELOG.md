@@ -46,6 +46,7 @@
 ### Bug Fixes
 
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
+* `DistanceMatrix` now preserves writable non-C-contiguous NumPy arrays instead of copying them during construction. Operations requiring C-contiguous buffers normalize their inputs at the relevant boundary, while in-place centering and PCoA preserve updates to the original array ([#2781](https://github.com/scikit-bio/scikit-bio/issues/2781)).
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
 
 ### Performance enhancements

@@ -222,6 +222,11 @@ def center_distance_matrix(distance_matrix, inplace=False, engine=None):
         :ref:`compute_engines` for details.
 
     """
+    if inplace and not distance_matrix.flags.writeable:
+        raise ValueError(
+            "Cannot center a read-only distance matrix in-place."
+        )
+
     engine = _resolve_engine(engine, ("cython", "numba"))
 
     if engine == "numba":
@@ -229,9 +234,17 @@ def center_distance_matrix(distance_matrix, inplace=False, engine=None):
     else:
         center = center_distance_matrix_cy
 
-    if not distance_matrix.flags.c_contiguous:
-        # the centering kernels require c_contiguous, so make a copy
-        distance_matrix = np.asarray(distance_matrix, order="C")
+    if not distance_matrix.flags.c_contiguous or not distance_matrix.flags.writeable:
+        # The centering kernels require C-contiguous arrays. For in-place
+        # centering, copy the result back to the original array so that
+        # non-C-contiguous inputs are modified as documented.
+        if inplace:
+            centered = np.array(distance_matrix, order="C", copy=True)
+            center(centered, centered)
+            np.copyto(distance_matrix, centered)
+            return distance_matrix
+
+        distance_matrix = np.array(distance_matrix, order="C", copy=True)
 
     if inplace:
         center(distance_matrix, distance_matrix)

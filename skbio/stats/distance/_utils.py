@@ -55,10 +55,9 @@ def is_symmetric_and_hollow(mat):
         return is_symmetric, is_hollow
 
     # is_symmetric_and_hollow_cy is optimized
-    # for the common cas of c_contiguous.
-    # For all other cases, make a copy.
-    if not mat.flags.c_contiguous:
-        mat = np.asarray(mat, order="C")
+    # for C-contiguous input. Copy non-contiguous or read-only arrays.
+    if not mat.flags.c_contiguous or not mat.flags.writeable:
+        mat = np.array(mat, order="C")
 
     return is_symmetric_and_hollow_cy(mat, mat.shape[0] >= _PARALLEL_MIN_N)
 

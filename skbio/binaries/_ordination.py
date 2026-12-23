@@ -156,6 +156,28 @@ def pcoa_fsvd(
             raise TypeError("distance_matrix not square")
         if dimensions > distance_matrix_shape0:
             raise ValueError("dimensions cannot be larger than matrix size")
+
+        if inplace and not distance_matrix_data.flags.writeable:
+            raise ValueError(
+                "Cannot perform an in-place PCoA on a read-only distance matrix."
+            )
+
+        # The binary API assumes a writable, C-contiguous buffer when
+        # accessing the matrix through a raw pointer.
+        original_distance_matrix_data = distance_matrix_data
+        copy_back = (
+            inplace
+            and distance_matrix_data.flags.writeable
+            and not distance_matrix_data.flags.c_contiguous
+        )
+        if (
+            not distance_matrix_data.flags.c_contiguous
+            or not distance_matrix_data.flags.writeable
+        ):
+            distance_matrix_data = np.array(
+                distance_matrix_data, order="C", copy=True
+            )
+
         # create output buffers
         eigenvalues = np.ndarray(shape=(dimensions,), dtype=distance_matrix_data.dtype)
         proportion_explained = np.ndarray(
@@ -195,6 +217,12 @@ def pcoa_fsvd(
                 )
         else:
             raise TypeError("distance_matrix type must be either float32 or float64")
+
+        # Preserve inplace semantics when a writable non-C-contiguous input
+        # required a temporary C-contiguous buffer.
+        if copy_back:
+            np.copyto(original_distance_matrix_data, distance_matrix_data)
+
         # if we got here, everything went well
         return eigenvalues, samples, proportion_explained
     else:  # pragma: no cover
