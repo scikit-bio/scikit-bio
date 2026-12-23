@@ -47,6 +47,7 @@
 
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
+* Fixed `mantel`, `permanova`, `permdisp` and `anosim` missing permutations that tie with the observed statistic because of floating-point roundoff, which made p-values too small on small or tied data and let `permanova` return different p-values for the same seed ([#810](https://github.com/scikit-bio/scikit-bio/issues/810), [#2806](https://github.com/scikit-bio/scikit-bio/pull/2806)).
 
 ### Performance enhancements
 

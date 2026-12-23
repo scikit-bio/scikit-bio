@@ -18,6 +18,7 @@ import numpy as np
 from ._base import (
     _preprocess_input_sng,
     _run_monte_carlo_stats,
+    _permutation_p_value,
     _build_results,
     DistanceMatrix,
 )
@@ -452,7 +453,7 @@ if NUMBA_AVAILABLE:
         stat = f_stats[0]
         if permutations == 0:
             return stat, np.nan
-        p_value = (1.0 + np.sum(f_stats[1:] >= stat)) / (1.0 + permutations)
+        p_value = _permutation_p_value(f_stats[1:], stat)
         return stat, p_value
 
 
@@ -501,6 +502,10 @@ def permanova(
 
     .. math::
         p = \frac{1 + \text{no. of } F^{\pi} \geq F}{1 + \text{no. of permutations}}
+
+    .. versionchanged:: 0.7.5
+        Permuted statistics equal to the observed one within roundoff now count
+        as ties, so p-values on tied data can be larger than before.
 
     Parameters
     ----------

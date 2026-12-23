@@ -32,6 +32,7 @@ import math
 
 import numpy as np
 
+from ._base import _permutation_p_value
 from ._gpu import _get_gpu_rng, _get_kernel
 
 # The same guard as in _permdisp.py, which imports this module.
@@ -497,7 +498,7 @@ def _assemble_stat_p(stats, permutations):
     stat = float(stats[0])
     if permutations == 0:
         return stat, np.nan
-    p_value = (1.0 + np.sum(stats[1:] >= stats[0])) / (1.0 + permutations)
+    p_value = _permutation_p_value(stats[1:], stats[0])
     return stat, float(p_value)
 
 

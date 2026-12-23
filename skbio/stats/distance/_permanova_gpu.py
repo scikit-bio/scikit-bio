@@ -34,6 +34,7 @@ both, the kernel runs in place. NVIDIA is unaffected.
 import numpy as np
 
 from skbio.util._array import _get_backend_name
+from ._base import _permutation_p_value
 from ._gpu import _TPB, _numba_gpu_module_for, _get_gpu_rng, _get_kernel
 
 _kernels = {}  # backend name -> compiled kernel (built on first use)
@@ -136,7 +137,7 @@ def _assemble_fp(s_W, s_T, sample_size, num_groups, permutations):
     f = ((s_T - s_W) / (ng - 1)) / (s_W / (n - ng))
     obs = float(f[0])
     if permutations > 0:
-        p_value = ((f[1:] >= f[0]).sum() + 1) / (permutations + 1)
+        p_value = _permutation_p_value(f[1:], f[0])
     else:
         p_value = np.nan
     return obs, float(p_value)

@@ -2558,6 +2558,22 @@ def _df_to_vector(ids: Sequence, df: pd.DataFrame, column: str) -> list:
     return grouping.tolist()
 
 
+def _permutation_p_value(
+    perm_stats: NDArray, stat: float, alternative: str = "greater"
+) -> float:
+    """Compute the p-value of a permutation test, counting ties within roundoff."""
+    if alternative == "two-sided":
+        perm_stats, stat = np.absolute(perm_stats), np.absolute(stat)
+    elif alternative == "less":
+        perm_stats, stat = -perm_stats, -stat
+    # Equal statistics can differ by roundoff when summed in another order. Both
+    # tolerances are well above that, and 1e-8 is close to vegan's 1.5e-8.
+    tol = 1e-5 if perm_stats.dtype == np.float32 else 1e-8
+    ties = np.isclose(perm_stats, stat, rtol=tol, atol=tol)
+    count = ((perm_stats >= stat) | ties).sum()
+    return (count + 1) / (perm_stats.size + 1)
+
+
 def _run_monte_carlo_stats(
     test_stat_function: Callable,
     grouping: pd.DataFrame | Sequence,
@@ -2580,7 +2596,7 @@ def _run_monte_carlo_stats(
             perm_grouping = rng.permutation(grouping)
             perm_stats[i] = test_stat_function(perm_grouping)
 
-        p_value = ((perm_stats >= stat).sum() + 1) / (permutations + 1)
+        p_value = _permutation_p_value(perm_stats, stat)
 
     return stat, p_value
 
