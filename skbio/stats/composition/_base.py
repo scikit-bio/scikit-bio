@@ -933,11 +933,10 @@ def ilr(
     return _ilr(xp, mat, basis, axis)
 
 
-def _swap_axis(ndim, axis):
-    """Create a list of axis indices with one axis swapped with the last axis."""
-    res = list(range(ndim))
-    res[axis] = ndim - 1
-    res[ndim - 1] = axis
+def _move_last_axis(ndim, axis):
+    """Get the permutation that moves the last axis of an array to `axis`."""
+    res = list(range(ndim - 1))
+    res.insert(axis, ndim - 1)
     return res
 
 
@@ -948,7 +947,7 @@ def _ilr(xp: ModuleType, mat: StdArray, basis: StdArray, axis: int) -> StdArray:
     # the first array x1, followed by the non-contracted axes (dimensions) of the
     # second array x2
     prod = xp.tensordot(mat, basis, axes=([axis], [1]))
-    return xp.permute_dims(prod, axes=_swap_axis(mat.ndim, axis))
+    return xp.permute_dims(prod, axes=_move_last_axis(mat.ndim, axis))
 
 
 @params_aliased([("validate", "check", "0.7.0", True)])
@@ -1055,7 +1054,7 @@ def ilr_inv(
 def _ilr_inv(xp: ModuleType, mat: StdArray, basis: StdArray, axis: int) -> StdArray:
     """Perform ILR transform."""
     prod = xp.tensordot(mat, basis, axes=([axis], [0]))
-    perm = xp.permute_dims(prod, axes=_swap_axis(mat.ndim, axis))
+    perm = xp.permute_dims(prod, axes=_move_last_axis(mat.ndim, axis))
     return _clr_inv(xp, perm, axis)
 
 
