@@ -72,6 +72,30 @@ class MajorityRuleTests(TestCase):
         obs = set([frozenset([n.name for n in t.traverse()]) for t in trees])
         self.assertEqual(obs, exp)
 
+    def test_majority_rule_conflict_resolved_by_support(self):
+        # With cutoff < 0.5, conflicting clades can both pass the cutoff. The
+        # better supported clade (a, b) must be retained over the larger but
+        # less supported clade (b, c, d).
+        trees = (
+            [TreeNode.read(["((a,b),c,d,e);"]) for _ in range(4)]
+            + [TreeNode.read(["(a,(b,c,d),e);"]) for _ in range(3)]
+            + [TreeNode.read(["(a,b,c,d,e);"]) for _ in range(3)]
+        )
+        obs = majority_rule(trees, cutoff=0.2)
+        self.assertEqual(len(obs), 1)
+        exp = TreeNode.read(["((a,b),c,d,e);"])
+        self.assertEqual(exp.compare_subsets(obs[0]), 0.0)
+        obs_supports = {
+            frozenset(t.name for t in n.tips()): n.support
+            for n in obs[0].non_tips()
+        }
+        self.assertEqual(obs_supports, {frozenset(["a", "b"]): 4.0})
+
+        # same result regardless of the order of the input trees
+        obs = majority_rule(trees[::-1], cutoff=0.2)
+        self.assertEqual(len(obs), 1)
+        self.assertEqual(exp.compare_subsets(obs[0]), 0.0)
+
     def test_majority_rule_tree_node_class(self):
         class TreeNodeSubclass(TreeNode):
             pass
@@ -143,6 +167,10 @@ class MajorityRuleTests(TestCase):
         obs_clades, obs_lengths = _walk_clades(trees, np.ones(len(trees)))
         self.assertEqual(set(obs_clades), set(exp_clades))
         self.assertEqual(obs_lengths, exp_lengths_nolength)
+
+        # clades are sorted by support, most supported first
+        obs_supports = [support for _, support in obs_clades]
+        self.assertEqual(obs_supports, sorted(obs_supports, reverse=True))
 
         for t in trees:
             for n in t.traverse(include_self=True):
