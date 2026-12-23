@@ -74,6 +74,8 @@ class MiniRegistry(dict):
             closure=f.__closure__,
         )
 
+        f2.__kwdefaults__ = f.__kwdefaults__
+
         # Conveniently the original docstring is on f2, not the new ones if
         # inheritance is happening. I have no idea why.
         t = f2.__doc__.split("\n\n")

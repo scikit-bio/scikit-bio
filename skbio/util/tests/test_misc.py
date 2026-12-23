@@ -66,6 +66,16 @@ class TestMiniRegistry(TestCase):
         self.assertIn("other", new)
         self.assertIn("name", new)
 
+    def test_interpolate_keyword_only_defaults(self):
+        class Example:
+            def method(self, *, strict=False):
+                """Example method."""
+                return strict
+
+        self.registry.interpolate(Example, "method")
+        self.assertFalse(Example().method())
+        self.assertTrue(Example().method(strict=True))
+
     def test_everything(self):
         class SomethingToInterpolate:
             def interpolate_me():
