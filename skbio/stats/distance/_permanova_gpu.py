@@ -150,7 +150,8 @@ def _run_permanova_gpu(gpu, distmat, grouping, column, permutations, seed, ids=N
     the per-permutation array-API loop. ``gpu`` is the Numba module returned by
     :func:`_numba_gpu_module_for`.
     """
-    from ._base import _preprocess_input_sng, _build_results
+    from ._base import _preprocess_input_sng
+    from ._permanova import _build_permanova_results
     from skbio.util._array import ingest_array
 
     xp, dm = ingest_array(distmat)
@@ -182,6 +183,6 @@ def _run_permanova_gpu(gpu, distmat, grouping, column, permutations, seed, ids=N
     stat, p_value = _assemble_fp(
         d_out.copy_to_host(), s_T, sample_size, num_groups, permutations
     )
-    return _build_results(
-        "PERMANOVA", "pseudo-F", sample_size, num_groups, stat, p_value, permutations
+    return _build_permanova_results(
+        sample_size, num_groups, stat, p_value, permutations
     )
