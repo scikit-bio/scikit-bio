@@ -47,6 +47,7 @@
 
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
+* Fixed an out-of-bounds read in UniFrac when the tree consists of a single node, which `block_beta_diversity` produces for a block observing only one taxon. It returned wrong distances, raised `SystemError` or crashed the interpreter.
 
 ### Performance enhancements
 

@@ -135,6 +135,21 @@ class BlockBetaDiversityTests(TestCase):
         obs = list(_generate_id_blocks(ids, 2))
         npt.assert_equal(obs, exp)
 
+    def test_block_beta_diversity_single_taxon_block(self):
+        # with k=2, no block observes "b", so its tree is sheared to one node
+        counts = [[2, 0], [0, 0], [0, 0], [3, 0]]
+        tree = TreeNode.read(['((a:1,b:2):3,c:4)root;'])
+        exp = np.array([[0, 1, 1, 0],
+                        [1, 0, 0, 1],
+                        [1, 0, 0, 1],
+                        [0, 1, 1, 0]])
+        for metric in ('unweighted_unifrac', 'weighted_unifrac'):
+            obs = block_beta_diversity(metric, counts, ids=list('wxyz'), k=2,
+                                       tree=tree, taxa=['a', 'b'])
+            # weighted UniFrac is not normalized, so it is the a-to-root length
+            scale = 4 if metric == 'weighted_unifrac' else 1
+            npt.assert_almost_equal(obs.data, exp * scale)
+
     def test_block_party_notree(self):
         counts = np.arange(15).reshape(5, 3)
         exp = [{'counts': np.array([[0, 1, 2], [3, 4, 5]]),
