@@ -400,6 +400,19 @@ class TestPCoABiplot(TestCase):
         # the biplot should be identical regardless of the number of axes used
         assert_data_frame_almost_equal(subset, full.iloc[:, :2])
 
+    def test_single_sample_requires_two_for_covariance(self):
+        samples = pd.DataFrame({"PC1": [0.0]}, index=["sample"])
+        ordination = OrdinationResults(
+            "PCoA",
+            "Principal Coordinate Analysis",
+            eigvals=pd.Series([0.0], index=samples.columns),
+            samples=samples,
+        )
+        descriptors = pd.DataFrame({"descriptor": [1.0]}, index=samples.index)
+
+        with self.assertRaisesRegex(ValueError, "at least two samples"):
+            pcoa_biplot(ordination, descriptors)
+
     def test_mismatching_samples(self):
         new_index = self.descriptors.index.tolist()
         new_index[3] = 'Not.an.id'

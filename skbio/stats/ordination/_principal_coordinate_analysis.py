@@ -793,6 +793,11 @@ def pcoa_biplot(ordination, y):
         The modified input object that includes projected features onto the
         ordination space in the ``features`` attribute.
 
+    Raises
+    ------
+    ValueError
+        If fewer than two samples are available to compute covariance.
+
     Notes
     -----
     This implementation is as described in Chapter 9 of [1]_.
@@ -817,6 +822,8 @@ def pcoa_biplot(ordination, y):
     eigvals = ordination.eigvals.values
     coordinates = ordination.samples
     N = coordinates.shape[0]
+    if N < 2:
+        raise ValueError("PCoA biplot requires at least two samples.")
 
     # align the descriptors and eigenvectors in a sample-wise fashion
     y = y.reindex(coordinates.index)
