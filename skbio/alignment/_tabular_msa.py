@@ -2598,10 +2598,16 @@ class TabularMSA(MetadataMixin, PositionalMetadataMixin, SkbioObject):
         """
         # TODO: add `minter` and `index` support
         if not all(isinstance(x, GrammaredSequence) for x in seqs):
-            raise ValueError("`seqs` must be of skbio.Sequence type.")
+            raise ValueError("`seqs` must be of `skbio.GrammaredSequence` type.")
         if len(seqs) != path._shape[0]:
             raise ValueError("Sequence counts in `path` and `seqs` do not match.")
         seqtype = seqs[0].__class__
+        for seq in seqs[1:]:
+            if seq.__class__ is not seqtype:
+                raise TypeError(
+                    "Sequences in MSA must have matching type. Type %r does "
+                    "not match type %r" % (seq.__class__.__name__, seqtype.__name__)
+                )
         gap_code = ord(seqtype._check_default_gap_char())
         byte_lst = [x._bytes for x in seqs]
         byte_arr = path._to_matrices(byte_lst, gap_code)[0]
