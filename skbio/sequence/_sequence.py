@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import collections
 import numbers
+import operator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -2265,8 +2266,24 @@ class Sequence(
         {'ACA': 0.25, 'CAT': 0.25, 'TTA': 0.5}
 
         """
-        kmers = self.iter_kmers(k, overlap=overlap)
-        freqs = dict(collections.Counter((str(seq) for seq in kmers)))
+        if k < 1:
+            raise ValueError("k must be greater than 0.")
+
+        freqs = {}
+        if k <= len(self):
+            # Do this arithmetic with `k` as given, so that an unusable `k`
+            # fails the same way as it does in `iter_kmers`.
+            count = len(self) - k + 1 if overlap else len(self) // k
+            count, width = operator.index(count), operator.index(k)
+            step = 1 if overlap else width
+            stop = count * step
+
+            # Slicing one decoded string avoids building a `Sequence` per k-mer.
+            # Characters after the last k-mer are not decoded.
+            text = str(self._bytes[: stop - step + width], "ascii")
+            freqs = dict(
+                collections.Counter(text[i : i + width] for i in range(0, stop, step))
+            )
 
         if relative:
             if overlap:
