@@ -80,16 +80,21 @@ class RandomTests(TestCase):
             get_rng('hello')
         self.assertEqual(str(cm.exception), msg)
 
-        # mimic legacy NumPy
+        # mimic legacy NumPy; restore Generator afterwards, because all tests in
+        # the same process share the np.random module
+        generator = np.random.Generator
         delattr(np.random, 'Generator')
-        msg = ('The installed NumPy version does not support random.Generator. '
-               'Please use NumPy >= 1.17.')
-        with self.assertRaises(ValueError) as cm:
-            get_rng()
-        self.assertEqual(str(cm.exception), msg)
-        with self.assertRaises(ValueError) as cm:
-            get_rng('hello')
-        self.assertEqual(str(cm.exception), msg)
+        try:
+            msg = ('The installed NumPy version does not support random.Generator. '
+                   'Please use NumPy >= 1.17.')
+            with self.assertRaises(ValueError) as cm:
+                get_rng()
+            self.assertEqual(str(cm.exception), msg)
+            with self.assertRaises(ValueError) as cm:
+                get_rng('hello')
+            self.assertEqual(str(cm.exception), msg)
+        finally:
+            np.random.Generator = generator
 
 
 if __name__ == '__main__':
