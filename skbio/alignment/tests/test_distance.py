@@ -477,10 +477,21 @@ class AlignDistsTests(TestCase):
         with self.assertRaises(TypeError):
             align_dists(self.msa2, "f84")
 
-        # exact saturation boundary & zero-overlap at equal frequencies
+        # exact saturation boundary & zero-overlap at equal and unequal frequencies
         msa_sat = TabularMSA([DNA("A-AA"), DNA("G-CA"), DNA("----")])
         obs = align_dists(
             msa_sat, "f84", shared_by_all=False, freqs=np.full(4, 0.25)
+        )
+        self.assertTrue(np.isnan(obs.condensed_form()).all())
+
+        msa_uneq = TabularMSA(
+            [DNA("-" + "A" * 60), DNA("-" + "G" * 13 + "A" * 47)]
+        )
+        obs = align_dists(
+            msa_uneq,
+            "f84",
+            shared_by_all=False,
+            freqs=np.array([0.0625, 0.0625, 0.3125, 0.5625]),
         )
         self.assertTrue(np.isnan(obs.condensed_form()).all())
 
@@ -543,7 +554,7 @@ class AlignDistsTests(TestCase):
         with self.assertRaises(ValueError):
             align_dists(self.msa1, "tn93", gamma=0.0)
 
-        # exact saturation boundary & zero-overlap at equal frequencies
+        # exact saturation boundary & zero-overlap at equal and unequal frequencies
         msa_sat = TabularMSA([DNA("A-AAAAA"), DNA("G-CCAAA"), DNA("-------")])
         obs = align_dists(
             msa_sat, "tn93", shared_by_all=False, freqs=np.full(4, 0.25)
@@ -555,6 +566,19 @@ class AlignDistsTests(TestCase):
             shared_by_all=False,
             freqs=np.full(4, 0.25),
             gamma=1.0,
+        )
+        self.assertTrue(np.isnan(obs.condensed_form()).all())
+
+        msa_uneq = TabularMSA(
+            [DNA("-" + "A" * 120), DNA("-" + "G" * 13 + "A" * 107)]
+        )
+        uneq_freqs = np.array([0.0625, 0.0625, 0.40625, 0.46875])
+        obs = align_dists(
+            msa_uneq, "tn93", shared_by_all=False, freqs=uneq_freqs
+        )
+        self.assertTrue(np.isnan(obs.condensed_form()).all())
+        obs = align_dists(
+            msa_uneq, "tn93", shared_by_all=False, freqs=uneq_freqs, gamma=1.0
         )
         self.assertTrue(np.isnan(obs.condensed_form()).all())
 

@@ -875,6 +875,21 @@ class TestF84(TestCase):
             np.isnan(f84(DNA("AA"), DNA("CA"), freqs=(0.25, 0.25, 0.25, 0.25)))
         )
 
+        # exact saturation at unequal frequencies where 0.5 / A rounds down
+        # (A = 13/120 => A2inv = 60/13, L = 60, n_ts = 13)
+        seq1, seq2 = DNA("A" * 60), DNA("G" * 13 + "A" * 47)
+        self.assertTrue(
+            np.isnan(f84(seq1, seq2, freqs=(0.0625, 0.0625, 0.3125, 0.5625)))
+        )
+
+        # genuinely tiny positive argument just inside rounding band stays finite
+        obs = f84(
+            seq1,
+            seq2,
+            freqs=(0.0625 + 1e-15, 0.0625, 0.3125, 0.5625 - 1e-15),
+        )
+        self.assertTrue(np.isfinite(obs))
+
         # RNA sequences
         seq1, seq2 = RNA("AUCU-CGGU"), RNA("AGGUUCA--")
         self.assertEqual(round(f84(seq1, seq2), 5), 0.83551)
@@ -955,6 +970,17 @@ class TestTN93(TestCase):
         )
         self.assertTrue(np.isnan(tn93(DNA("CCCCCC"), DNA("TAACCC"), freqs=eq_freqs)))
         self.assertTrue(np.isnan(tn93(DNA("AA"), DNA("CA"), freqs=eq_freqs)))
+
+        # exact saturation at unequal frequencies where piR_AxG = 120/13 rounds down
+        seq1, seq2 = DNA("A" * 120), DNA("G" * 13 + "A" * 107)
+        uneq_freqs = (0.0625, 0.0625, 0.40625, 0.46875)
+        self.assertTrue(np.isnan(tn93(seq1, seq2, freqs=uneq_freqs)))
+        self.assertTrue(np.isnan(tn93(seq1, seq2, freqs=uneq_freqs, gamma=1.0)))
+
+        # genuinely tiny positive argument just inside rounding band stays finite
+        near_freqs = (0.0625 + 1e-15, 0.0625, 0.40625, 0.46875 - 1e-15)
+        self.assertTrue(np.isfinite(tn93(seq1, seq2, freqs=near_freqs)))
+        self.assertTrue(np.isfinite(tn93(seq1, seq2, freqs=near_freqs, gamma=1.0)))
 
         # RNA sequences
         seq1 = RNA("AUCU-CGCAGU")
