@@ -47,6 +47,7 @@ Nucleotide distance metrics
 
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import TYPE_CHECKING
 from inspect import signature
 import functools
@@ -411,6 +412,27 @@ def _build_dm(func, seqs):
 def _nan_dm(seqs):
     """Construct a condensed distance matrix and fill it with NaN."""
     return np.full(((n := seqs.shape[0]) * (n - 1) // 2,), np.nan)
+
+
+# Relative rounding-error margin (64 * float64 eps) used to flag borderline
+# saturation numerators for exact rational verification in `_f84` and `_tn93`.
+_SAT_TOL = 64.0 * np.finfo(float).eps
+
+
+def _refine_sat(arr, err, L_int, masked, exact_fn):
+    """Resolve borderline saturation numerators in exact rational arithmetic.
+
+    Entries within ``err`` of zero are evaluated via ``exact_fn(k, L_k)`` using
+    ``fractions.Fraction`` so floating-point coefficient rounding neither turns
+    exact saturation (``<= 0``) into a finite distance nor falsely rejects
+    genuinely positive arguments.
+    """
+    border = np.isfinite(err) & (np.abs(arr) <= err)
+    if np.any(border):
+        for k in np.flatnonzero(border):
+            L_k = int(L_int[k]) if masked else L_int
+            val = exact_fn(k, L_k)
+            arr[k] = float(val) if val > 0 else np.nan
 
 
 @_metric_specs(equal=True)
@@ -1083,7 +1105,7 @@ def _k2p(seqs, mask, seqtype, gamma=None):
         K2P distance matrix.
 
     """
-    npos = float(seqs.shape[1])
+    npos = seqs.shape[1]
     masked = mask is not None
 
     # convert sequences to integers 0-4, which will facilitate bitwise operations.
@@ -1098,27 +1120,36 @@ def _k2p(seqs, mask, seqtype, gamma=None):
         # pairwise deletion of invalid sites followed by length re-calculation
         if masked:
             sites = mask[i] & mask[i + 1 :]
-            L = np.count_nonzero(sites, axis=1).astype(float)
-
-            # set empty sequences to NaN to avoid zero division
-            L[L == 0] = np.nan
+            L = np.count_nonzero(sites, axis=1)
 
             # filter transversions (transitions are not affected)
             tv &= sites
         else:
             L = npos
 
-        # counts of transitions (P) and tranversions (Q)
-        P = np.count_nonzero(ts, axis=1) / L
-        Q = np.count_nonzero(tv, axis=1) / L
+        # counts of transitions and transversions
+        n_ts = np.count_nonzero(ts, axis=1)
+        n_tv = np.count_nonzero(tv, axis=1)
 
-        # calculate arguments and set non-positive values (over-saturated
-        # substitutions) to NaN to skip logarithm
-        a1 = 1.0 - 2.0 * P - Q
-        a1[a1 <= 0] = np.nan
+        # calculate exact integer numerators of (1 - 2P - Q) and (1 - 2Q) before
+        # dividing by L to avoid floating-point drift at exact saturation
+        # (e.g., 2 * n_ts + n_tv == L); non-positive values (incl. L == 0) -> NaN
+        num1 = L - 2 * n_ts - n_tv
+        num2 = L - 2 * n_tv
 
-        a2 = 1.0 - 2.0 * Q
-        a2[a2 <= 0] = np.nan
+        if masked:
+            L_f = L.astype(float)
+            L_f[L == 0] = np.nan
+        else:
+            L_f = float(L) if L > 0 else np.nan
+
+        a1 = num1.astype(float)
+        a1[num1 <= 0] = np.nan
+        a1 /= L_f
+
+        a2 = num2.astype(float)
+        a2[num2 <= 0] = np.nan
+        a2 /= L_f
 
         if gamma is None:
             # the formula (Eq. 10 of Kimura, 1980)
@@ -1231,7 +1262,7 @@ def _f84(seqs, mask, seqtype, freqs):
         F84 distance matrix.
 
     """
-    npos = float(seqs.shape[1])
+    npos = seqs.shape[1]
     masked = mask is not None
     seqs = nucl_index[seqs]
 
@@ -1257,6 +1288,27 @@ def _f84(seqs, mask, seqtype, freqs):
     C2inv = 0.5 / C
     AmB2AxC = 2.0 * (A - B) * A2inv * C2inv
 
+    # lazy exact rational coefficients for resolving borderline saturation
+    f_coefs = None
+
+    def _exact_coefs():
+        nonlocal f_coefs
+        if f_coefs is None:
+            fA, fC, fG, fT = (Fraction(float(f)) for f in freqs)
+            fR, fY = fA + fG, fC + fT
+            fAxG, fCxT = fA * fG, fC * fT
+            A_ex = fAxG / fR + fCxT / fY
+            B_ex = fAxG + fCxT
+            C_ex = fR * fY
+            C2inv_ex = Fraction(1, 2) / C_ex
+            if A_ex > 0:
+                A2inv_ex = Fraction(1, 2) / A_ex
+                AmB2AxC_ex = (A_ex - B_ex) / (2 * A_ex * C_ex)
+            else:
+                A2inv_ex = AmB2AxC_ex = None
+            f_coefs = (A2inv_ex, C2inv_ex, AmB2AxC_ex)
+        return f_coefs
+
     def func(seqs, i, out):
         subs = seqs[i] ^ seqs[i + 1 :]
         ts = subs == 2
@@ -1264,20 +1316,47 @@ def _f84(seqs, mask, seqtype, freqs):
 
         if masked:
             sites = mask[i] & mask[i + 1 :]
-            L = np.count_nonzero(sites, axis=1).astype(float)
+            L_int = np.count_nonzero(sites, axis=1)
+            L = L_int.astype(float)
             L[L == 0] = np.nan
             tv &= sites
         else:
-            L = npos
+            L_int = npos
+            L = float(npos) if npos > 0 else np.nan
 
-        P = np.count_nonzero(ts, axis=1) / L
-        Q = np.count_nonzero(tv, axis=1) / L
+        n_ts = np.count_nonzero(ts, axis=1)
+        n_tv = np.count_nonzero(tv, axis=1)
 
-        # arguments
-        a1 = 1.0 - A2inv * P - AmB2AxC * Q
+        t1 = A2inv * n_ts
+        t2 = AmB2AxC * n_tv
+        t_tv = C2inv * n_tv
+
+        # evaluate numerators before dividing by L and refine borderline entries in
+        # exact rational arithmetic to prevent coefficient-rounding drift
+        a1 = L - t1 - t2
+        _refine_sat(
+            a1,
+            _SAT_TOL * (L + t1 + np.maximum(np.abs(t2), t_tv)),
+            L_int,
+            masked,
+            lambda k, L_k: (
+                L_k
+                - _exact_coefs()[0] * int(n_ts[k])
+                - _exact_coefs()[2] * int(n_tv[k])
+            ),
+        )
+        a1 /= L
         a1[a1 <= 0] = np.nan
 
-        a2 = 1.0 - C2inv * Q
+        a2 = L - t_tv
+        _refine_sat(
+            a2,
+            _SAT_TOL * (L + t_tv),
+            L_int,
+            masked,
+            lambda k, L_k: L_k - _exact_coefs()[1] * int(n_tv[k]),
+        )
+        a2 /= L
         a2[a2 <= 0] = np.nan
 
         # the formula (Eq. 3 of McGuire et al., 1999)
@@ -1401,7 +1480,7 @@ def _tn93(seqs, mask, seqtype, freqs, gamma=None):
         TN93 distance matrix.
 
     """
-    npos = float(seqs.shape[1])
+    npos = seqs.shape[1]
     masked = mask is not None
     seqs = nucl_index[seqs]
     piA, piC, piG, piT = freqs
@@ -1431,6 +1510,23 @@ def _tn93(seqs, mask, seqtype, freqs, gamma=None):
     # pre-calcuate a bit mask of purine (0) vs pyrimidine (1)
     bit0 = seqs & 1
 
+    # lazy exact rational coefficients for resolving borderline saturation
+    f_coefs = None
+
+    def _exact_coefs():
+        nonlocal f_coefs
+        if f_coefs is None:
+            fA, fC, fG, fT = (Fraction(float(f)) for f in freqs)
+            fR, fY = fA + fG, fC + fT
+            f_coefs = (
+                fR / (2 * fA * fG),
+                Fraction(1, 2) / fR,
+                fY / (2 * fC * fT),
+                Fraction(1, 2) / fY,
+                Fraction(1, 2) / (fR * fY),
+            )
+        return f_coefs
+
     def func(seqs, i, out):
         subs = seqs[i] ^ seqs[i + 1 :]
         ts = subs == 2
@@ -1441,25 +1537,65 @@ def _tn93(seqs, mask, seqtype, freqs, gamma=None):
 
         if masked:
             sites = mask[i] & mask[i + 1 :]
-            L = np.count_nonzero(sites, axis=1).astype(float)
+            L_int = np.count_nonzero(sites, axis=1)
+            L = L_int.astype(float)
             L[L == 0] = np.nan
             tv &= sites
         else:
-            L = npos
+            L_int = npos
+            L = float(npos) if npos > 0 else np.nan
 
-        P = np.count_nonzero(ts, axis=1) / L
-        Q = np.count_nonzero(tv, axis=1) / L
-        P2 = np.count_nonzero(ts2, axis=1) / L
-        P1 = P - P2
+        n_ts = np.count_nonzero(ts, axis=1)
+        n_tv = np.count_nonzero(tv, axis=1)
+        n_ts2 = np.count_nonzero(ts2, axis=1)
+        n_ts1 = n_ts - n_ts2
 
-        # arguments
-        a1 = 1.0 - P1 * piR_AxG - Q / piR
+        # evaluate numerators before dividing by L and refine borderline entries in
+        # exact rational arithmetic to prevent coefficient-rounding drift
+        t1_ts = n_ts1 * piR_AxG
+        t1_tv = n_tv / piR
+        a1 = L - t1_ts - t1_tv
+        _refine_sat(
+            a1,
+            _SAT_TOL * (L + t1_ts + t1_tv),
+            L_int,
+            masked,
+            lambda k, L_k: (
+                L_k
+                - _exact_coefs()[0] * int(n_ts1[k])
+                - _exact_coefs()[1] * int(n_tv[k])
+            ),
+        )
+        a1 /= L
         a1[a1 <= 0] = np.nan
 
-        a2 = 1.0 - P2 * piY_CxT - Q / piY
+        t2_ts = n_ts2 * piY_CxT
+        t2_tv = n_tv / piY
+        a2 = L - t2_ts - t2_tv
+        _refine_sat(
+            a2,
+            _SAT_TOL * (L + t2_ts + t2_tv),
+            L_int,
+            masked,
+            lambda k, L_k: (
+                L_k
+                - _exact_coefs()[2] * int(n_ts2[k])
+                - _exact_coefs()[3] * int(n_tv[k])
+            ),
+        )
+        a2 /= L
         a2[a2 <= 0] = np.nan
 
-        a3 = 1.0 - Q / piRxY
+        t3_tv = n_tv / piRxY
+        a3 = L - t3_tv
+        _refine_sat(
+            a3,
+            _SAT_TOL * (L + t3_tv),
+            L_int,
+            masked,
+            lambda k, L_k: L_k - _exact_coefs()[4] * int(n_tv[k]),
+        )
+        a3 /= L
         a3[a3 <= 0] = np.nan
 
         if gamma is None:

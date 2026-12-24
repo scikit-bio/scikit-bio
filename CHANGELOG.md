@@ -45,6 +45,7 @@
 
 ### Bug Fixes
 
+* Fixed floating-point rounding drift at exact saturation boundaries in `skbio.sequence.distance.k2p`, `skbio.sequence.distance.f84`, and `skbio.sequence.distance.tn93` (and via `skbio.alignment.align_dists`), where mathematically zero logarithm arguments (e.g., `1 - 2P - Q = 0` for 1 transition and 1 transversion over 3 sites in K2P) could evaluate to a tiny positive number and return a large finite distance instead of `NaN`.
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
 
