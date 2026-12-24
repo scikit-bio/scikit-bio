@@ -11,7 +11,7 @@
 * Sped up `permdisp` with `test="median"` by declaring the helper functions of its geometric-median kernel `geomedian_axis_one` (`skbio.stats.distance._cutils`) `noexcept`, with bounds checking and wraparound disabled, which removes a GIL acquisition per helper call and the per-access bounds checks from the Weiszfeld iteration. The kernel is about 1.05–1.3× faster across shapes and dtypes, with bit-identical results.
 * `DistanceMatrix` construction, `DistanceMatrix.permute` and the `mantel` Kendall tau permutations no longer use OpenMP threads for matrices smaller than 256 samples, where starting the threads cost more than the computation, especially on a busy machine ([#2747](https://github.com/scikit-bio/scikit-bio/pull/2747)).
 * The Numba `mantel` with `method="spearman"` now keeps the ranks of a condensed `DistanceMatrix` condensed, so it uses the same condensed kernel as `method="pearson"` ([#2792](https://github.com/scikit-bio/scikit-bio/pull/2792)).
-* `Sequence.kmer_frequencies` now counts k-mers from the sequence characters instead of creating a `Sequence` object for each k-mer, which makes it several to over twenty times faster, with the same results ([#2598](https://github.com/scikit-bio/scikit-bio/issues/2598)).
+* `Sequence.kmer_frequencies` now counts k-mers from the sequence characters instead of creating a `Sequence` object for each k-mer, which makes it about 5 to 20 times faster on sequences of 10,000 to 1,000,000 characters, with the same results ([#2598](https://github.com/scikit-bio/scikit-bio/issues/2598)).
 
 ### Features
 
