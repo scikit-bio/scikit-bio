@@ -47,6 +47,7 @@
 
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
+* Fixed `brillouin_d` returning `-inf` or slightly wrong values for counts of small integer types such as `int8` and `uint8`, and `chao1_ci` returning `nan` for unsigned integer counts without singletons.
 
 ### Performance enhancements
 

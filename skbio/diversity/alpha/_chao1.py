@@ -188,7 +188,8 @@ def _chao1_var_no_singletons(n, o):
     From EstimateS manual, equation 8.
 
     """
-    return o * np.exp(-n / o) * (1 - np.exp(-n / o))
+    P = np.exp(-(n / o))
+    return o * P * (1 - P)
 
 
 def _chao_confidence_with_singletons(chao, observed, var_chao, zscore=1.96):
@@ -217,7 +218,8 @@ def _chao_confidence_no_singletons(n, s, zscore=1.96):
     `n` is the number of individuals and `s` is the number of observed taxa.
 
     """
-    P = np.exp(-n / s)
+    # negate the quotient, since n can be an unsigned integer
+    P = np.exp(-(n / s))
     return (
         max(s, s / (1 - P) - zscore * np.sqrt((s * P / (1 - P)))),
         s / (1 - P) + zscore * np.sqrt(s * P / (1 - P)),

@@ -138,6 +138,8 @@ def brillouin_d(counts):
        Press. New York.
 
     """
+    # avoid overflow of small integer types in counts + 1
+    counts = counts.astype(np.float64)
     return (gammaln((N := counts.sum()) + 1) - gammaln(counts + 1).sum()) / N
 
 

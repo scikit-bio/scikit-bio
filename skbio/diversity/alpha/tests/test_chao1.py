@@ -31,6 +31,12 @@ class Chao1Tests(TestCase):
         self.assertEqual(chao1(self.no_doubles), 5)
         self.assertEqual(chao1(self.no_doubles, bias_corrected=False), 5)
 
+    def test_chao1_ci_unsigned(self):
+        exp = chao1_ci(self.no_singles)
+        for dtype in np.uint8, np.uint16, np.uint32, np.uint64:
+            obs = chao1_ci(np.asarray(self.no_singles).astype(dtype))
+            npt.assert_allclose(obs, exp)
+
     def test_chao1_ci(self):
         # Should match observed results from EstimateS. NOTE: EstimateS rounds
         # to 2 dp.
