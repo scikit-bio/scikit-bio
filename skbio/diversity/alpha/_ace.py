@@ -53,6 +53,8 @@ def ace(counts, rare_threshold=10):
 
     Raises
     ------
+    TypeError
+        If ``counts`` contains floating-point values.
     ValueError
         If every rare taxon is a singleton.
 
@@ -83,7 +85,13 @@ def ace(counts, rare_threshold=10):
 
     """
     counts = _validate_counts_vector(counts)
-    freq_counts = np.bincount(counts)
+    if np.issubdtype(counts.dtype, np.floating):
+        raise TypeError("ACE requires integer counts.")
+
+    # Only tabulate rare taxa, so that memory does not scale with the largest
+    # count. A minimum length of 2 keeps the singleton index valid.
+    rare = counts[counts <= rare_threshold]
+    freq_counts = np.bincount(rare, minlength=max(rare_threshold + 1, 2))
     s_rare = _taxa_rare(freq_counts, rare_threshold)
     singles = freq_counts[1]
 
@@ -94,7 +102,7 @@ def ace(counts, rare_threshold=10):
             "bias-corrected Chao1 instead."
         )
 
-    s_abun = _taxa_abundant(freq_counts, rare_threshold)
+    s_abun = (counts > rare_threshold).sum()
     if s_rare == 0:
         return s_abun
 
@@ -114,11 +122,6 @@ def ace(counts, rare_threshold=10):
 def _taxa_rare(freq_counts, rare_threshold):
     """Count number of rare taxa."""
     return freq_counts[1 : rare_threshold + 1].sum()
-
-
-def _taxa_abundant(freq_counts, rare_threshold):
-    """Count number of abundant taxa."""
-    return freq_counts[rare_threshold + 1 :].sum()
 
 
 def _number_rare(freq_counts, rare_threshold, gamma=False):
