@@ -53,8 +53,9 @@ It reads the annotation with the specified
 sequence ID from the GFF3 file into an ``IntervalMetadata`` object.
 
 ``DNA`` and ``Sequence`` GFF3 readers require ``seq_num`` of int as
-parameter. It specifies which GFF3 record to read from a GFF3 file
-with annotations of multiple sequences in it.
+parameter. It specifies which sequence to read from a GFF3 file with
+multiple sequences in it. The sequence gets the annotations that have its
+ID in the first column.
 
 Writer-specific Parameters
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -374,13 +375,16 @@ def _interval_metadata_to_gff3(obj, fh, seq_id, skip_subregion=True):
 
 
 def _construct_seq(fh, constructor=DNA, seq_num=1):
-    lines = []
-    for i, (data_type, seq_id, L) in enumerate(_yield_record(fh), 1):
-        if data_type == "data" and seq_num == i:
-            lines = L
+    # Collect the features by sequence ID. The position of a record can't be used, as
+    # not every sequence has features, and the order can differ from the FASTA section.
+    records = {}
+    for data_type, seq_id, data in _yield_record(fh):
+        if data_type == "data":
+            records.setdefault(seq_id, []).extend(data)
     seq = _get_nth_sequence(
         _fasta_to_generator(fh, constructor=constructor), seq_num=seq_num
     )
+    lines = records.get(seq.metadata["id"], [])
     seq.interval_metadata = _parse_record(lines, len(seq))
     return seq
 
