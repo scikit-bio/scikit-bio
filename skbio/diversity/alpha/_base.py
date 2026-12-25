@@ -568,6 +568,12 @@ def hill(counts, order=2):
         return _perplexity(probs)
     elif np.isposinf(order):
         return 1 / probs.max()
+    elif order > 1:
+        p_max = probs.max()
+        return np.exp(
+            order / (1 - order) * np.log(p_max)
+            + np.log(((probs / p_max) ** order).sum()) / (1 - order)
+        )
     else:
         return (probs**order).sum() ** (1 / (1 - order))
 
@@ -1150,6 +1156,11 @@ def renyi(counts, order=2, base=None):
     # min-entropy
     elif np.isposinf(order):
         qH = -np.log(probs.max())
+    elif order > 1:
+        p_max = probs.max()
+        qH = order / (1 - order) * np.log(p_max) + np.log(
+            ((probs / p_max) ** order).sum()
+        ) / (1 - order)
     else:
         qH = np.log((probs**order).sum()) / (1 - order)
 

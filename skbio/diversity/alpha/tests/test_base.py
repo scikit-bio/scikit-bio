@@ -201,6 +201,17 @@ class BaseTests(TestCase):
         # empty community
         self.assertTrue(np.isnan(hill([0, 0])))
 
+        # finite high orders should not underflow to infinity (#2651)
+        self.assertAlmostEqual(hill([1] * 1000, order=1.005), 1000.0)
+        self.assertAlmostEqual(hill([1, 1], order=2000), 2.0)
+        self.assertAlmostEqual(hill([1] * 1024, order=128), 1024.0)
+        self.assertAlmostEqual(
+            hill([10, 1, 1], order=2000), hill([10, 1, 1], order=np.inf), places=3
+        )
+        self.assertAlmostEqual(
+            hill([10, 1, 1], order=1e308), hill([10, 1, 1], order=np.inf)
+        )
+
     def test_inv_simpson(self):
         # Totally even community should have 1 / D = number of taxa.
         self.assertAlmostEqual(inv_simpson(np.array([1, 1, 1, 1, 1, 1])), 6)
@@ -385,6 +396,16 @@ class BaseTests(TestCase):
 
         # empty community
         self.assertTrue(np.isnan(renyi([0, 0])))
+
+        # finite high orders should not underflow to infinity (#2651)
+        self.assertAlmostEqual(renyi([1, 1], order=2000, base=2), 1.0)
+        self.assertAlmostEqual(renyi([1] * 1024, order=128, base=2), 10.0)
+        self.assertAlmostEqual(
+            renyi([10, 1, 1], order=2000), renyi([10, 1, 1], order=np.inf), places=3
+        )
+        self.assertAlmostEqual(
+            renyi([10, 1, 1], order=1e308), renyi([10, 1, 1], order=np.inf)
+        )
 
     def test_robbins(self):
         self.assertEqual(robbins(np.array([1, 2, 3, 0, 1])), 2 / 7)
