@@ -47,6 +47,15 @@ class BaseTests(TestCase):
                                0.86289353018248782)
         self.assertTrue(np.isnan(brillouin_d([0, 0])))
 
+    def test_brillouin_d_small_int(self):
+        # counts + 1 should not overflow
+        for dtype in np.int8, np.uint8, np.int16, np.int32:
+            counts = np.array([np.iinfo(np.int8).max, 3, 1], dtype=dtype)
+            self.assertAlmostEqual(brillouin_d(counts),
+                                   brillouin_d(counts.astype(np.int64)))
+        self.assertAlmostEqual(brillouin_d(np.array([255, 1], dtype=np.uint8)),
+                               brillouin_d(np.array([255, 1])))
+
     def test_dominance(self):
         self.assertEqual(dominance(np.array([5])), 1)
         self.assertAlmostEqual(dominance(np.array([1, 0, 2, 5, 2])), 0.34)
