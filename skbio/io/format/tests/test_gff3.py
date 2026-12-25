@@ -198,6 +198,31 @@ class ReaderTests(GFF3IOTests):
         obs = _gff3_to_dna(self.seq_fp)
         self.assertEqual(obs, self.dna)
 
+    def test_gff3_to_dna_features_by_id(self):
+        # ctg1 has no features, and the features are in another order than the
+        # sequences
+        gff3 = ("##gff-version 3\n"
+                "##sequence-region ctg1 1 4\n"
+                "##sequence-region ctg2 1 8\n"
+                "##sequence-region ctg3 1 12\n"
+                "ctg3\t.\tgene\t1\t9\t.\t+\t.\tID=gene3\n"
+                "ctg2\t.\tgene\t2\t7\t.\t+\t.\tID=gene2a\n"
+                "ctg2\t.\tgene\t3\t8\t.\t-\t.\tID=gene2b\n"
+                "##FASTA\n"
+                ">ctg1\nATGC\n"
+                ">ctg2\nATGCATGC\n"
+                ">ctg3\nATGCATGCATGC\n")
+        exp = {1: ("ctg1", []),
+               2: ("ctg2", ["gene2a", "gene2b"]),
+               3: ("ctg3", ["gene3"])}
+        for seq_num, (seq_id, genes) in exp.items():
+            for reader in _gff3_to_dna, _gff3_to_sequence:
+                obs = reader(io.StringIO(gff3), seq_num=seq_num)
+                self.assertEqual(obs.metadata["id"], seq_id)
+                self.assertEqual(
+                    [i.metadata["ID"] for i in obs.interval_metadata.query()],
+                    genes)
+
 
 class WriterTests(GFF3IOTests):
     def test_interval_metadata_to_gff3(self):
