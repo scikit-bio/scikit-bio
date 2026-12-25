@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 import collections
 import numbers
-import operator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -26,6 +25,7 @@ from skbio.metadata._mixin import (
 )
 from skbio.metadata import IntervalMetadata
 from skbio.sequence._repr import _SequenceReprBuilder
+from skbio.sequence._kmer import _kmer_frequencies
 from skbio.sequence._alphabet import (
     _alphabet_to_hashes,
     _indices_in_alphabet_ascii,
@@ -2266,24 +2266,18 @@ class Sequence(
         {'ACA': 0.25, 'CAT': 0.25, 'TTA': 0.5}
 
         """
-        if k < 1:
-            raise ValueError("k must be greater than 0.")
+        if (type(k) is int or type(k) is np.int64) and k >= 1:
+            has_kmers = k <= len(self)
+        else:
+            # `iter_kmers` checks any other `k`, so that both methods accept and
+            # reject the same values, with the same errors.
+            has_kmers = next(self.iter_kmers(k, overlap=overlap), None) is not None
 
         freqs = {}
-        if k <= len(self):
-            # Do this arithmetic with `k` as given, so that an unusable `k`
-            # fails the same way as it does in `iter_kmers`.
-            count = len(self) - k + 1 if overlap else len(self) // k
-            count, width = operator.index(count), operator.index(k)
-            step = 1 if overlap else width
-            stop = count * step
-
-            # Slicing one decoded string avoids building a `Sequence` per k-mer.
-            # Characters after the last k-mer are not decoded.
-            text = str(self._bytes[: stop - step + width], "ascii")
-            freqs = dict(
-                collections.Counter(text[i : i + width] for i in range(0, stop, step))
-            )
+        if has_kmers:
+            # Counted on the bytes, without building a `Sequence` per k-mer.
+            width = int(k)  # `k` may be a NumPy boolean
+            freqs = _kmer_frequencies(self._bytes, width, 1 if overlap else width)
 
         if relative:
             if overlap:

@@ -145,6 +145,10 @@ extensions = [
         ["skbio/metadata/_intersection" + ext],
     ),
     Extension(
+        "skbio.sequence._kmer",
+        ["skbio/sequence/_kmer" + ext],
+    ),
+    Extension(
         "skbio.tree._c_nj",
         ["skbio/tree/_c_nj" + ext],
         extra_compile_args=extra_compile_args,

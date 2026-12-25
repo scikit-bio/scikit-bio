@@ -6,12 +6,14 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import operator
 from abc import ABCMeta, abstractmethod
 
 import numpy as np
 
 from skbio.util._decorator import classproperty
 from ._grammared_sequence import _motifs as parent_motifs
+from ._kmer import _kmer_codes
 
 
 class NucleotideMixin(metaclass=ABCMeta):
@@ -212,6 +214,83 @@ class NucleotideMixin(metaclass=ABCMeta):
 
         """
         return self.complement(reverse=True)
+
+    def kmer_counts(self, k, canonical=False):
+        """Count the k-mers of the sequence as integer codes.
+
+        This returns NumPy arrays instead of a dictionary of strings, which
+        takes less time and memory when there are many distinct k-mers.
+
+        Parameters
+        ----------
+        k : int
+            The k-mer length, from 1 to 32.
+        canonical : bool, optional
+            If ``True``, count each k-mer together with its reverse complement,
+            under the smaller of their two codes. Default is ``False``.
+
+        Returns
+        -------
+        codes : 1-D ndarray of uint64
+            Codes of the k-mers present in the sequence, in ascending order.
+        counts : 1-D ndarray of int64
+            Number of occurrences of each code.
+
+        Raises
+        ------
+        TypeError
+            If `k` is not an integer.
+        ValueError
+            If `k` is less than 1 or greater than 32.
+
+        See Also
+        --------
+        kmer_frequencies
+        iter_kmers
+
+        Notes
+        -----
+        Each nucleotide takes two bits (A = 0, C = 1, G = 2, T or U = 3), and
+        the first nucleotide of a k-mer is the most significant. Ascending codes
+        are therefore in the lexicographic order of the k-mers.
+
+        K-mers overlap. A k-mer that contains any other character, such as a
+        degenerate or gap character, is skipped.
+
+        Examples
+        --------
+        >>> from skbio import DNA
+        >>> seq = DNA('ACGTAC')
+        >>> codes, counts = seq.kmer_counts(2)
+        >>> codes.tolist()
+        [1, 6, 11, 12]
+        >>> counts.tolist()
+        [2, 1, 1, 1]
+
+        Turn the codes back into k-mers:
+
+        >>> [''.join('ACGT'[code >> shift & 3] for shift in (2, 0))
+        ...  for code in codes.tolist()]
+        ['AC', 'CG', 'GT', 'TA']
+
+        ``GT`` is the reverse complement of ``AC``, so canonical counting adds
+        them up:
+
+        >>> codes, counts = seq.kmer_counts(2, canonical=True)
+        >>> codes.tolist()
+        [1, 6, 12]
+        >>> counts.tolist()
+        [3, 1, 1]
+
+        """
+        k = operator.index(k)
+        if not 1 <= k <= 32:
+            raise ValueError("k must be between 1 and 32.")
+
+        codes, counts = np.unique(
+            _kmer_codes(self._bytes, k, canonical), return_counts=True
+        )
+        return codes, counts.astype(np.int64, copy=False)
 
     def is_reverse_complement(self, other):
         r"""Determine if a sequence is the reverse complement of this sequence.

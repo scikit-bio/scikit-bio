@@ -6,6 +6,7 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import collections
 import copy
 import functools
 import itertools
@@ -2171,6 +2172,12 @@ class TestSequence(TestSequenceBase, ReallyEqualMixin):
         self._assert_kmer_frequencies_match_reference(
             seq, (1, 2, 7, 31, 32, 33, 65, 1999, 2000, 2001))
 
+    def test_kmer_frequencies_repeated_long_kmers(self):
+        # k-mers longer than eight characters that occur more than once
+        seq = DNA('ACGTTGCAAC' * 60)
+        self._assert_kmer_frequencies_match_reference(
+            seq, (8, 9, 10, 16, 20, 100))
+
     def test_kmer_frequencies_lowercase(self):
         # Sequence is case-sensitive
         self._assert_kmer_frequencies_match_reference(
@@ -2209,6 +2216,40 @@ class TestSequence(TestSequenceBase, ReallyEqualMixin):
         for overlap in (True, False):
             with self.assertRaises(TypeError):
                 Sequence('GATTACA').kmer_frequencies(2.0, overlap=overlap)
+
+    def test_kmer_frequencies_accepts_and_rejects_k_like_iter_kmers(self):
+        def outcome(func):
+            try:
+                return func()
+            except Exception as error:
+                return type(error), str(error)
+
+        ks = (-1, 0, True, False, np.bool_(True), 2.0, 500.5, None, '3',
+              10**30, np.int8(3), np.uint8(3), np.int64(3), np.float64(3))
+        # `iter_kmers` takes a different path with positional metadata
+        for positional_metadata in (None, {'quality': range(200)}):
+            seq = DNA('ACGT' * 50, positional_metadata=positional_metadata)
+            for k, overlap in itertools.product(ks, (True, False)):
+                exp = outcome(lambda: dict(collections.Counter(
+                    map(str, seq.iter_kmers(k, overlap=overlap)))))
+                obs = outcome(
+                    lambda: seq.kmer_frequencies(k, overlap=overlap))
+                self.assertEqual(obs, exp, f'k={k!r}, overlap={overlap}')
+
+    def test_kmer_frequencies_equal_hashes(self):
+        # The Thue-Morse word of length 2**11 and its complement differ, but
+        # have the same polynomial hash modulo 2**64 for any odd base, which is
+        # the hash rolled along overlapping k-mers.
+        word = ''.join('AC'[bin(i).count('1') % 2] for i in range(2**11))
+        complement = word.translate(str.maketrans('AC', 'CA'))
+
+        self._assert_kmer_frequencies_match_reference(
+            Sequence(word + complement), (2**11,))
+
+    def test_kmer_frequencies_many_distinct_kmers(self):
+        rng = np.random.default_rng(2598)
+        seq = DNA(''.join('ACGT'[i] for i in rng.integers(0, 4, 5000)))
+        self._assert_kmer_frequencies_match_reference(seq, (6, 12))
 
     def test_find_with_regex(self):
         seq = Sequence('GATTACA', positional_metadata={'quality': range(7)})
