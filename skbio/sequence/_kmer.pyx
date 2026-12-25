@@ -17,16 +17,16 @@ from libc.stdint cimport uint8_t, uint64_t
 from libc.string cimport memcmp, memcpy, memset
 
 
-# The hash functions below use constants from two public-domain sources:
+# The hash functions below draw on two public-domain sources:
 #
-# - SplitMix64 by Sebastiano Vigna (2015), for the shifts and multipliers of
-#   `_mix` and the increment 0x9E3779B97F4A7C15 (2**64 / golden ratio):
-#   https://prng.di.unimi.it/splitmix64.c
-# - FNV by Glenn Fowler, Landon Curt Noll and Phong Vo, for the 64-bit FNV
-#   prime 0x100000001B3: http://www.isthe.com/chongo/tech/comp/fnv/
-#
-# Only the constants are taken. The k-mer hash itself is a polynomial rolling
-# hash, not FNV.
+# - SplitMix64 by Sebastiano Vigna (2015): `_mix` is its mixing steps, with
+#   their shifts and multipliers, and `_hash_words` multiplies by its increment
+#   0x9E3779B97F4A7C15 (2**64 / golden ratio).
+#   https://prng.di.unimi.it/splitmix64.c (see licenses/splitmix64.txt)
+# - FNV by Glenn Fowler, Landon Curt Noll and Phong Vo: only the 64-bit FNV
+#   prime 0x100000001B3 is used. The k-mer hash itself is a polynomial rolling
+#   hash, not FNV.
+#   http://www.isthe.com/chongo/tech/comp/fnv/ (see licenses/fnv.txt)
 
 
 # One distinct k-mer found in a sequence.
