@@ -528,6 +528,53 @@ class TestStockholmReader(unittest.TestCase):
 
 
 class TestStockholmWriter(unittest.TestCase):
+    def test_invalid_sequence_names_leave_output_empty(self):
+        invalid_names = [
+            "",
+            " ",
+            "\t",
+            "\n",
+            " leading",
+            "embedded whitespace",
+            "embedded\ttab",
+            "embedded\nnewline",
+            "#leading",
+        ]
+
+        for label in invalid_names:
+            with self.subTest(label=label):
+                msa = TabularMSA([DNA("ACGT")], index=[label])
+                fh = io.StringIO()
+
+                with self.assertRaises(StockholmFormatError) as error:
+                    msa.write(fh, format="stockholm")
+
+                self.assertIn(repr(str(label)), str(error.exception))
+                self.assertEqual(fh.getvalue(), "")
+
+    def test_valid_sequence_names_round_trip(self):
+        index = ["seq-1", "seq/1", "seq.1", "seq_1"]
+        msa = TabularMSA([DNA("ACGT"), DNA("TGCA"),
+                          DNA("CGTA"), DNA("ATGC")], index=index)
+        fh = io.StringIO()
+
+        msa.write(fh, format="stockholm")
+        fh.seek(0)
+        observed = TabularMSA.read(fh, constructor=DNA)
+
+        self.assertEqual(list(observed.index), index)
+
+    def test_stringified_duplicate_sequence_names_leave_output_empty(self):
+        msa = TabularMSA([DNA("ACGT"), DNA("TGCA")], index=[1, "1"])
+        fh = io.StringIO()
+
+        with self.assertRaisesRegex(
+            StockholmFormatError, r"Duplicate Stockholm sequence name '1'"
+        ):
+            msa.write(fh, format="stockholm")
+
+        self.assertEqual(fh.getvalue(), "")
+
     def test_msa_to_stockholm_extensive(self):
         fp = get_data_path('stockholm_all_data_types')
         msa = TabularMSA([DNA('GAGGCCATGCCCAGGTGAAG',

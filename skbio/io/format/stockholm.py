@@ -707,6 +707,8 @@ def _check_for_malformed_line(line, expected_len):
 def _tabular_msa_to_stockholm(obj, fh):
     if not obj.index.is_unique:
         raise StockholmFormatError("The TabularMSA's index labels must be unique.")
+    seq_names = _validate_stockholm_seq_names(obj.index)
+
     # Writes header
     fh.write("# STOCKHOLM 1.0\n")
 
@@ -750,9 +752,7 @@ def _tabular_msa_to_stockholm(obj, fh):
 
     unpadded_data = []
     # Writes GS data to file, retrieves GR data, and retrieves sequence data
-    for seq, seq_name in zip(obj, obj.index):
-        seq_name = str(seq_name)
-
+    for seq, seq_name in zip(obj, seq_names):
         if seq.has_metadata():
             for gs_feature, gs_feature_data in seq.metadata.items():
                 if gs_feature != "id":
@@ -786,6 +786,26 @@ def _tabular_msa_to_stockholm(obj, fh):
 
     # Writes footer
     fh.write("//\n")
+
+
+def _validate_stockholm_seq_names(index):
+    seq_names = [str(label) for label in index]
+    seen = set()
+    for seq_name in seq_names:
+        if (
+            seq_name == ""
+            or seq_name.startswith("#")
+            or any(char.isspace() for char in seq_name)
+        ):
+            raise StockholmFormatError(
+                "Invalid Stockholm sequence name %r." % seq_name
+            )
+        if seq_name in seen:
+            raise StockholmFormatError(
+                "Duplicate Stockholm sequence name %r." % seq_name
+            )
+        seen.add(seq_name)
+    return seq_names
 
 
 def _write_padded_data(data, fh):
