@@ -6,6 +6,7 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import collections
 import copy
 import functools
 import itertools
@@ -20,7 +21,7 @@ import pandas as pd
 from scipy.spatial.distance import hamming as sp_hamming
 
 from skbio.sequence.distance import hamming as sk_hamming
-from skbio import Sequence, DNA, SubstitutionMatrix
+from skbio import Sequence, DNA, RNA, Protein, SubstitutionMatrix
 from skbio.util import assert_data_frame_almost_equal
 from skbio.sequence._sequence import (_single_index_to_slice, _is_single_index,
                                       _as_slice_if_single_index)
@@ -2123,6 +2124,132 @@ class TestSequence(TestSequenceBase, ReallyEqualMixin):
         # floating point number.
         seq = Sequence('AAAAAAAAAA')
         self.assertEqual(seq.kmer_frequencies(1, relative=True), {'A': 1.0})
+
+    def _assert_kmer_frequencies_match_reference(self, seq, ks):
+        # Plain-Python reference, independent of the implementation under test
+        chars = str(seq)
+        for k, overlap, relative in itertools.product(
+                ks, (True, False), (True, False)):
+            step = 1 if overlap else k
+            kmers = [chars[i:i + k]
+                     for i in range(0, len(chars) - k + 1, step)]
+            exp = {}
+            for kmer in kmers:
+                exp[kmer] = exp.get(kmer, 0) + 1
+            if relative:
+                exp = {kmer: n / len(kmers) for kmer, n in exp.items()}
+
+            obs = seq.kmer_frequencies(k, overlap=overlap, relative=relative)
+
+            msg = f'{chars!r}, k={k}, overlap={overlap}, relative={relative}'
+            self.assertIs(type(obs), dict, msg)
+            # Comparing items as lists also checks the order of the keys, which
+            # is the order of first occurrence.
+            self.assertEqual(list(obs.items()), list(exp.items()), msg)
+            for kmer, value in obs.items():
+                self.assertIs(type(kmer), str, msg)
+                self.assertIs(type(value), float if relative else int, msg)
+
+    def test_kmer_frequencies_random_sequences(self):
+        rng = np.random.default_rng(2598)
+        alphabets = {
+            Sequence: ''.join(map(chr, range(128))),  # includes NUL
+            DNA: 'ACGTRYN-.',
+            RNA: 'ACGURYN-.',
+            Protein: 'ACDEFGHIKLMNPQRSTVWYBZXJ*-.',
+        }
+        for constructor, alphabet in alphabets.items():
+            for length in (0, 1, 2, 3, 5, 8, 13, 40):
+                chars = ''.join(
+                    alphabet[i]
+                    for i in rng.integers(0, len(alphabet), length))
+                self._assert_kmer_frequencies_match_reference(
+                    constructor(chars), range(1, length + 3))
+
+    def test_kmer_frequencies_long_sequence_and_large_k(self):
+        rng = np.random.default_rng(2598)
+        seq = DNA(''.join(rng.choice(list('ACGT'), 2000)))
+        self._assert_kmer_frequencies_match_reference(
+            seq, (1, 2, 7, 31, 32, 33, 65, 1999, 2000, 2001))
+
+    def test_kmer_frequencies_repeated_long_kmers(self):
+        # k-mers longer than eight characters that occur more than once
+        seq = DNA('ACGTTGCAAC' * 60)
+        self._assert_kmer_frequencies_match_reference(
+            seq, (8, 9, 10, 16, 20, 100))
+
+    def test_kmer_frequencies_lowercase(self):
+        # Sequence is case-sensitive
+        self._assert_kmer_frequencies_match_reference(
+            Sequence('acgTACGtacg'), (1, 3, 11))
+
+        seq = DNA('acgTACGtacg', lowercase=True)
+        self.assertEqual(seq.kmer_frequencies(4, overlap=False), {'ACGT': 2})
+        self._assert_kmer_frequencies_match_reference(seq, (1, 3, 11))
+
+    def test_kmer_frequencies_sliced_sequence(self):
+        seq = DNA('ACGTTGCAAGGCTTAC')
+        for view in (seq[3:11], seq[::2], seq[::-1], seq[5:5]):
+            self._assert_kmer_frequencies_match_reference(view, (1, 2, 5, 16))
+
+    def test_kmer_frequencies_ignores_metadata(self):
+        seq = DNA('GATTACAGATTACA', metadata={'id': 'foo'},
+                  positional_metadata={'quality': range(14)})
+        seq.interval_metadata.add([(0, 4)], metadata={'gene': 'x'})
+        self._assert_kmer_frequencies_match_reference(seq, (1, 3, 14, 15))
+
+    def test_kmer_frequencies_integer_like_k(self):
+        seq = DNA('GATTACA' * 30)
+        for k in (np.int64(3), np.int32(3), np.uint64(3), np.int16(3)):
+            for overlap in (True, False):
+                self.assertEqual(
+                    seq.kmer_frequencies(k, overlap=overlap),
+                    seq.kmer_frequencies(3, overlap=overlap))
+
+    def test_kmer_frequencies_invalid_k(self):
+        for seq in (Sequence(''), Sequence('GATTACA')):
+            for k in (0, -42):
+                with self.assertRaisesRegex(ValueError,
+                                            'k must be greater than 0.'):
+                    seq.kmer_frequencies(k)
+
+        for overlap in (True, False):
+            with self.assertRaises(TypeError):
+                Sequence('GATTACA').kmer_frequencies(2.0, overlap=overlap)
+
+    def test_kmer_frequencies_accepts_and_rejects_k_like_iter_kmers(self):
+        def outcome(func):
+            try:
+                return func()
+            except Exception as error:
+                return type(error), str(error)
+
+        ks = (-1, 0, True, False, np.bool_(True), 2.0, 500.5, None, '3',
+              10**30, np.int8(3), np.uint8(3), np.int64(3), np.float64(3))
+        # `iter_kmers` takes a different path with positional metadata
+        for positional_metadata in (None, {'quality': range(200)}):
+            seq = DNA('ACGT' * 50, positional_metadata=positional_metadata)
+            for k, overlap in itertools.product(ks, (True, False)):
+                exp = outcome(lambda: dict(collections.Counter(
+                    map(str, seq.iter_kmers(k, overlap=overlap)))))
+                obs = outcome(
+                    lambda: seq.kmer_frequencies(k, overlap=overlap))
+                self.assertEqual(obs, exp, f'k={k!r}, overlap={overlap}')
+
+    def test_kmer_frequencies_equal_hashes(self):
+        # The Thue-Morse word of length 2**11 and its complement differ, but
+        # have the same polynomial hash modulo 2**64 for any odd base, which is
+        # the hash rolled along overlapping k-mers.
+        word = ''.join('AC'[bin(i).count('1') % 2] for i in range(2**11))
+        complement = word.translate(str.maketrans('AC', 'CA'))
+
+        self._assert_kmer_frequencies_match_reference(
+            Sequence(word + complement), (2**11,))
+
+    def test_kmer_frequencies_many_distinct_kmers(self):
+        rng = np.random.default_rng(2598)
+        seq = DNA(''.join('ACGT'[i] for i in rng.integers(0, 4, 5000)))
+        self._assert_kmer_frequencies_match_reference(seq, (6, 12))
 
     def test_find_with_regex(self):
         seq = Sequence('GATTACA', positional_metadata={'quality': range(7)})

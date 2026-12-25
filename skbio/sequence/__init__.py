@@ -380,6 +380,28 @@ GGA
 GAA
 
 
+Counting k-mers
+^^^^^^^^^^^^^^^
+
+The *k*-mers (subsequences of length *k*) of any sequence can be counted as strings:
+
+>>> from skbio.sequence import DNA
+>>> seq = DNA('ACGTNNAC')
+>>> seq.kmer_frequencies(2)
+{'AC': 2, 'CG': 1, 'GT': 1, 'TN': 1, 'NN': 1, 'NA': 1}
+
+DNA and RNA sequences also provide
+:meth:`~skbio.sequence.NucleotideMixin.kmer_counts`, which returns NumPy arrays of
+integer codes and their counts. It skips *k*-mers with degenerate or gap characters,
+and can count each *k*-mer together with its reverse complement:
+
+>>> codes, counts = seq.kmer_counts(2, canonical=True)
+>>> codes.tolist()  # AC (and its reverse complement GT), CG
+[1, 6]
+>>> counts.tolist()
+[3, 1]
+
+
 Comparing sequences
 ^^^^^^^^^^^^^^^^^^^
 

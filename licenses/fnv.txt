@@ -1,0 +1,20 @@
+FNV (Fowler/Noll/Vo) hash by Glenn Fowler, Landon Curt Noll and Phong Vo,
+from http://www.isthe.com/chongo/tech/comp/fnv/
+
+skbio/sequence/_kmer.pyx uses only its 64-bit prime.
+
+----------------------------------------------------------------------------
+
+The source page states:
+
+"FNV hash algorithms and source code been been put into the public domain
+via the following Creative Commons license: CC0 1.0 Universal (CC0 1.0)
+Public Domain Dedication"
+
+"The CC0 license means that the hash algorithms and source code has been
+dedicated to the public domain by waiving all of our rights to the work
+worldwide under copyright law, including all related and neighboring
+rights, to the extent allowed by law."
+
+Full text of CC0 1.0:
+https://creativecommons.org/publicdomain/zero/1.0/legalcode

@@ -25,6 +25,7 @@ from skbio.metadata._mixin import (
 )
 from skbio.metadata import IntervalMetadata
 from skbio.sequence._repr import _SequenceReprBuilder
+from skbio.sequence._kmer import _kmer_frequencies
 from skbio.sequence._alphabet import (
     _alphabet_to_hashes,
     _indices_in_alphabet_ascii,
@@ -2265,8 +2266,18 @@ class Sequence(
         {'ACA': 0.25, 'CAT': 0.25, 'TTA': 0.5}
 
         """
-        kmers = self.iter_kmers(k, overlap=overlap)
-        freqs = dict(collections.Counter((str(seq) for seq in kmers)))
+        if (type(k) is int or type(k) is np.int64) and k >= 1:
+            has_kmers = k <= len(self)
+        else:
+            # `iter_kmers` checks any other `k`, so that both methods accept and
+            # reject the same values, with the same errors.
+            has_kmers = next(self.iter_kmers(k, overlap=overlap), None) is not None
+
+        freqs = {}
+        if has_kmers:
+            # Counted on the bytes, without building a `Sequence` per k-mer.
+            width = int(k)  # `k` may be a NumPy boolean
+            freqs = _kmer_frequencies(self._bytes, width, 1 if overlap else width)
 
         if relative:
             if overlap:
