@@ -209,6 +209,7 @@ def dominance(counts, finite=False):
 
     """
     if finite:
+        counts = counts.astype(np.float64, copy=False)
         D = (counts * (counts - 1)).sum() / ((N := counts.sum()) * (N - 1))
     else:
         D = ((counts / counts.sum()) ** 2).sum()
