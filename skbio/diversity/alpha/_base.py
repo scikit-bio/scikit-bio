@@ -793,7 +793,7 @@ def mcintosh_d(counts):
     """
     if (N := counts.sum()) == 1:
         return np.nan
-    u = np.sqrt((counts**2).sum())
+    u = np.linalg.norm(counts)
     return (N - u) / (N - np.sqrt(N))
 
 

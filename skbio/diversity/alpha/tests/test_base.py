@@ -288,6 +288,14 @@ class BaseTests(TestCase):
         self.assertTrue(np.isnan(mcintosh_d([1])))
         self.assertTrue(np.isnan(mcintosh_d([0, 0])))
 
+    def test_mcintosh_d_uint8(self):
+        self.assertEqual(mcintosh_d(np.array([16], dtype=np.uint8)), 0.0)
+
+    def test_mcintosh_d_large_counts(self):
+        self.assertEqual(mcintosh_d(np.array([50000], dtype=np.int32)), 0.0)
+        counts = np.array([50000, 40000], dtype=np.int32)
+        self.assertAlmostEqual(mcintosh_d(counts), mcintosh_d(counts.astype(float)))
+
     def test_mcintosh_e(self):
         num = np.sqrt(15)
         den = np.sqrt(19)
