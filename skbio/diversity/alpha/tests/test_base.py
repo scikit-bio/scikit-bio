@@ -58,6 +58,18 @@ class BaseTests(TestCase):
             np.array([1, 0, 2, 5, 2]), finite=True), 0.8 / 3)
         self.assertTrue(np.isnan(dominance([0, 0], finite=True)))
 
+    def test_finite_dominance_integer_overflow(self):
+        counts = np.array([17, 1], dtype=np.uint8)
+        self.assertAlmostEqual(dominance(counts, finite=True), 272 / 306)
+        self.assertAlmostEqual(simpson(counts, finite=True), 34 / 306)
+        self.assertLess(simpson(counts, finite=True),
+                        simpson(np.array([9, 9], dtype=np.uint8), finite=True))
+        for dtype, n in [(np.int32, 50000), (np.int64, 4000000000)]:
+            with self.subTest(dtype=dtype):
+                counts = np.array([n, n], dtype=dtype)
+                self.assertAlmostEqual(dominance(counts, finite=True),
+                                       (n - 1) / (2 * n - 1))
+
     def test_doubles(self):
         self.assertEqual(doubles(self.counts), 3)
         self.assertEqual(doubles(np.array([0, 3, 4])), 0)
