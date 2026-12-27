@@ -1307,62 +1307,76 @@ def centralize(mat: ArrayLike) -> StdArray:
     return perturb_inv(mat, cen)
 
 
-def _vlr(x, y, ddof):
+def _vlr(xp: ModuleType, x: StdArray, y: StdArray, ddof: int) -> StdArray:
     r"""Calculate variance log ratio.
 
     Parameters
     ----------
-    x : array_like of shape (n_components,)
+    xp : namespace
+        The array API compatible namespace of `x` and `y`.
+    x : array of shape (n_components,)
         A vector of proportions.
-    y : array_like of shape (n_components,)
+    y : array of shape (n_components,)
         A vector of proportions.
     ddof : int
         Degrees of freedom.
 
     Returns
     -------
-    float
+    array of shape ()
         Variance log ratio value.
 
     """
-    # Log transformation
-    x = np.log(x)
-    y = np.log(y)
-
-    # Variance log ratio
-    return np.var(x - y, ddof=ddof)
+    # Variance of the log ratio
+    return xp.var(xp.log(x) - xp.log(y), correction=ddof)
 
 
-def _robust_vlr(x, y, ddof):
+def _robust_vlr(xp: ModuleType, x: StdArray, y: StdArray, ddof: int) -> StdArray:
     r"""Calculate variance log ratio while masking zeros.
 
     Parameters
     ----------
-    x : array_like of shape (n_components,)
+    xp : namespace
+        The array API compatible namespace of `x` and `y`.
+    x : array of shape (n_components,)
         A vector of proportions.
-    y : array_like of shape (n_components,)
+    y : array of shape (n_components,)
         A vector of proportions.
     ddof : int
         Degrees of freedom.
 
     Returns
     -------
-    float
-        Variance log ratio value.
+    array of shape ()
+        Variance log ratio value. It is nan if fewer than ``ddof + 1`` components are
+        non-zero in both vectors.
 
     """
-    # Mask zeros
-    x = np.ma.masked_array(x, mask=x == 0)
-    y = np.ma.masked_array(y, mask=y == 0)
+    # Components that are non-zero in both vectors. Array API arrays cannot be
+    # masked, so zeros are replaced by ones (log(1) = 0) before the log transformation
+    # and excluded from the sums below.
+    valid = (x != 0) & (y != 0)
+    one = xp.ones_like(x)
+    zero = xp.zeros_like(x)
+    ratio = xp.where(
+        valid, xp.log(xp.where(valid, x, one)) - xp.log(xp.where(valid, y, one)), zero
+    )
 
-    # Log transformation
-    x = np.ma.log(x)
-    y = np.ma.log(y)
+    # Variance of the log ratio of the valid components. It is undefined (nan) if
+    # there are not more than `ddof` of them.
+    n = xp.sum(xp.astype(valid, x.dtype))
+    mean = xp.sum(ratio) / xp.where(n > 0, n, xp.ones_like(n))
+    ssq = xp.sum(xp.where(valid, (ratio - mean) ** 2, zero))
+    dof = n - ddof
+    defined = dof > 0
+    var = ssq / xp.where(defined, dof, xp.ones_like(dof))
+    return xp.where(defined, var, xp.full_like(var, xp.nan))
 
-    # Variance log ratio
-    return np.ma.var(x - y, ddof=ddof)
 
-
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax", "dask"],
+    devices=["cpu", "gpu"],
+)
 def vlr(x, y, ddof=1, robust=False):
     r"""Calculate variance log ratio.
 
@@ -1407,12 +1421,14 @@ def vlr(x, y, ddof=1, robust=False):
     0.0
 
     """
-    # Convert array_like to numpy array
+    # Convert array_like to array
+    xp, x, y = ingest_array(x, y)
     x = closure(x)
     y = closure(y)
 
     # Set up input and parameters
     kwargs = {
+        "xp": xp,
         "x": x,
         "y": y,
         "ddof": ddof,
