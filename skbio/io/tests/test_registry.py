@@ -7,6 +7,8 @@
 # ----------------------------------------------------------------------------
 
 from io import StringIO
+import bz2
+import gzip
 import io
 import itertools
 import os
@@ -16,6 +18,7 @@ import types
 from tempfile import mkstemp
 from sys import platform
 
+import skbio.io
 from skbio.io import (FormatIdentificationWarning, UnrecognizedFormatError,
                       ArgumentOverrideWarning, io_registry, sniff,
                       create_format)
@@ -1720,6 +1723,21 @@ class TestWrite(RegistryTest):
             self.assertEqual(expected, fh.read())
 
         self.assertEqual(expected, f.getvalue())
+
+    def test_write_repeatedly_to_compressed_file(self):
+        format1 = self.registry.create_format('format1')
+
+        @format1.writer(MockClass)
+        def writer(obj, fh):
+            fh.write(''.join(obj.list))
+
+        for compression, module in ('gzip', gzip), ('bz2', bz2):
+            with skbio.io.open(self.fp1, mode='w', compression=compression,
+                               newline='\n') as fh:
+                for item in 'a\n', 'b\n':
+                    self.registry.write(MockClass([item]), format='format1', into=fh)
+            with module.open(self.fp1) as fh:
+                self.assertEqual(b'a\nb\n', fh.read())
 
 
 class TestModuleFunctions(unittest.TestCase):

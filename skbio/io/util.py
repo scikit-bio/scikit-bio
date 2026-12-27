@@ -272,13 +272,19 @@ def open_file(file, **kwargs):
             # buffer's existence.
             if not newfile.closed:
                 newfile.flush()
-                _flush_compressor(newfile)
+                _flush_compressor(newfile, file)
 
 
-def _flush_compressor(file):
+def _flush_compressor(file, before_file):
     if isinstance(file, io.TextIOBase) and hasattr(file, "buffer"):
         file = file.buffer
-    if isinstance(file, CompressedBufferedWriter) and not file.streamable:
+    if (
+        isinstance(file, CompressedBufferedWriter)
+        and not file.streamable
+        # Leave a compressor that the caller opened alone, as the caller may
+        # write more to it.
+        and file._before_file is before_file
+    ):
         # Some formats like BZ2 compress the entire file, and so they will
         # only flush once they have been closed. These kinds of files do not
         # close their underlying buffer, but only testing can prove that...
