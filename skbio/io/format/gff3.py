@@ -370,7 +370,7 @@ def _interval_metadata_to_gff3(obj, fh, seq_id, skip_subregion=True):
     """
     # write file header
     fh.write("##gff-version 3\n")
-    _serialize_interval_metadata(obj, seq_id, fh, skip_subregion=True)
+    _serialize_interval_metadata(obj, seq_id, fh, skip_subregion)
 
 
 def _construct_seq(fh, constructor=DNA, seq_num=1):

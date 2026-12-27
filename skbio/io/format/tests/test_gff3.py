@@ -242,6 +242,20 @@ class WriterTests(GFF3IOTests):
 
         self.assertEqual([exp], obs)
 
+    def test_interval_metadata_to_gff3_subregion(self):
+        gene = 'ctg123\t.\tgene\t1\t9\t.\t.\t.\tID=gene1'
+        exons = ['ctg123\t.\texon\t1\t3\t.\t.\t.\tParent=gene1',
+                 'ctg123\t.\texon\t6\t9\t.\t.\t.\tParent=gene1']
+        imd = IntervalMetadata(9)
+        imd.add([(0, 3), (5, 9)], metadata={'type': 'gene', 'ID': 'gene1'})
+        for skip, exp in (True, [gene]), (False, [gene] + exons):
+            with io.StringIO() as fh:
+                _interval_metadata_to_gff3(
+                    imd, fh, seq_id='ctg123', skip_subregion=skip)
+                obs = [i for i in fh.getvalue().splitlines()
+                       if not i.startswith('#')]
+            self.assertEqual(exp, obs)
+
     def test_interval_metadata_to_gff3_multiple_values(self):
         # test multiple values of db_xref are correctly serialized
         exp = 'ctg123\t.\tgene\t1\t9\t.\t.\t.\tDbxref=GO:000152,GO:001234'
