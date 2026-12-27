@@ -559,7 +559,7 @@ def _serialize_interval_metadata(interval_metadata, seq_id, fh, skip_subregion=T
                         "You need provide ID info for "
                         "the parent interval feature: %r" % interval
                     )
-                columns[8] = "Parent=%s" % parent
+                columns[8] = "Parent=%s" % parent.translate(escape)
                 fh.write("\t".join(columns))
                 fh.write("\n")
 

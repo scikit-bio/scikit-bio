@@ -363,6 +363,21 @@ class RoundtripTests(GFF3IOTests):
 
         self.assertEqual(obs._intervals[0].metadata, md)
 
+    def test_roundtrip_escaped_parent(self):
+        # the Parent of the sub regions has to match the ID after reading
+        for id_ in 'gene%31', 'gene%2C', 'a;b=c&d,e':
+            imd = IntervalMetadata(9)
+            imd.add([(0, 3), (5, 9)], metadata={'type': 'gene', 'ID': id_})
+            with io.StringIO() as fh:
+                _generator_to_gff3(
+                    [('ctg123', imd)], fh, skip_subregion=False)
+                fh.seek(0)
+                obs = _gff3_to_interval_metadata(fh, seq_id='ctg123')
+
+            gene, *exons = [i.metadata for i in obs._intervals]
+            self.assertEqual(gene['ID'], id_)
+            self.assertEqual([i['Parent'] for i in exons], [id_, id_])
+
     def test_roundtrip_interval_metadata_generator(self):
         with io.StringIO() as fh:
             _generator_to_gff3(
