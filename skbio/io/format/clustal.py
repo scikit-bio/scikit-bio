@@ -43,7 +43,8 @@ subsequences (not included in the examples below).
    When writing an ``skbio.alignment.TabularMSA`` object as a clustal-formatted
    file, ``TabularMSA`` index labels will be converted to strings and written
    as sequence identifiers/labels with trailing whitespace removed. Labels must
-   be unique both in the original index and as written.
+   be unique both in the original index and as written. After trimming, labels
+   must be nonempty and cannot start with whitespace or contain line breaks.
 
 Format Parameters
 -----------------
@@ -281,6 +282,12 @@ def _tabular_msa_to_clustal(obj, fh):
     names = [str(label).rstrip() for label in obj.index]
     if len(set(names)) != len(names):
         raise ClustalFormatError("Index labels must be unique as Clustal identifiers.")
+    for name in names:
+        if not name or name[0].isspace() or "\n" in name or "\r" in name:
+            raise ClustalFormatError(
+                f"Invalid Clustal identifier {name!r}. Identifiers must be nonempty "
+                "and cannot start with whitespace or contain line breaks."
+            )
 
     clen = 60  # Max length of clustal lines
     seqs = [str(s) for s in obj]
