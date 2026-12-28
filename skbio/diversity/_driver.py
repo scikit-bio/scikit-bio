@@ -17,8 +17,9 @@ from typing import Any, TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from skbio.diversity import alpha
+from skbio.diversity import alpha, beta
 from skbio.diversity.alpha._pd import _setup_pd, _faith_pd, _phydiv
+from skbio.diversity.beta._chao import _chao_pdist
 from skbio.diversity.beta._unifrac import (
     _setup_multiple_unweighted_unifrac,
     _setup_multiple_weighted_unifrac,
@@ -56,7 +57,12 @@ _qualitative_metrics = {
 }
 
 # Names of beta diversity callables that have a faster string-keyed equivalent.
-_slow_beta_callables = {"unweighted_unifrac", "weighted_unifrac"}
+_slow_beta_callables = {
+    "chao_jaccard",
+    "chao_sorensen",
+    "unweighted_unifrac",
+    "weighted_unifrac",
+}
 
 
 # Beta diversity metrics implemented in SciPy's pdist.
@@ -132,7 +138,7 @@ def get_beta_diversity_metrics() -> list[str]:
     SciPy's :func:`~scipy.spatial.distance.pdist` for more details.
 
     """
-    return sorted(_pdist_metrics.union(["unweighted_unifrac", "weighted_unifrac"]))
+    return sorted(_pdist_metrics.union(beta.__all__))
 
 
 def alpha_diversity(
@@ -382,6 +388,11 @@ def beta_diversity(
         metric, counts = _setup_multiple_weighted_unifrac(
             counts, taxa=taxa, tree=tree, normalized=normalized, validate=validate
         )
+    elif metric in ("chao_jaccard", "chao_sorensen"):
+        if pairwise_func is None:
+            pairwise_func = _chao_pdist
+        else:
+            metric = getattr(beta, metric)
     elif metric == "manhattan":
         metric = "cityblock"
     elif metric == "mahalanobis":
