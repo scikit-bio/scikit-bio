@@ -45,6 +45,7 @@
 
 ### Bug Fixes
 
+* Fixed `skbio.diversity.alpha.chao1_ci` (and `skbio.diversity.alpha.chao1`) silently overflowing 64-bit integer arithmetic on large singleton or doubleton counts, which previously caused negative variance estimates and `(nan, nan)` confidence intervals.
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
 

@@ -62,6 +62,7 @@ def chao1(counts, bias_corrected=True):
     """
     counts = _validate_counts_vector(counts)
     o, s, d = osd(counts)
+    s, d = float(s), float(d)
 
     if not bias_corrected and s and d:
         return o + s**2 / (d * 2)
@@ -161,6 +162,7 @@ def _chao1_var_bias_corrected(s, d):
     From EstimateS manual, equation 6.
 
     """
+    s, d = float(s), float(d)
     return (
         s * (s - 1) / (2 * (d + 1))
         + (s * (2 * s - 1) ** 2) / (4 * (d + 1) ** 2)
@@ -177,6 +179,7 @@ def _chao1_var_no_doubletons(s, chao1):
     Chao1 from the same dataset.
 
     """
+    s = float(s)
     return s * (s - 1) / 2 + s * (2 * s - 1) ** 2 / 4 - s**4 / (4 * chao1)
 
 
