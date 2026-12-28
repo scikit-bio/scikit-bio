@@ -15,6 +15,8 @@ Functions
 .. autosummary::
    :toctree:
 
+    chao_jaccard
+    chao_sorensen
     unweighted_unifrac
     weighted_unifrac
 
@@ -28,6 +30,12 @@ Functions
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+from ._chao import chao_jaccard, chao_sorensen
 from ._unifrac import unweighted_unifrac, weighted_unifrac
 
-__all__ = ["unweighted_unifrac", "weighted_unifrac"]
+__all__ = [
+    "chao_jaccard",
+    "chao_sorensen",
+    "unweighted_unifrac",
+    "weighted_unifrac",
+]
