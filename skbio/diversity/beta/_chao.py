@@ -14,6 +14,28 @@ from skbio.diversity._util import _validate_counts_matrix
 def chao_jaccard(u_counts, v_counts):
     r"""Calculate Chao's abundance-based Jaccard distance.
 
+    .. versionadded:: 0.7.5
+
+    This abundance-based version of the Jaccard distance accounts for shared taxa that
+    were missed during sampling. It is defined as:
+
+    .. math::
+
+       d = 1 - \frac{UV}{U + V - UV}
+
+    where :math:`U` and :math:`V` are the estimated proportions of individuals in the
+    two communities that belong to shared taxa. For samples :math:`X` and :math:`Y`
+    with :math:`n` and :math:`m` individuals, :math:`U` is calculated over the observed
+    shared taxa as:
+
+    .. math::
+
+       U = \frac{1}{n} \left(\sum_i X_i +
+       \frac{m - 1}{m} \frac{F_1}{2 F_2} \sum_{Y_i = 1} X_i\right)
+
+    where :math:`F_1` and :math:`F_2` are the numbers of shared taxa observed once and
+    twice in :math:`Y`. :math:`V` is calculated likewise, with the samples swapped.
+
     Parameters
     ----------
     u_counts, v_counts : array_like of shape (n_taxa,)
@@ -30,43 +52,18 @@ def chao_jaccard(u_counts, v_counts):
 
     Notes
     -----
-    This metric accounts for shared taxa that were missed in one or both samples. It is
-    one minus the similarity index introduced in [1]_:
+    The metric was originally described in [1]_ as a similarity index. As suggested
+    there, :math:`F_2` is replaced by 1 if it is 0, and :math:`U` and :math:`V` cannot
+    exceed 1.
 
-    .. math::
-
-       d = 1 - \frac{UV}{U + V - UV}
-
-    where :math:`U` and :math:`V` are the estimated total relative abundances of the
-    shared taxa in the two communities. For samples :math:`X` and :math:`Y` with
-    :math:`n` and :math:`m` individuals, summing over the observed shared taxa:
-
-    .. math::
-
-       U = \sum_i \frac{X_i}{n} + \frac{m - 1}{m} \frac{f_{+1}}{2 f_{+2}}
-       \sum_i \frac{X_i}{n} I(Y_i = 1)
-
-    where :math:`f_{+1}` and :math:`f_{+2}` are the numbers of shared taxa observed
-    exactly once and twice in :math:`Y`. If :math:`f_{+2} = 0`, it is replaced by 1. If
-    :math:`U > 1`, it is replaced by 1. :math:`V` is calculated likewise with the two
-    samples swapped.
-
-    The input must be raw counts, because the correction relies on taxa observed once or
-    twice. The distance is 1 if no taxon is shared, and 0 if both samples are empty.
+    The input should be raw counts, since the correction relies on taxa observed once
+    or twice.
 
     References
     ----------
     .. [1] Chao, A., Chazdon, R. L., Colwell, R. K., & Shen, T. J. (2005). A new
        statistical approach for assessing similarity of species composition with
        incidence and abundance data. Ecology Letters, 8(2), 148-159.
-
-    Examples
-    --------
-    >>> from skbio.diversity.beta import chao_jaccard
-    >>> u = [6, 1, 2, 1, 0, 8, 0, 2]
-    >>> v = [5, 2, 1, 1, 30, 0, 1, 0]
-    >>> print(round(chao_jaccard(u, v), 3))
-    0.745
 
     """
     counts = _validate_counts_matrix([u_counts, v_counts])
@@ -75,6 +72,11 @@ def chao_jaccard(u_counts, v_counts):
 
 def chao_sorensen(u_counts, v_counts):
     r"""Calculate Chao's abundance-based Sørensen distance.
+
+    .. versionadded:: 0.7.5
+
+    It is defined as :math:`d = 1 - 2UV / (U + V)`. See :func:`chao_jaccard` for the
+    definitions of :math:`U` and :math:`V`, notes and reference.
 
     Parameters
     ----------
@@ -89,17 +91,6 @@ def chao_sorensen(u_counts, v_counts):
     See Also
     --------
     chao_jaccard
-
-    Notes
-    -----
-    This metric is defined as:
-
-    .. math::
-
-       d = 1 - \frac{2UV}{U + V}
-
-    See :func:`chao_jaccard` for :math:`U` and :math:`V`, the requirement on the input,
-    and the reference.
 
     """
     counts = _validate_counts_matrix([u_counts, v_counts])

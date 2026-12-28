@@ -57,12 +57,7 @@ _qualitative_metrics = {
 }
 
 # Names of beta diversity callables that have a faster string-keyed equivalent.
-_slow_beta_callables = {
-    "chao_jaccard",
-    "chao_sorensen",
-    "unweighted_unifrac",
-    "weighted_unifrac",
-}
+_slow_beta_callables = set(beta.__all__)
 
 
 # Beta diversity metrics implemented in SciPy's pdist.
