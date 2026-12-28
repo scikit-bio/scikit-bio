@@ -265,7 +265,16 @@ UGCUGCAUCA---------------- 33
                 obs = _clustal_to_tabular_msa(fh, constructor=CustomSequence)
 
             self.assertListEqual(list(obs.index), ['1', '2'])
-            self.assertListEqual(list(map(str, msa)), ['foo', 'bar'])
+            self.assertListEqual(list(map(str, obs)), ['foo', 'bar'])
+
+    def test_unwritable_labels(self):
+        for label in ("", " ", " first", "\tfirst", "first\nlabel", "first\rlabel"):
+            with self.subTest(label=label), StringIO() as fh:
+                msa = TabularMSA([CustomSequence("foo"), CustomSequence("bar")],
+                                 index=[label, "second"])
+                with self.assertRaisesRegex(ClustalFormatError, "Clustal identifier"):
+                    msa.write(fh, format="clustal")
+                self.assertEqual(fh.getvalue(), "")
 
     def test_duplicate_labels(self):
         msa = TabularMSA([CustomSequence('foo'),
