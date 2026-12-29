@@ -380,6 +380,20 @@ class CompositionTests(TestCase, ArrayAPITestMixin):
         perturb(self.cdata2, [1, 2, 3])
         npt.assert_allclose(self.cdata2, np.array([2, 2, 6]))
 
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_perturb_backends(self, xp, device):
+        x_np = np.array([[2.0, 2.0, 6.0], [4.0, 4.0, 2.0]])
+        y_np = np.array([10.0, 10.0, 20.0])
+        expected = np.array([[0.125, 0.125, 0.75], [1.0 / 3, 1.0 / 3, 1.0 / 3]])
+
+        for dtype in (None, xp.float32, xp.int64):
+            x = self.make_array(xp, device, x_np, dtype=dtype)
+            y = self.make_array(xp, device, y_np, dtype=dtype)
+            result = perturb(x, y)
+            self.assert_type_preserved(result, xp, device)
+            self.assertEqual(result.shape, (2, 3))
+            self.assert_close(result, expected, rtol=_RELAXED_RTOL)
+
     def test_power(self):
         pmat = power(closure(self.cdata1), 2)
         npt.assert_allclose(pmat,
@@ -401,6 +415,25 @@ class CompositionTests(TestCase, ArrayAPITestMixin):
         # make sure that inplace modification is not occurring
         power(self.cdata2, 4)
         npt.assert_allclose(self.cdata2, np.array([2, 2, 6]))
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_power_backends(self, xp, device):
+        x_np = np.array([[2.0, 2.0, 6.0], [4.0, 4.0, 2.0]])
+        expected = np.array(
+            [[0.04 / 0.44, 0.04 / 0.44, 0.36 / 0.44],
+             [0.16 / 0.36, 0.16 / 0.36, 0.04 / 0.36]]
+        )
+
+        for dtype in (None, xp.float32, xp.int64):
+            x = self.make_array(xp, device, x_np, dtype=dtype)
+            result = power(x, 2.0)
+            self.assert_type_preserved(result, xp, device)
+            self.assertEqual(result.shape, (2, 3))
+            self.assert_close(result, expected, rtol=_RELAXED_RTOL)
+
+            inv = power(result, 0.5)
+            self.assert_type_preserved(inv, xp, device)
+            self.assert_close(inv, closure(x_np), rtol=_RELAXED_RTOL)
 
     def test_perturb_inv(self):
         pmat = perturb_inv(closure(self.cdata1),
@@ -426,6 +459,24 @@ class CompositionTests(TestCase, ArrayAPITestMixin):
         # make sure that inplace modification is not occurring
         perturb_inv(self.cdata2, [1, 2, 3])
         npt.assert_allclose(self.cdata2, np.array([2, 2, 6]))
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_perturb_inv_backends(self, xp, device):
+        x_np = np.array([[2.0, 2.0, 6.0], [4.0, 4.0, 2.0]])
+        y_np = np.array([1.0, 2.0, 4.0])
+        expected = perturb_inv(x_np, y_np)
+
+        for dtype in (None, xp.float32, xp.int64):
+            x = self.make_array(xp, device, x_np, dtype=dtype)
+            y = self.make_array(xp, device, y_np, dtype=dtype)
+            result = perturb_inv(x, y)
+            self.assert_type_preserved(result, xp, device)
+            self.assertEqual(result.shape, (2, 3))
+            self.assert_close(result, expected, rtol=_RELAXED_RTOL)
+
+            roundtrip = perturb_inv(perturb(x, y), y)
+            self.assert_type_preserved(roundtrip, xp, device)
+            self.assert_close(roundtrip, closure(x_np), rtol=_RELAXED_RTOL)
 
     def test_inner(self):
         a = inner(self.cdata5, self.cdata5)
@@ -455,6 +506,35 @@ class CompositionTests(TestCase, ArrayAPITestMixin):
         npt.assert_allclose(self.cdata1,
                             np.array([[2, 2, 6],
                                       [4, 4, 2]]))
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_inner_backends(self, xp, device):
+        # 2-D vs 2-D
+        ortho = self.make_array(xp, device, self.ortho1)
+        res_2d = inner(ortho, ortho)
+        self.assert_type_preserved(res_2d, xp, device)
+        self.assertEqual(res_2d.shape, (3, 3))
+        self.assert_close(res_2d, np.identity(3), rtol=_RELAXED_RTOL, atol=1e-5)
+
+        # 1-D vs 1-D (must not emit 1-D .T deprecation warnings on PyTorch)
+        v1 = self.make_array(xp, device, self.cdata7)
+        res_1d = inner(v1, v1)
+        if not isinstance(res_1d, (float, np.floating)):
+            self.assert_type_preserved(res_1d, xp, device)
+        self.assert_close(res_1d, 2.0 / 3.0, rtol=_RELAXED_RTOL)
+
+        # 2-D vs 1-D
+        m1 = self.make_array(xp, device, self.cdata1)
+        v2 = self.make_array(xp, device, self.cdata2)
+        res_mixed = inner(m1, v2)
+        self.assert_type_preserved(res_mixed, xp, device)
+        self.assertEqual(res_mixed.shape, (2,))
+        self.assert_close(res_mixed, inner(self.cdata1, self.cdata2), rtol=_RELAXED_RTOL)
+
+        # Dimension mismatch consistently raises ValueError across backends
+        bad_dim = self.make_array(xp, device, self.cdata8)
+        with self.assertRaises(ValueError):
+            inner(m1, bad_dim)
 
     def test_multi_replace(self):
         obs = multi_replace(closure(self.cdata3))
@@ -691,6 +771,22 @@ class CompositionTests(TestCase, ArrayAPITestMixin):
         npt.assert_allclose(self.cdata1,
                             np.array([[2, 2, 6],
                                       [4, 4, 2]]))
+
+        # skip validation
+        self.assertEqual(centralize(self.cdata1, validate=False).shape, (2, 3))
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_centralize_backends(self, xp, device):
+        expected = np.array(
+            [[0.22474487, 0.22474487, 0.55051026],
+             [0.41523958, 0.41523958, 0.16952085]]
+        )
+        for dtype in (None, xp.float32, xp.int64):
+            arr = self.make_array(xp, device, self.cdata1, dtype=dtype)
+            result = centralize(arr)
+            self.assert_type_preserved(result, xp, device)
+            self.assertEqual(result.shape, (2, 3))
+            self.assert_close(result, expected, rtol=_RELAXED_RTOL)
 
     def test_ilr(self):
         mat = closure(self.cdata7)
@@ -1037,6 +1133,31 @@ class CompositionTests(TestCase, ArrayAPITestMixin):
                     psi[i, j] = -np.sqrt(r[i]/(s[i]*(r[i]+s[i])))
         npt.assert_allclose(psi, sbpbasis)
 
+        # 1-D partition vector and Python list input
+        sbp_1d = sbp_basis([1, 1, -1, 0])
+        self.assertEqual(sbp_1d.shape, (1, 4))
+        npt.assert_allclose(
+            sbp_1d,
+            np.array([[np.sqrt(1 / 6), np.sqrt(1 / 6), -np.sqrt(2 / 3), 0.0]]),
+        )
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_sbp_basis_backends(self, xp, device):
+        sbp_np = np.array(
+            [[1, -1, 0, 0, 0],
+             [1, 1, -1, 0, 0],
+             [1, 1, 1, -1, 0],
+             [1, 1, 1, 1, -1]]
+        )
+        expected = _gram_schmidt_basis(5)
+
+        for dtype in (xp.int64, xp.float32, None):
+            arr = self.make_array(xp, device, sbp_np, dtype=dtype)
+            result = sbp_basis(arr)
+            self.assert_type_preserved(result, xp, device)
+            self.assertEqual(result.shape, (4, 5))
+            self.assert_close(result, expected, rtol=_RELAXED_RTOL)
+
 
 class TestTreeBasis(TestCase):
 
@@ -1087,7 +1208,7 @@ class TestTreeBasis(TestCase):
         self.assertListEqual(exp_keys, res_keys)
 
 
-class VLRTests(TestCase):
+class VLRTests(TestCase, ArrayAPITestMixin):
     def setUp(self):
         self.mat = np.array([[1, 1, 2], [3, 5, 8], [13, 21, 55]])
         self.mat_neg = np.array([[-1, 1, 2], [3, -5, 8], [13, 21, -55]])
@@ -1157,6 +1278,32 @@ class VLRTests(TestCase):
         dism = pairwise_vlr(self.mat, ids=None, ddof=1, robust=False, validate=False)
         output = dism.data.sum() / 2
         self.assertAlmostEqual(output, 0.2857382286903922)
+
+        # Python nested list input and custom IDs / ddof
+        dism_list = pairwise_vlr(self.mat.tolist(), ids=["f1", "f2", "f3"], ddof=0)
+        self.assertEqual(dism_list.ids, ("f1", "f2", "f3"))
+        npt.assert_allclose(
+            dism_list.data,
+            pairwise_vlr(self.mat, ddof=0).data,
+        )
+
+        with self.assertRaises(NotImplementedError):
+            pairwise_vlr(self.mat, robust=True)
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_pairwise_vlr_backends(self, xp, device):
+        expected = pairwise_vlr(self.mat, ddof=1).data
+        for dtype in (None, xp.float32, xp.int64):
+            arr = self.make_array(xp, device, self.mat, dtype=dtype)
+            dism = pairwise_vlr(arr, ids=["a", "b", "c"], ddof=1)
+            self.assertEqual(dism.ids, ("a", "b", "c"))
+            self.assert_type_preserved(dism.data, xp, device)
+            self.assertEqual(dism.shape, (3, 3))
+            self.assert_close(dism.data, expected, rtol=_RELAXED_RTOL, atol=1e-6)
+
+            dism_noval = pairwise_vlr(arr, ddof=1, validate=False)
+            self.assert_type_preserved(dism_noval.data, xp, device)
+            self.assert_close(dism_noval.data, expected, rtol=_RELAXED_RTOL, atol=1e-6)
 
 
 class RCLRTests(TestCase, ArrayAPITestMixin):
