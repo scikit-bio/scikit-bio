@@ -10,17 +10,29 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import array_api_compat as _aac
 import numpy as np
 
-from skbio.util import get_rng
 from skbio.stats.composition import closure
 from skbio.table._tabular import _ingest_table
+from skbio.tree.bp import BPTree
+from skbio.util import get_rng
+from skbio.util._array import _to_numpy, ingest_array
+from skbio.util._decorator import array_api_doc
 
 if TYPE_CHECKING:  # pragma: no cover
     from collections.abc import Sequence
+    from types import ModuleType
     from numpy.typing import ArrayLike, NDArray
     from skbio.tree import TreeNode
-    from skbio.util._typing import TableLike, SeedLike
+    from skbio.util._typing import SeedLike, StdArray, TableLike
+
+
+def _float_dtype(xp: ModuleType, arr: StdArray, dev: object):
+    """Return floating dtype preserving float32/float64 or backend default float."""
+    if xp.isdtype(arr.dtype, "real floating"):
+        return arr.dtype
+    return xp.asarray(1.0, device=dev).dtype
 
 
 def _validate_labels(labels: NDArray, n: int) -> tuple[NDArray, NDArray]:
@@ -59,7 +71,10 @@ def _validate_labels(labels: NDArray, n: int) -> tuple[NDArray, NDArray]:
         If one-hot encoded labels are not valid.
 
     """
-    labels = np.asarray(labels)
+    if _aac.is_array_api_obj(labels) and not _aac.is_numpy_array(labels):
+        labels = _to_numpy(labels)
+    else:
+        labels = np.asarray(labels)
 
     if labels.ndim not in (1, 2):
         raise ValueError(
@@ -106,7 +121,7 @@ def _validate_labels(labels: NDArray, n: int) -> tuple[NDArray, NDArray]:
         return labels_index, labels
 
 
-def _normalize_matrix(matrix: NDArray) -> NDArray:
+def _normalize_matrix(matrix: StdArray) -> StdArray:
     r"""Normalize a data matrix if needed such that each row sums to 1.
 
     Parameters
@@ -120,9 +135,16 @@ def _normalize_matrix(matrix: NDArray) -> NDArray:
         Normalized matrix.
 
     """
-    if np.allclose(matrix.sum(axis=1), 1):
-        return matrix
-    return closure(matrix)
+    xp, mat = ingest_array(matrix)
+    dev = getattr(mat, "device", None)
+    f_dtype = _float_dtype(xp, mat, dev)
+    row_sums = xp.sum(xp.astype(mat, f_dtype), axis=1)
+    tol = 1e-8 + 1e-5
+    if bool(xp.all(xp.abs(row_sums - 1.0) <= tol)):
+        if xp.isdtype(mat.dtype, "real floating"):
+            return matrix
+        return xp.astype(mat, f_dtype)
+    return closure(mat)
 
 
 def _all_pairs(n: int) -> NDArray:
@@ -168,139 +190,117 @@ def _intra_class_pairs(labels: ArrayLike) -> NDArray:
         return np.empty((0, 2), dtype=np.intp)
 
 
+def _ingest_aug_table(
+    table: TableLike, taxa: Sequence | NDArray | None = None
+) -> tuple[ModuleType, StdArray, Sequence | NDArray | None]:
+    """Ingest a table_like or non-NumPy Array API buffer without device copies."""
+    if _aac.is_array_api_obj(table) and not _aac.is_numpy_array(table):
+        xp = _aac.array_namespace(table)
+        if table.ndim == 0:
+            raise TypeError(
+                f"'{table.__class__.__name__}' is not a supported table format."
+            )
+        matrix = xp.reshape(table, (1, -1)) if table.ndim == 1 else table
+        if taxa is not None and len(taxa) != matrix.shape[1]:
+            raise ValueError(
+                f"Input table has {matrix.shape[1]} features whereas "
+                f"{len(taxa)} feature IDs were provided."
+            )
+        return xp, matrix, taxa
+
+    matrix, _, taxa = _ingest_table(table, feature_ids=taxa)
+    return _aac.array_namespace(matrix), matrix, taxa
+
+
 def _format_input(
     table: TableLike,
-    labels: Sequence | NDArray,
+    labels: Sequence | StdArray | None,
     intra_class: bool | None = False,
     normalize: bool | None = False,
     taxa: Sequence | NDArray | None = None,
 ) -> tuple[
-    NDArray,
-    NDArray | None,
+    ModuleType,
+    object,
+    StdArray,
+    StdArray | None,
     NDArray,
     Sequence | NDArray | None,
 ]:
-    """Format input data for augmentation.
-
-    Parameters
-    ----------
-    table : table_like of shape (n_samples, n_features)
-        Input data table.
-    labels : array_like of shape (n_samples,) or (n_samples, n_classes), optional
-        Class labels for the data.
-    intra_class : bool, optional
-        If True, pair samples within each class.
-    normalize : bool, optional
-        If True, normalize the data.
-    taxa : array_like of shape (n_features,), optional
-        Feature IDs corresponding to tip names in a tree.
-
-    Returns
-    -------
-    matrix : ndarray of shape (n_samples, n_features)
-        Data matrix (X).
-    labels : ndarray of shape (n_samples, n_classes), optional
-        Class labels (one-hot encoded) (Y).
-    pairs : ndarray of shape (n_pairs, 2)
-        Pairs of sample indices to be mixed up.
-    taxa : array_like of shape (n_features,), optional
-        Feature IDs corresponding to tip names in a tree.
-
-    """
-    matrix, _, taxa = _ingest_table(table, feature_ids=taxa)
+    """Format input data for augmentation while preserving array backend and device."""
+    xp, matrix, taxa = _ingest_aug_table(table, taxa=taxa)
     if normalize:
         matrix = _normalize_matrix(matrix)
+    dev = getattr(matrix, "device", None)
     n_samples = matrix.shape[0]
     if labels is None:
         pairs = _all_pairs(n_samples)
         labels_2d = None
     else:
-        labels_1d, labels_2d = _validate_labels(labels, n_samples)
-        if intra_class:
-            pairs = _intra_class_pairs(labels_1d)
+        labels_1d, labels_2d_np = _validate_labels(labels, n_samples)
+        pairs = _intra_class_pairs(labels_1d) if intra_class else _all_pairs(n_samples)
+        if _aac.is_numpy_array(matrix):
+            labels_2d = labels_2d_np
+        elif np.issubdtype(labels_2d_np.dtype, np.floating):
+            labels_2d = xp.asarray(
+                labels_2d_np, dtype=_float_dtype(xp, matrix, dev), device=dev
+            )
         else:
-            pairs = _all_pairs(n_samples)
+            labels_2d = xp.asarray(labels_2d_np, dtype=xp.int64, device=dev)
     if len(pairs) == 0:
         raise ValueError("Cannot find a pair of samples to mix.")
-    return matrix, labels_2d, pairs, taxa
+    return xp, dev, matrix, labels_2d, pairs, taxa
 
 
 def _make_aug_labels(
-    labels: NDArray | None,
+    xp: ModuleType,
+    dev: object,
+    labels: StdArray | None,
     pairs: NDArray,
-    lams: NDArray,
+    lams: StdArray,
     intra_class: bool,
-) -> NDArray | None:
-    r"""Generate class labels for synthetic samples.
-
-    Parameters
-    ----------
-    labels : ndarray of shape (n, n_classes), or None
-        Original class labels in one-hot encoded format.
-    pairs : ndarray of shape (n_pairs, 2)
-        Pairs of sample indices that were mixed up to create synthetic samples.
-    lams : ndarray of shape (n, 1)
-        Lambda parameters (probabilities) used during mixing-up.
-    intra_class : bool
-        If True, samples were paired within each class.
-
-    Returns
-    -------
-    aug_labels : ndarray of shape (n, n_classes), or None
-        Synthetic class labels in one-hot encoded format.
-
-    """
+) -> StdArray | None:
+    r"""Generate class labels for synthetic samples on the target array backend."""
     if labels is None:
         return None
-    elif intra_class:
-        return labels[pairs[:, 0]]
-    else:
-        return lams * labels[pairs[:, 0]] + (1.0 - lams) * labels[pairs[:, 1]]
+    idx1 = xp.asarray(pairs[:, 0], device=dev)
+    if intra_class:
+        return labels[idx1]
+    idx2 = xp.asarray(pairs[:, 1], device=dev)
+    y1 = xp.astype(labels[idx1], lams.dtype)
+    y2 = xp.astype(labels[idx2], lams.dtype)
+    return lams * y1 + (1.0 - lams) * y2
 
 
 def _format_output(
-    aug_matrix: NDArray,
-    aug_labels: NDArray | None,
-    matrix: NDArray,
-    labels: NDArray | None,
+    xp: ModuleType,
+    aug_matrix: StdArray,
+    aug_labels: StdArray | None,
+    matrix: StdArray,
+    labels: StdArray | None,
     append: bool = False,
-) -> tuple[NDArray, NDArray]:
-    """Format output data of augmentation.
-
-    Parameters
-    ----------
-    aug_matrix : array_like of shape (n, n_features)
-        Augmented data matrix.
-    aug_labels : array_like of shape (n, n_classes), optional
-        Augmented class labels in one-hot encoded format.
-    matrix : ndarray of shape (n_samples, n_features), optional
-        Original data matrix.
-    labels : ndarray of shape (n_samples, n_classes), optional
-        Original class labels in one-hot encoded format.
-
-    Returns
-    -------
-    aug_matrix : ndarray of shape ([n_samples + ]n, n_features)
-        Augmented data matrix.
-    aug_labels : ndarray of shape ([n_samples + ]n, n_classes), optional
-        Augmented class labels in one-hot encoded format.
-
-    """
-    # concatenate original and synthetic data
+) -> tuple[StdArray, StdArray | None]:
+    """Format output data of augmentation preserving backend and device."""
     if append:
-        aug_matrix = np.concatenate([matrix, aug_matrix])
-        if aug_labels is not None:
-            aug_labels = np.concatenate([labels, aug_labels])
-
-    # not necessary because upstream code already enforced it; but for safety
-    else:
-        aug_matrix = np.asarray(aug_matrix)
-        if aug_labels is not None:
-            aug_labels = np.asarray(aug_labels)
-
+        mat_head = (
+            xp.astype(matrix, aug_matrix.dtype)
+            if matrix.dtype != aug_matrix.dtype
+            else matrix
+        )
+        aug_matrix = xp.concat([mat_head, aug_matrix], axis=0)
+        if aug_labels is not None and labels is not None:
+            lab_head = (
+                xp.astype(labels, aug_labels.dtype)
+                if labels.dtype != aug_labels.dtype
+                else labels
+            )
+            aug_labels = xp.concat([lab_head, aug_labels], axis=0)
     return aug_matrix, aug_labels
 
 
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax"],
+    devices=["cpu", "gpu"],
+)
 def mixup(
     table: TableLike,
     n: int,
@@ -404,28 +404,31 @@ def mixup(
 
     """
     rng = get_rng(seed)
-    matrix, labels, pairs, _ = _format_input(table, labels, intra_class)
+    xp, dev, matrix, labels, pairs, _ = _format_input(table, labels, intra_class)
 
     # Draw pairs of samples to mix.
     pairs_sel = pairs[rng.integers(0, len(pairs), size=n)]
 
     # Draw mixing coefficients (lambda) from a beta distribution.
-    lams = rng.beta(alpha, alpha, size=(n, 1))
+    f_dtype = _float_dtype(xp, matrix, dev)
+    lams = xp.asarray(rng.beta(alpha, alpha, size=(n, 1)), dtype=f_dtype, device=dev)
 
-    # Collect paired sample data.
-    x1 = matrix[pairs_sel[:, 0]]
-    x2 = matrix[pairs_sel[:, 1]]
+    # Collect paired sample data on the input backend/device.
+    idx1 = xp.asarray(pairs_sel[:, 0], device=dev)
+    idx2 = xp.asarray(pairs_sel[:, 1], device=dev)
+    x1 = xp.astype(matrix[idx1], f_dtype)
+    x2 = xp.astype(matrix[idx2], f_dtype)
 
     # Mix paired sample data.
     aug_matrix = lams * x1 + (1.0 - lams) * x2
 
     # Generate synthetic class labels.
-    aug_labels = _make_aug_labels(labels, pairs_sel, lams, intra_class)
+    aug_labels = _make_aug_labels(xp, dev, labels, pairs_sel, lams, intra_class)
 
-    return _format_output(aug_matrix, aug_labels, matrix, labels, append)
+    return _format_output(xp, aug_matrix, aug_labels, matrix, labels, append)
 
 
-def _aitchison_add(x: NDArray, y: NDArray) -> NDArray:
+def _aitchison_add(x: StdArray, y: StdArray) -> StdArray:
     r"""Perform Aitchison addition on two samples or sample groups.
 
     Parameters
@@ -441,10 +444,12 @@ def _aitchison_add(x: NDArray, y: NDArray) -> NDArray:
         The result of Aitchison addition.
 
     """
-    return (prod := x * y) / prod.sum(axis=-1, keepdims=True)
+    xp, x, y = ingest_array(x, y)
+    prod = x * y
+    return prod / xp.sum(prod, axis=-1, keepdims=True)
 
 
-def _aitchison_multiply(x: NDArray, p: float) -> NDArray:
+def _aitchison_multiply(x: StdArray, p: float | StdArray) -> StdArray:
     r"""Perform Aitchison multiplication on a sample (group) with a scalar.
 
     Parameters
@@ -460,9 +465,15 @@ def _aitchison_multiply(x: NDArray, p: float) -> NDArray:
         The result of Aitchison multiplication.
 
     """
-    return (exp := x**p) / exp.sum(axis=-1, keepdims=True)
+    xp, x = ingest_array(x)
+    exp = x**p
+    return exp / xp.sum(exp, axis=-1, keepdims=True)
 
 
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax"],
+    devices=["cpu", "gpu"],
+)
 def aitchison_mixup(
     table: TableLike,
     n: int,
@@ -585,15 +596,20 @@ def aitchison_mixup(
 
     """
     rng = get_rng(seed)
-    matrix, labels, pairs, _ = _format_input(table, labels, intra_class, normalize)
+    xp, dev, matrix, labels, pairs, _ = _format_input(
+        table, labels, intra_class, normalize
+    )
     pairs_sel = pairs[rng.integers(0, len(pairs), size=n)]
 
     # Draw mixing coefficients (lambda) from a beta distribution.
-    lams = rng.beta(alpha, alpha, size=(n, 1))
+    f_dtype = _float_dtype(xp, matrix, dev)
+    lams = xp.asarray(rng.beta(alpha, alpha, size=(n, 1)), dtype=f_dtype, device=dev)
 
     # Collect paired sample data to mix.
-    x1 = matrix[pairs_sel[:, 0]]
-    x2 = matrix[pairs_sel[:, 1]]
+    idx1 = xp.asarray(pairs_sel[:, 0], device=dev)
+    idx2 = xp.asarray(pairs_sel[:, 1], device=dev)
+    x1 = xp.astype(matrix[idx1], f_dtype)
+    x2 = xp.astype(matrix[idx2], f_dtype)
 
     # Perform Aitchison scalar multiplication on each side of mixture.
     s1 = _aitchison_multiply(x1, lams)
@@ -602,10 +618,14 @@ def aitchison_mixup(
     # Perform Aitchison addition to mix the two sides.
     aug_matrix = _aitchison_add(s1, s2)
 
-    aug_labels = _make_aug_labels(labels, pairs_sel, lams, intra_class)
-    return _format_output(aug_matrix, aug_labels, matrix, labels, append)
+    aug_labels = _make_aug_labels(xp, dev, labels, pairs_sel, lams, intra_class)
+    return _format_output(xp, aug_matrix, aug_labels, matrix, labels, append)
 
 
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax"],
+    devices=["cpu", "gpu"],
+)
 def compos_cutmix(
     table: TableLike,
     n: int,
@@ -710,33 +730,64 @@ def compos_cutmix(
 
     """
     rng = get_rng(seed)
-    matrix, labels, pairs, _ = _format_input(table, labels, True, normalize)
+    xp, dev, matrix, labels, pairs, _ = _format_input(table, labels, True, normalize)
     pairs_sel = pairs[rng.integers(0, len(pairs), size=n)]
 
     # Draw binary gates to control the choice between samples 1 and 2 per feature.
     probs = rng.uniform(0, 1, size=(n, 1))
-    gates = rng.binomial(1, probs, size=(n, matrix.shape[1])).astype(bool)
+    gates_np = rng.binomial(1, probs, size=(n, matrix.shape[1])).astype(bool)
+    gates = xp.asarray(gates_np, dtype=xp.bool, device=dev)
 
     # Mix sample pairs based on binary gates.
-    samples_sel = matrix[pairs_sel]
-    aug_matrix = np.where(gates, samples_sel[:, 0], samples_sel[:, 1])
+    idx1 = xp.asarray(pairs_sel[:, 0], device=dev)
+    idx2 = xp.asarray(pairs_sel[:, 1], device=dev)
+    aug_matrix = xp.where(gates, matrix[idx1], matrix[idx2])
 
     # Normalize synthetic samples (although original samples are compositional,
-    # synthetic one at this point are not, so they need to be normalized)
+    # synthetic ones at this point are not, so they need to be normalized).
     aug_matrix = closure(aug_matrix)
 
-    aug_labels = labels[pairs_sel[:, 0]] if labels is not None else None
-    return _format_output(aug_matrix, aug_labels, matrix, labels, append)
+    aug_labels = labels[idx1] if labels is not None else None
+    return _format_output(xp, aug_matrix, aug_labels, matrix, labels, append)
+
+
+def _indices_under_bptree(
+    tree: BPTree, taxon_map: dict[str, int]
+) -> tuple[list[dict[int, None]], set[str]]:
+    """Collect feature indices descending from each internal node of a BPTree."""
+    bp = _to_numpy(tree.data)
+    names = tree.names
+    seen: set[str] = set()
+    res: list[dict[int, None]] = []
+    stack: list[list] = []
+    for i in range(int(bp.shape[0])):
+        if bp[i]:
+            stack.append([i, [], False])
+        else:
+            open_pos, lst, has_child = stack.pop()
+            if has_child:
+                if lst:
+                    res.append(dict.fromkeys(lst))
+            else:
+                taxon = names[open_pos]
+                if taxon in taxon_map:
+                    lst = [taxon_map[taxon]]
+                    seen.add(taxon)
+            if stack:
+                stack[-1][2] = True
+                if lst:
+                    stack[-1][1].extend(lst)
+    return res, seen
 
 
 def _indices_under_nodes(
-    tree: TreeNode, taxa: Sequence | NDArray
+    tree: TreeNode | BPTree, taxa: Sequence | NDArray
 ) -> list[dict[int, None]]:
     """Pre-compute feature indices descending from each node.
 
     Parameters
     ----------
-    tree : TreeNode
+    tree : TreeNode or BPTree
         Reference tree.
     taxa : sequence of str
         Taxa (tip names) corresponding to feature indices.
@@ -772,28 +823,31 @@ def _indices_under_nodes(
     if len(taxon_map) < n_taxa:
         raise ValueError("All taxa must be unique.")
 
-    seen: set[str] = set()
-    seen_add = seen.add
-    res: list[dict[int, None]] = []
-    res_append = res.append
-    dict_fromkeys = dict.fromkeys
+    if isinstance(tree, BPTree):
+        res, seen = _indices_under_bptree(tree, taxon_map)
+    else:
+        seen = set()
+        seen_add = seen.add
+        res = []
+        res_append = res.append
+        dict_fromkeys = dict.fromkeys
 
-    for node in tree.postorder(include_self=True):
-        if node.children:
-            lst = []
-            for child in node.children:
-                lst.extend(child._taxa)
-                del child._taxa
-            node._taxa = lst
-            if lst:
-                res_append(dict_fromkeys(lst))
-        else:
-            if (taxon := node.name) in taxon_map:
-                node._taxa = [taxon_map[taxon]]
-                seen_add(taxon)
+        for node in tree.postorder(include_self=True):
+            if node.children:
+                lst = []
+                for child in node.children:
+                    lst.extend(child._taxa)
+                    del child._taxa
+                node._taxa = lst
+                if lst:
+                    res_append(dict_fromkeys(lst))
             else:
-                node._taxa = []
-    del tree._taxa
+                if (taxon := node.name) in taxon_map:
+                    node._taxa = [taxon_map[taxon]]
+                    seen_add(taxon)
+                else:
+                    node._taxa = []
+        del tree._taxa
 
     if missing := n_taxa - len(seen):
         raise ValueError(f"{missing} taxa are not present as tip names in the tree.")
@@ -801,17 +855,43 @@ def _indices_under_nodes(
     return res
 
 
+def _sample_phylomix_mask(
+    rng: np.random.Generator,
+    node_indices: list[dict[int, None]],
+    lams: NDArray,
+    n_taxa: int,
+) -> NDArray:
+    """Sample boolean feature-selection mask of shape (n, n_taxa)."""
+    n = len(lams)
+    n_nodes = len(node_indices)
+    sel_mask = np.zeros((n, n_taxa), dtype=bool)
+    for k, lam in enumerate(lams):
+        n_selected = int(np.ceil((1.0 - lam) * n_taxa))
+        it = iter(rng.permutation(n_nodes))
+        selected: dict[int, None] = {}
+        while len(selected) < n_selected:
+            selected.update(node_indices[next(it)])
+        sel_arr = np.fromiter(selected.keys(), dtype=np.intp)
+        sel_arr = rng.permutation(sel_arr)[:n_selected]
+        sel_mask[k, sel_arr] = True
+    return sel_mask
+
+
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax"],
+    devices=["cpu", "gpu"],
+)
 def phylomix(
     table: TableLike,
     n: int,
-    tree: TreeNode,
+    tree: TreeNode | BPTree,
     taxa: ArrayLike | None = None,
     labels: NDArray | None = None,
     intra_class: bool = False,
     alpha: float = 2.0,
     append: bool = False,
     seed: SeedLike | None = None,
-) -> tuple[NDArray, NDArray | None]:
+) -> tuple[StdArray, StdArray | None]:
     r"""Data augmentation by PhyloMix.
 
     Parameters
@@ -820,8 +900,12 @@ def phylomix(
         Input data table to be augmented.
     n : int
         Number of synthetic samples to generate.
-    tree : TreeNode
+    tree : TreeNode or BPTree
         Tree structure modeling the relationships between features.
+
+        .. versionchanged:: 0.7.5
+            Can also accept a :class:`~skbio.tree.BPTree`.
+
     taxa : array_like of shape (n_features,), optional
         Taxa (tip names) in ``tree`` corresponding to individual features. Can be
         omitted if ``table`` already contains feature IDs that are taxa. Otherwise
@@ -904,7 +988,9 @@ def phylomix(
 
     """
     rng = get_rng(seed)
-    matrix, labels, pairs, taxa = _format_input(table, labels, intra_class, taxa=taxa)
+    xp, dev, matrix, labels, pairs, taxa = _format_input(
+        table, labels, intra_class, taxa=taxa
+    )
     if taxa is None:
         raise ValueError("Taxa must be included in table or explicitly provided.")
     n_taxa = len(taxa)
@@ -913,74 +999,42 @@ def phylomix(
 
     # Pre-calculate feature indices descending from each node.
     node_indices = _indices_under_nodes(tree, taxa)
-    n_nodes = len(node_indices)
 
     # Draw mixing coefficients (lambda) from a beta distribution.
-    lams = rng.beta(alpha, alpha, size=n)
+    lams_np = rng.beta(alpha, alpha, size=n)
 
-    # Randomly shuffle about half of the pairs. This is because each pair of samples
-    # are not treated symmetrically in the algorithm. Meanwhile, pairs were generated
-    # with the smaller index on the left. If shuffling isn't performed, the algorithm
-    # will bias toward one side of the list of samples.
+    # Randomly shuffle about half of the pairs so left/right asymmetry is unbiased.
     gates = rng.random(n) < 0.5
     pairs_sel[gates] = pairs_sel[gates][:, ::-1]
 
-    aug_matrix = []
-    for (idx1, idx2), lam in zip(pairs_sel, lams):
-        x1, x2 = matrix[idx1], matrix[idx2]
+    # Sample selected clade feature mask (n, n_taxa), then execute mixing in one
+    # batched device pass without in-place array mutation (compatible with JAX/GPU).
+    sel_mask_np = _sample_phylomix_mask(rng, node_indices, lams_np, n_taxa)
+    mask = xp.asarray(sel_mask_np, dtype=xp.bool, device=dev)
 
-        # Number of features to select (ratio: 1 - lambda).
-        n_selected = int(np.ceil((1.0 - lam) * n_taxa))
+    idx1 = xp.asarray(pairs_sel[:, 0], device=dev)
+    idx2 = xp.asarray(pairs_sel[:, 1], device=dev)
+    x1 = matrix[idx1]
+    x2 = matrix[idx2]
+    zero = xp.zeros((), dtype=matrix.dtype, device=dev)
 
-        # Shuffle nodes.
-        it = iter(rng.permutation(n_nodes))
+    total1 = xp.sum(xp.where(mask, x1, zero), axis=1, keepdims=True)
+    total2 = xp.sum(xp.where(mask, x2, zero), axis=1, keepdims=True)
+    both_pos = (total1 > 0) & (total2 > 0)
 
-        # Randomly sample nodes and add their descending feature indices to selection,
-        # until it reaches a given size.
-        # Note 1: Nodes may overlap each other, thus descending feature indices may be
-        # redundant.
-        # Note 2: Dictionary is used instead of set because the order of elements in a
-        # dictionary is stable (unlike set, which is unstable).
-        # See `_indices_under_nodes` for how it was done.
-        # Note 3: One cannot predict how many nodes need to be sampled in order to get
-        # n_selected features. Otherwise one can do the following:
-        #
-        #     nodes_sel = rng.choice(n_nodes, size=num_nodes_to_sample)
-        #     selected = np.unique(np.fromiter(itertools.chain.from_iterable(
-        #         node_indices[i].keys() for i in nodes_self), dtype=np.intp))
-        #
-        # Note 4: It it guaranteed that n_selected <= n_taxa <= n_taxa_in_tree,
-        # therefore the `while` loop won't last infinitely.
-        selected: dict[str, None] = {}
-        while len(selected) < n_selected:
-            selected.update(node_indices[next(it)])
+    r_dtype = (
+        matrix.dtype
+        if xp.isdtype(matrix.dtype, "real floating")
+        else xp.asarray(1.0, dtype=xp.float64, device=dev).dtype
+    )
+    t1_f = xp.astype(total1, r_dtype)
+    t2_f = xp.astype(total2, r_dtype)
+    safe_t2 = xp.where(both_pos, t2_f, xp.ones_like(t2_f))
+    scaled_x2 = xp.astype(xp.astype(x2, r_dtype) * (t1_f / safe_t2), matrix.dtype)
+    aug_matrix = xp.where(mask & both_pos, scaled_x2, x1)
 
-        # Drop out extra indices.
-        # Permutation is used instead of sorting because we just want stable selection
-        # of indices whereas order doesn't matter. `matrix[selected]` should always be
-        # the same regardless of order.
-        selected = np.fromiter(selected.keys(), dtype=np.intp)
-        selected = rng.permutation(selected)[:n_selected]
-
-        # Take selected features from sample 2, scale them to match sample 1, then
-        # replace those in sample 1.
-        # Note that samples 1 and 2 are not treated equally. The synthetic sample will
-        # will have the same scale as sample 1.
-        x1_sel, x2_sel = x1[selected], x2[selected]
-        total1, total2 = x1_sel.sum(), x2_sel.sum()
-        if total1 > 0 and total2 > 0:
-            # removed astype(int) so phylomix could handle compositional input
-            # (total1 / total2) is guaranteed to be float, therefore
-            # leaf_counts2 * (total1 / total2) is also guaranteed to be float
-            x_mix = x1.copy()
-            x_mix[selected] = x2_sel * (total1 / total2)
-            aug_matrix.append(x_mix)
-
-        # If either is zero, just use sample 1.
-        else:
-            aug_matrix.append(x1)
-
-    aug_matrix = np.vstack(aug_matrix)
-
-    aug_labels = _make_aug_labels(labels, pairs_sel, lams.reshape(-1, 1), intra_class)
-    return _format_output(aug_matrix, aug_labels, matrix, labels, append)
+    lams_xp = xp.asarray(
+        lams_np.reshape(-1, 1), dtype=_float_dtype(xp, matrix, dev), device=dev
+    )
+    aug_labels = _make_aug_labels(xp, dev, labels, pairs_sel, lams_xp, intra_class)
+    return _format_output(xp, aug_matrix, aug_labels, matrix, labels, append)

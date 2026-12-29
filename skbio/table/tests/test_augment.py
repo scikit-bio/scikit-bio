@@ -12,13 +12,11 @@ import numpy as np
 import numpy.testing as npt
 import pandas as pd
 
-from skbio.tree import TreeNode
+from skbio import TreeNode
+from skbio.tree import BPTree
 from skbio.stats.composition import closure
+from skbio.table import aitchison_mixup, compos_cutmix, mixup, phylomix
 from skbio.table._augment import (
-    mixup,
-    aitchison_mixup,
-    compos_cutmix,
-    phylomix,
     _validate_labels,
     _normalize_matrix,
     _all_pairs,
@@ -27,9 +25,10 @@ from skbio.table._augment import (
     _aitchison_multiply,
     _indices_under_nodes,
 )
+from skbio.util._testing import ArrayAPITestMixin, array_backends
 
 
-class AugmentationTests(TestCase):
+class AugmentationTests(TestCase, ArrayAPITestMixin):
 
     def setUp(self):
         # a normal example (10 x 10)
@@ -143,6 +142,12 @@ class AugmentationTests(TestCase):
         obs = _normalize_matrix(matrix)
         exp = np.array([[0.2, 0.5, 0.3], [0.3, 0.6, 0.1]])
         npt.assert_allclose(obs, exp)
+
+        # integer matrix whose rows already sum to 1 is promoted to float
+        int_unit = np.array([[1, 0, 0], [0, 1, 0]], dtype=int)
+        obs_unit = _normalize_matrix(int_unit)
+        self.assertTrue(np.issubdtype(obs_unit.dtype, np.floating))
+        npt.assert_allclose(obs_unit, int_unit.astype(float))
 
     def test_aitchison_add(self):
         """Test Aitchison addition."""
@@ -866,6 +871,169 @@ class AugmentationTests(TestCase):
         df = pd.DataFrame(matrix, columns=list("uvwxy"))
         obs_mat, obs_lab = phylomix(df, n=5, tree=tree, taxa=taxa, seed=42)
         npt.assert_array_equal(obs_mat, exp_mat)
+
+    def test_phylomix_bptree(self):
+        bp_tree = BPTree.from_treenode(self.tree)
+        obs_bp = _indices_under_nodes(bp_tree, self.taxa)
+        exp_tn = _indices_under_nodes(self.tree, self.taxa)
+        self.assertEqual(len(obs_bp), len(exp_tn))
+        for o, e in zip(obs_bp, exp_tn):
+            self.assertListEqual(list(o.keys()), list(e.keys()))
+
+        # Partial taxa coverage
+        sub_taxa = ["O3", "O7", "O1", "O4", "O9"]
+        obs_sub = _indices_under_nodes(bp_tree, sub_taxa)
+        exp_sub = _indices_under_nodes(self.tree, sub_taxa)
+        self.assertEqual([list(d.keys()) for d in obs_sub], [list(d.keys()) for d in exp_sub])
+
+        # Exact bit-for-bit phylomix parity between BPTree and TreeNode
+        obs_mat, obs_lab = phylomix(
+            self.matrix, n=10, tree=bp_tree, taxa=self.taxa, labels=self.labels_3, seed=42
+        )
+        exp_mat, exp_lab = phylomix(
+            self.matrix, n=10, tree=self.tree, taxa=self.taxa, labels=self.labels_3, seed=42
+        )
+        npt.assert_array_equal(obs_mat, exp_mat)
+        npt.assert_allclose(obs_lab, exp_lab)
+
+        # Error checks on BPTree
+        with self.assertRaisesRegex(ValueError, "All taxa must be unique"):
+            _indices_under_nodes(bp_tree, ["O1", "O2", "O1"])
+        with self.assertRaisesRegex(ValueError, "2 taxa are not present"):
+            _indices_under_nodes(bp_tree, ["O1", "X2", "O3", "X4", "O5"])
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_mixup_backends(self, xp, device):
+        exp_mat, exp_lab = mixup(self.matrix, n=8, labels=self.labels_2, seed=42)
+        exp_app_mat, exp_app_lab = mixup(
+            self.matrix, n=8, labels=self.labels_2, append=True, seed=42
+        )
+        exp_intra_mat, exp_intra_lab = mixup(
+            self.matrix, n=8, labels=self.labels_2, intra_class=True, seed=42
+        )
+
+        for dtype in (None, xp.float32, xp.int64):
+            arr = self.make_array(xp, device, self.matrix, dtype=dtype)
+            labs = self.make_array(xp, device, self.labels_2, dtype=xp.int64)
+
+            obs_mat, obs_lab = mixup(arr, n=8, labels=labs, seed=42)
+            self.assert_type_preserved(obs_mat, xp, device)
+            self.assert_type_preserved(obs_lab, xp, device)
+            self.assert_close(obs_mat, exp_mat, rtol=1e-5, atol=1e-5)
+            self.assert_close(obs_lab, exp_lab, rtol=1e-5, atol=1e-5)
+
+            app_mat, app_lab = mixup(arr, n=8, labels=labs, append=True, seed=42)
+            self.assert_type_preserved(app_mat, xp, device)
+            self.assert_type_preserved(app_lab, xp, device)
+            self.assert_close(app_mat, exp_app_mat, rtol=1e-5, atol=1e-5)
+            self.assert_close(app_lab, exp_app_lab, rtol=1e-5, atol=1e-5)
+
+            in_mat, in_lab = mixup(arr, n=8, labels=labs, intra_class=True, seed=42)
+            self.assert_type_preserved(in_mat, xp, device)
+            self.assert_type_preserved(in_lab, xp, device)
+            self.assert_close(in_mat, exp_intra_mat, rtol=1e-5, atol=1e-5)
+            self.assert_close(in_lab, exp_intra_lab, rtol=1e-5, atol=1e-5)
+
+        # Soft 2-D float labels on device
+        soft_np = np.column_stack((1.0 - 0.2 * self.labels_2, 0.2 * self.labels_2))
+        arr_f = self.make_array(xp, device, self.matrix)
+        soft_labs = self.make_array(xp, device, soft_np)
+        s_mat, s_lab = mixup(arr_f, n=4, labels=soft_labs, seed=42)
+        self.assert_type_preserved(s_mat, xp, device)
+        self.assert_type_preserved(s_lab, xp, device)
+
+        # 0-D scalar input raises TypeError, 1-D vector raises cannot find pair
+        scalar = self.make_array(xp, device, 5.0)
+        with self.assertRaises(TypeError):
+            mixup(scalar, n=2)
+        vec = self.make_array(xp, device, [1.0, 2.0, 3.0])
+        with self.assertRaisesRegex(ValueError, "Cannot find a pair"):
+            mixup(vec, n=2)
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_aitchison_mixup_backends(self, xp, device):
+        exp_mat, exp_lab = aitchison_mixup(
+            self.matrix, n=8, labels=self.labels_2, append=True, seed=42
+        )
+        normed_np = closure(self.matrix)
+        exp_norm_mat, _ = aitchison_mixup(normed_np, n=8, normalize=True, seed=42)
+
+        for dtype in (None, xp.float32, xp.int64):
+            arr = self.make_array(xp, device, self.matrix, dtype=dtype)
+            labs = self.make_array(xp, device, self.labels_2, dtype=xp.int64)
+            obs_mat, obs_lab = aitchison_mixup(
+                arr, n=8, labels=labs, append=True, seed=42
+            )
+            self.assert_type_preserved(obs_mat, xp, device)
+            self.assert_type_preserved(obs_lab, xp, device)
+            self.assert_close(obs_mat, exp_mat, rtol=1e-5, atol=1e-5)
+            self.assert_close(obs_lab, exp_lab, rtol=1e-5, atol=1e-5)
+
+        arr_norm = self.make_array(xp, device, normed_np)
+        obs_norm, obs_none = aitchison_mixup(arr_norm, n=8, normalize=True, seed=42)
+        self.assertIsNone(obs_none)
+        self.assert_type_preserved(obs_norm, xp, device)
+        self.assert_close(obs_norm, exp_norm_mat, rtol=1e-5, atol=1e-5)
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_compos_cutmix_backends(self, xp, device):
+        exp_mat, exp_lab = compos_cutmix(
+            self.matrix, n=8, labels=self.labels_3, append=True, seed=42
+        )
+        for dtype in (None, xp.float32, xp.int64):
+            arr = self.make_array(xp, device, self.matrix, dtype=dtype)
+            labs = self.make_array(xp, device, self.labels_3, dtype=xp.int64)
+            obs_mat, obs_lab = compos_cutmix(
+                arr, n=8, labels=labs, append=True, seed=42
+            )
+            self.assert_type_preserved(obs_mat, xp, device)
+            self.assert_type_preserved(obs_lab, xp, device)
+            self.assert_close(obs_mat, exp_mat, rtol=1e-5, atol=1e-5)
+            self.assert_close(obs_lab, exp_lab, rtol=1e-5, atol=1e-5)
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_phylomix_backends(self, xp, device):
+        bp_base = BPTree.from_treenode(self.tree)
+        bp_tree = BPTree(
+            self.make_array(xp, device, np.array(bp_base.data, copy=True), dtype=xp.uint8),
+            names=bp_base.names,
+        )
+        exp_int_mat, exp_int_lab = phylomix(
+            self.matrix, n=10, tree=self.tree, taxa=self.taxa, labels=self.labels_2,
+            append=True, seed=42,
+        )
+        float_np = self.matrix.astype(np.float64) / 10.0
+        exp_flt_mat, exp_flt_lab = phylomix(
+            float_np, n=10, tree=self.tree, taxa=self.taxa, labels=self.labels_2,
+            seed=42,
+        )
+
+        # Integer counts (exact integer truncation preserved across backends)
+        arr_int = self.make_array(xp, device, self.matrix, dtype=xp.int64)
+        labs = self.make_array(xp, device, self.labels_2, dtype=xp.int64)
+        obs_int_mat, obs_int_lab = phylomix(
+            arr_int, n=10, tree=bp_tree, taxa=self.taxa, labels=labs,
+            append=True, seed=42,
+        )
+        self.assert_type_preserved(obs_int_mat, xp, device)
+        self.assert_type_preserved(obs_int_lab, xp, device)
+        self.assert_close(obs_int_mat, exp_int_mat)
+        self.assert_close(obs_int_lab, exp_int_lab, rtol=1e-5, atol=1e-5)
+
+        # Floating proportions (float32 and float64)
+        for dtype in (None, xp.float32):
+            arr_flt = self.make_array(xp, device, float_np, dtype=dtype)
+            obs_flt_mat, obs_flt_lab = phylomix(
+                arr_flt, n=10, tree=bp_tree, taxa=self.taxa, labels=labs, seed=42
+            )
+            self.assert_type_preserved(obs_flt_mat, xp, device)
+            self.assert_type_preserved(obs_flt_lab, xp, device)
+            self.assert_close(obs_flt_mat, exp_flt_mat, rtol=1e-5, atol=1e-5)
+            self.assert_close(obs_flt_lab, exp_flt_lab, rtol=1e-5, atol=1e-5)
+
+        # Mismatched taxa count raises ValueError across backends
+        with self.assertRaisesRegex(ValueError, "features whereas"):
+            phylomix(arr_int, n=4, tree=bp_tree, taxa=["O0", "O1"], seed=42)
 
 
 if __name__ == "__main__":
