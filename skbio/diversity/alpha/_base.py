@@ -331,9 +331,9 @@ def esty_ci(counts):
        estimator of the coverage of a random sample". Ann Statist 11: 905-912.
 
     """
-    N = counts.sum()
-    f1 = (counts == 1).sum()
-    f2 = (counts == 2).sum()
+    N = counts.sum(dtype=np.float64)
+    f1 = np.float64((counts == 1).sum())
+    f2 = np.float64((counts == 2).sum())
     z = 1.959963985
     W = (f1 * (N - f1) + 2 * N * f2) / (N**3)
     return f1 / N - z * np.sqrt(W), f1 / N + z * np.sqrt(W)
