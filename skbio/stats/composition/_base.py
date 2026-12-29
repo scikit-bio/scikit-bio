@@ -240,6 +240,10 @@ def _closure_two(x, y, validate):
     return xp, _closure(xp, x), _closure(xp, y)
 
 
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax", "dask"],
+    devices=["cpu", "gpu"],
+)
 def perturb(x: ArrayLike, y: ArrayLike, validate: bool = True) -> StdArray:
     r"""Perform the perturbation operation.
 
@@ -300,6 +304,10 @@ def perturb(x: ArrayLike, y: ArrayLike, validate: bool = True) -> StdArray:
     return _closure(xp, cx * cy)
 
 
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax", "dask"],
+    devices=["cpu", "gpu"],
+)
 def perturb_inv(x: ArrayLike, y: ArrayLike, validate: bool = True) -> StdArray:
     r"""Perform the inverse perturbation operation.
 
@@ -348,6 +356,10 @@ def perturb_inv(x: ArrayLike, y: ArrayLike, validate: bool = True) -> StdArray:
     return _closure(xp, cx / cy)
 
 
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax", "dask"],
+    devices=["cpu", "gpu"],
+)
 def power(x: ArrayLike, a: float, validate: bool = True) -> StdArray:
     r"""Perform the power operation.
 
@@ -395,9 +407,15 @@ def power(x: ArrayLike, a: float, validate: bool = True) -> StdArray:
     if validate:
         _check_composition(xp, x)
     cx = _closure(xp, x)
-    return _closure(xp, cx**a).squeeze()
+    res = _closure(xp, cx**a)
+    axes = tuple(i for i, s in enumerate(res.shape) if s == 1)
+    return xp.squeeze(res, axis=axes) if axes else res
 
 
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax", "dask"],
+    devices=["cpu", "gpu"],
+)
 def inner(x: ArrayLike, y: ArrayLike, validate: bool = True) -> StdArray:
     r"""Calculate the Aitchson inner product.
 
@@ -435,8 +453,13 @@ def inner(x: ArrayLike, y: ArrayLike, validate: bool = True) -> StdArray:
 
     """
     xp, cx, cy = _closure_two(x, y, validate)
+    if cx.shape[-1] != cy.shape[-1]:
+        raise ValueError(
+            f"Incompatible component counts: {cx.shape[-1]} and {cy.shape[-1]}."
+        )
     clrx, clry = _clr(xp, cx, axis=-1), _clr(xp, cy, axis=-1)
-    return xp.matmul(clrx, clry.T)
+    clry_t = clry if clry.ndim == 1 else xp.moveaxis(clry, -1, -2)
+    return xp.matmul(clrx, clry_t)
 
 
 @array_api_doc(
@@ -1277,13 +1300,21 @@ def _alr_inv(xp: ModuleType, mat: StdArray, ref_idx: int, axis: int) -> StdArray
     return _closure(xp, comp, axis)
 
 
-def centralize(mat: ArrayLike) -> StdArray:
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax", "dask"],
+    devices=["cpu", "gpu"],
+)
+def centralize(mat: ArrayLike, validate: bool = True) -> StdArray:
     r"""Center data around its geometric average.
 
     Parameters
     ----------
     mat : array_like of shape (n_compositions, n_components)
         A matrix of proportions.
+    validate : bool, default True
+        Check if the compositions are legitimate.
+
+        .. versionadded:: 0.7.5
 
     Returns
     -------
@@ -1300,11 +1331,12 @@ def centralize(mat: ArrayLike) -> StdArray:
            [ 0.32495488,  0.18761279,  0.16247744,  0.32495488]])
 
     """
-    from scipy.stats import gmean
-
-    mat = closure(mat)
-    cen = gmean(mat, axis=0)
-    return perturb_inv(mat, cen)
+    xp, mat = ingest_array(mat)
+    if validate:
+        _check_composition(xp, mat)
+    mat = _closure(xp, mat)
+    cen = xp.exp(xp.mean(xp.log(mat), axis=0, keepdims=True))
+    return _closure(xp, mat / cen)
 
 
 def _vlr(x, y, ddof):
@@ -1425,32 +1457,37 @@ def vlr(x, y, ddof=1, robust=False):
         return _vlr(**kwargs)
 
 
-def _pairwise_vlr(mat, ddof):
+def _pairwise_vlr(xp: ModuleType, mat: StdArray, ddof: int) -> StdArray:
     r"""Perform pairwise variance log ratio transformation.
 
     Parameters
     ----------
-    mat : array_like of shape (n_compositions, n_components)
+    xp : namespace
+        The array API compatible namespace corresponding ``mat``.
+    mat : array of shape (n_compositions, n_components)
         A matrix of proportions.
     ddof : int
         Degrees of freedom.
 
     Returns
     -------
-    ndarray of shape (n_compositions, n_compositions)
+    ndarray of shape (n_components, n_components)
         Distance matrix of variance log ratio values.
 
     """
-    # Log Transform
-    X_log = np.log(mat)
+    X_log = xp.log(mat)
+    X_centered = X_log - xp.mean(X_log, axis=0, keepdims=True)
+    cov = xp.matmul(xp.moveaxis(X_centered, -1, -2), X_centered) / (
+        X_log.shape[0] - ddof
+    )
+    diag = xp.linalg.diagonal(cov)
+    return (-2 * cov + diag[:, None]) + diag[None, :]
 
-    # Variance Log Ratio
-    covariance = np.cov(X_log.T, ddof=ddof)
-    diagonal = np.diagonal(covariance)
-    vlr_data = -2 * covariance + diagonal[:, np.newaxis] + diagonal
-    return vlr_data
 
-
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax"],
+    devices=["cpu", "gpu"],
+)
 def pairwise_vlr(mat, ids=None, ddof=1, robust=False, validate=True):
     r"""Perform pairwise variance log ratio transformation.
 
@@ -1503,29 +1540,22 @@ def pairwise_vlr(mat, ids=None, ddof=1, robust=False, validate=True):
     """
     from skbio.stats.distance import DistanceMatrix
 
-    # Mask zeros
-    mat = closure(mat.astype(np.float64))
-
-    # Set up input and parameters
-    kwargs = {
-        "mat": mat,
-        "ddof": ddof,
-    }
-
-    # Variance log ratio
     if robust:
         raise NotImplementedError("Pairwise version of robust VLR is not implemented.")
-    else:
-        vlr_data = _pairwise_vlr(**kwargs)
 
-    # Return distance matrix
+    xp, mat = ingest_array(mat)
+    mat = closure(mat)
+    vlr_data = _pairwise_vlr(xp, mat, ddof=ddof)
+
     if validate:
-        vlr_data = 0.5 * (vlr_data + vlr_data.T)
+        vlr_data = 0.5 * (vlr_data + xp.moveaxis(vlr_data, -1, -2))
+        dev = getattr(vlr_data, "device", None)
+        eye = xp.eye(vlr_data.shape[0], dtype=xp.bool, device=dev)
+        zero = xp.zeros((), dtype=vlr_data.dtype, device=dev)
+        vlr_data = xp.where(eye & xp.isfinite(vlr_data), zero, vlr_data)
         return DistanceMatrix(vlr_data, ids=ids)
 
-    # Return dissimilarity matrix
-    else:
-        return DistanceMatrix(vlr_data, ids=ids, validate=False)
+    return DistanceMatrix(vlr_data, ids=ids, validate=False)
 
 
 def tree_basis(tree):
@@ -1669,7 +1699,11 @@ def _gram_schmidt_basis(n):
     return basis.T
 
 
-def sbp_basis(sbp):
+@array_api_doc(
+    backends=["numpy", "cupy", "torch", "jax", "dask"],
+    devices=["cpu", "gpu"],
+)
+def sbp_basis(sbp: ArrayLike) -> StdArray:
     r"""Build an orthonormal basis from a sequential binary partition (SBP).
 
     A SBP is a hierarchical collection of binary divisions of compositional
@@ -1733,14 +1767,24 @@ def sbp_basis(sbp):
        version 1.40-1. https://CRAN.R-project.org/package=compositions.
 
     """
-    n_pos = (sbp == 1).sum(axis=1)
-    n_neg = (sbp == -1).sum(axis=1)
-    psi = np.zeros(sbp.shape)
-    for i in range(0, sbp.shape[0]):
-        psi[i, :] = sbp[i, :] * np.sqrt(
-            (n_neg[i] / n_pos[i]) ** sbp[i, :] / np.sum(np.abs(sbp[i, :]))
-        )
-    return psi
+    xp, sbp = ingest_array(sbp)
+    if sbp.ndim < 2:
+        sbp = xp.reshape(sbp, (1, -1))
+    dev = getattr(sbp, "device", None)
+    dtype = (
+        sbp.dtype
+        if xp.isdtype(sbp.dtype, "real floating")
+        else xp.asarray(1.0, device=dev).dtype
+    )
+    pos_mask = sbp == 1
+    neg_mask = sbp == -1
+    n_pos = xp.astype(xp.sum(pos_mask, axis=1, keepdims=True), dtype)
+    n_neg = xp.astype(xp.sum(neg_mask, axis=1, keepdims=True), dtype)
+    n_tot = n_pos + n_neg
+    pos_val = xp.sqrt(n_neg / (n_pos * n_tot))
+    neg_val = -xp.sqrt(n_pos / (n_neg * n_tot))
+    zero = xp.zeros(sbp.shape, dtype=dtype, device=dev)
+    return xp.where(pos_mask, pos_val, xp.where(neg_mask, neg_val, zero))
 
 
 def _check_basis(
