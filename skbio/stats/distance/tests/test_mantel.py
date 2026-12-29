@@ -318,6 +318,23 @@ class InternalMantelTests(MantelTestData):
                 mantel(self.minx_dm, self.miny_dm, method=method,
                        permutations=0, engine="julia")
 
+    def test_pearson_float32(self):
+        # float32 input should give the same statistics as float64
+        rng = np.random.default_rng(42)
+        n = 2000
+        x = rng.random(n * (n - 1) // 2)
+        y = x + 0.3 * rng.random(x.size)
+        for condensed in (True, False):
+            obs, exp = (
+                _mantel_stats_pearson(
+                    DistanceMatrix(x.astype(dtype), condensed=condensed),
+                    DistanceMatrix(y.astype(dtype), condensed=condensed),
+                    permutations=1, seed=0)
+                for dtype in (np.float32, np.float64)
+            )
+            npt.assert_allclose(obs[0], exp[0], rtol=0, atol=1e-7)
+            npt.assert_allclose(obs[1], exp[1], rtol=0, atol=1e-7)
+
     def test_pearsonr_full(self):
         """
         Compare the optimized version of pearson mantel
