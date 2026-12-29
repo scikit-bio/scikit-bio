@@ -111,6 +111,15 @@ class BaseTests(TestCase):
 
         self.assertTrue(np.isnan(esty_ci([0, 0])))
 
+        # regression test for integer overflow in N**3 (gh-2833)
+        for tail in (2_500_000, 3_000_000):
+            base = np.array([1, 2, tail], dtype=np.float64)
+            expected = esty_ci(base)
+            for dtype in (np.int32, np.uint32, np.int64, np.uint64):
+                obs = esty_ci(base.astype(dtype))
+                self.assertTrue(np.all(np.isfinite(obs)))
+                npt.assert_allclose(obs, expected, rtol=1e-12)
+
     def test_fisher_alpha(self):
         exp = 2.7823796
         arr = np.array([4, 3, 4, 0, 1, 0, 2])
