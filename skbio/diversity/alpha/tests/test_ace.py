@@ -11,6 +11,9 @@ import unittest
 import numpy as np
 import numpy.testing as npt
 
+
+from skbio import Table
+from skbio.diversity import alpha_diversity
 from skbio.diversity.alpha import ace
 
 
@@ -38,6 +41,19 @@ class AceTests(unittest.TestCase):
     def test_ace_accepts_integer_valued_floats(self):
         counts = np.array([12.0, 2.0, 8.0])
         npt.assert_almost_equal(ace(counts), 3.0)
+    
+    def test_ace_with_table_input(self):
+        counts = np.array([12, 2, 8])
+        table = Table(
+            counts.reshape(-1, 1),
+            ["a", "b", "c"],
+            ["sample1"],
+        )
+
+        array_result = ace(counts)
+        table_result = alpha_diversity("ace", table)
+
+        npt.assert_almost_equal(table_result["sample1"], array_result)
 
     def test_ace_rejects_invalid_counts(self):
         invalid_counts = [
