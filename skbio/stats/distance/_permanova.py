@@ -681,6 +681,28 @@ def permanova(
     the sample distance matrix and habitat labels to assess whether communities vary
     more in one habitat than in the other.
 
+    The groups can also have different numbers of samples. For example, if
+    group A has two observations and group B has three, put all five rows in
+    the same sample-by-feature table. Compute one distance matrix from that
+    table so it includes distances both within and between groups.
+
+    >>> from skbio.diversity import beta_diversity
+    >>> observations = [[2, 4], [3, 3], [8, 9], [9, 8], [7, 9]]
+    >>> ids = ["a1", "a2", "b1", "b2", "b3"]
+    >>> distances = beta_diversity("euclidean", observations, ids=ids)
+    >>> distances.shape
+    (5, 5)
+
+    Supply one group label for each row, in the same order as the distance
+    matrix IDs.
+
+    >>> groups = ["A", "A", "B", "B", "B"]
+    >>> result = permanova(distances, groups, permutations=99, seed=42)
+    >>> round(float(result["test statistic"]), 2)
+    55.91
+    >>> float(result["p-value"])
+    0.1
+
     """
     if not isinstance(distmat, DistanceMatrix):
         raise TypeError("Input must be a DistanceMatrix.")
