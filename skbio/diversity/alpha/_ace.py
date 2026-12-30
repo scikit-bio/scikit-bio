@@ -8,7 +8,7 @@
 
 import numpy as np
 
-from skbio.diversity._util import _validate_counts_vector
+from skbio.diversity._util import _validate_integer_counts_vector
 
 
 def ace(counts, rare_threshold=10):
@@ -82,7 +82,7 @@ def ace(counts, rare_threshold=10):
        10:227-246.
 
     """
-    counts = _validate_counts_vector(counts)
+    counts = _validate_integer_counts_vector(counts)
     freq_counts = np.bincount(counts)
     s_rare = _taxa_rare(freq_counts, rare_threshold)
     singles = freq_counts[1]

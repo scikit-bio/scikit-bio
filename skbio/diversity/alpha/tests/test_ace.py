@@ -35,6 +35,23 @@ class AceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ace([0, 0, 43, 0, 1, 0, 1, 42, 1, 43])
 
+    def test_ace_accepts_integer_valued_floats(self):
+        counts = np.array([12.0, 2.0, 8.0])
+        npt.assert_almost_equal(ace(counts), 3.0)
+
+    def test_ace_rejects_invalid_counts(self):
+        invalid_counts = [
+            [1.5, 2.0],
+            [1.0, np.nan],
+            [1.0, np.inf],
+            [-1.0, 2.0],
+        ]
+
+        for counts in invalid_counts:
+            with self.subTest(counts=counts):
+                with self.assertRaises(ValueError):
+                    ace(counts)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -91,6 +91,18 @@ def _validate_counts_vector(counts, cast_int=False):
     return counts
 
 
+def _validate_integer_counts_vector(counts):
+    """Validate a counts vector and convert it to integers."""
+    counts = _validate_counts_vector(counts)
+    if not np.all(np.isfinite(counts)):
+        raise ValueError("Counts must be finite.")
+    if np.any(counts % 1 != 0):
+        raise ValueError("Counts must be whole numbers.")
+    if np.any(counts >= 2**63):
+        raise ValueError("Counts are too large.")
+    return counts.astype(int)
+
+
 def _validate_counts_matrix(counts, cast_int=False):
     """Validate and convert input to an acceptable counts matrix type.
 

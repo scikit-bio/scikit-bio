@@ -9,7 +9,7 @@
 import numpy as np
 
 from skbio.util import get_rng
-from skbio.diversity._util import _validate_counts_vector
+from skbio.diversity._util import _validate_integer_counts_vector
 
 
 def lladser_pe(counts, r=10, seed=None):
@@ -51,7 +51,7 @@ def lladser_pe(counts, r=10, seed=None):
        2011.
 
     """
-    counts = _validate_counts_vector(counts)
+    counts = _validate_integer_counts_vector(counts)
     sample = _expand_counts(counts)
     rng = get_rng(seed)
     rng.shuffle(sample)
@@ -110,7 +110,7 @@ def lladser_ci(counts, r, alpha=0.95, f=10, ci_type="ULCL", seed=None):
        2011.
 
     """
-    counts = _validate_counts_vector(counts)
+    counts = _validate_integer_counts_vector(counts)
     sample = _expand_counts(counts)
     rng = get_rng(seed)
     rng.shuffle(sample)
