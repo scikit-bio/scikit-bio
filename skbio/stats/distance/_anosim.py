@@ -9,17 +9,22 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.stats import rankdata
 
-from ._base import _preprocess_input, _run_monte_carlo_stats, _build_results
+from ._base import (
+    DistanceMatrix,
+    _build_results,
+    _preprocess_input_sng,
+    _run_monte_carlo_stats,
+)
+from ._cutils import anosim_rank_sum_condensed_cy
 from skbio.util._decorator import params_aliased
 
 if TYPE_CHECKING:  # pragma: no cover
-    from ._base import DistanceMatrix
-    from numpy.typing import ArrayLike, NDArray
+    from numpy.typing import ArrayLike
     import pandas as pd
     from skbio.util._typing import SeedLike
 
@@ -184,45 +189,39 @@ def anosim(
     *must* be present in the ``DataFrame`` or an error will be raised.
 
     """
-    sample_size, num_groups, grouping, tri_idxs, distances = _preprocess_input(
-        distmat, grouping, column
+    if not isinstance(distmat, DistanceMatrix):
+        raise TypeError("Input must be a DistanceMatrix.")
+
+    sample_size = distmat.shape[0]
+    num_groups, grouping = _preprocess_input_sng(
+        distmat.ids, sample_size, grouping, column
     )
 
-    divisor = sample_size * ((sample_size - 1) / 4)
-    ranked_dists = rankdata(distances, method="average")
+    counts = np.bincount(grouping)
+    n_pairs = sample_size * (sample_size - 1) // 2
+    n_W = int((counts * (counts - 1) // 2).sum())
+    n_B = n_pairs - n_W
 
-    test_stat_function = partial(_compute_r_stat, tri_idxs, ranked_dists, divisor)
-    stat, p_value = _run_monte_carlo_stats(
-        test_stat_function, grouping, permutations, seed
+    offsets = np.zeros(num_groups + 1, dtype=np.int32)
+    np.cumsum(counts, dtype=np.int32, out=offsets[1:])
+
+    # Center ranks as (M + 1)/2 - rank so R = 2 * S_W / (n_W * n_B) is monotonic
+    # in S_W (matching _run_monte_carlo_stats's >= p-value test) and avoids -0.0.
+    centered_ranks = 0.5 * (n_pairs + 1) - rankdata(
+        np.asarray(distmat.condensed_form(), dtype=np.float64), method="average"
     )
+    codes = np.ascontiguousarray(grouping, dtype=np.int32)
+    order_buf = np.empty(sample_size, dtype=np.int32)
+    heads_buf = np.empty(num_groups, dtype=np.int32)
+
+    test_stat_function = partial(
+        anosim_rank_sum_condensed_cy, centered_ranks, offsets, order_buf, heads_buf
+    )
+    stat_sum, p_value = _run_monte_carlo_stats(
+        test_stat_function, codes, permutations, seed
+    )
+    stat = np.float64((2.0 * stat_sum) / (n_W * n_B))
 
     return _build_results(
         "ANOSIM", "R", sample_size, num_groups, stat, p_value, permutations
     )
-
-
-def _compute_r_stat(
-    tri_idxs: tuple[NDArray[np.int_], NDArray[np.int_]],
-    ranked_dists: NDArray[np.float64],
-    divisor: float,
-    grouping: NDArray[np.number],
-) -> np.floating[Any]:
-    """Compute ANOSIM R statistic (between -1 and +1)."""
-    # Create a matrix where True means that the two objects are in the same
-    # group. This ufunc requires that grouping is a numeric vector (e.g., it
-    # won't work with a grouping vector of strings).
-    grouping_matrix = np.equal.outer(grouping, grouping)
-
-    # Extract upper triangle from the grouping matrix. It is important to
-    # extract the values in the same order that the distances are extracted
-    # from the distance matrix (see ranked_dists). Extracting the upper
-    # triangle (excluding the diagonal) preserves this order.
-    grouping_tri = grouping_matrix[tri_idxs]
-
-    # within
-    r_W = np.mean(ranked_dists[grouping_tri])
-
-    # between
-    r_B = np.mean(ranked_dists[np.invert(grouping_tri)])
-
-    return (r_B - r_W) / divisor
