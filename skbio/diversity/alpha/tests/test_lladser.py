@@ -229,7 +229,7 @@ class LladserTests(unittest.TestCase):
         # requesting CI for not precomputed values
         with self.assertRaises(ValueError):
             _lladser_ci_from_r(r=500, t=10, f=10)
-    
+
     def test_lladser_accepts_integer_valued_floats(self):
         counts = np.array([10.0, 4.0, 3.0, 2.0, 1.0])
 
