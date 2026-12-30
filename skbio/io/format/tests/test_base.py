@@ -194,6 +194,18 @@ class PhredEncoderTests(unittest.TestCase):
             obs = _encode_phred_to_qual([42, 255, 33], phred_offset=42)
         self.assertEqual(obs, 'T~K')
 
+    def test_ndarray_clipping_and_dtype_validation(self):
+        # Unsigned array >= 256 clips without wrapping or mutating input.
+        arr_u64 = np.array([42, 256, 33], dtype=np.uint64)
+        with self.assertWarns(UserWarning):
+            obs = _encode_phred_to_qual(arr_u64, variant='sanger')
+        self.assertEqual(obs, 'K~B')
+        self.assertEqual(arr_u64[1], 256)
+
+        # Reject non-integer inputs instead of silently truncating to uint8.
+        with self.assertRaises(TypeError):
+            _encode_phred_to_qual([30.5, 40.0], variant='sanger')
+
 
 class TestGetNthSequence(unittest.TestCase):
     def setUp(self):
@@ -251,7 +263,7 @@ class TestFormatFASTALikeRecords(unittest.TestCase):
                       metadata={'id': '', 'description': 'foo\n\n bar\n'})
             yield Sequence('A',
                            metadata={'id': 'foo', 'description': 'bar baz'},
-                           positional_metadata={'quality': [42]})
+                           positional_metadata={'quality': [42], 'foo': ['x']})
         self.gen = generator()
 
     def test_no_replacement(self):

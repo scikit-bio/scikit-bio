@@ -56,22 +56,28 @@ def _encode_phred_to_qual(phred, variant=None, phred_offset=None):
         ],
     )
 
-    qual_chars = []
-    for score in phred:
-        if score < phred_range[0]:
-            raise ValueError(
-                "Phred score %d is out of range [%d, %d]."
-                % (score, phred_range[0], phred_range[1])
-            )
-        if score > phred_range[1]:
+    lo, hi = phred_range
+    arr = np.asarray(phred)
+    if arr.size == 0:
+        return ""
+    if arr.dtype.kind not in ("i", "u"):
+        raise TypeError("Phred scores must be integers, not %s." % arr.dtype)
+    if arr.dtype.kind == "i" and arr.min() < lo:
+        bad = int(arr[arr < lo][0])
+        raise ValueError("Phred score %d is out of range [%d, %d]." % (bad, lo, hi))
+    if arr.max() > hi:
+        for score in arr[arr > hi]:
             warnings.warn(
                 "Phred score %d is out of targeted range [%d, %d]. Converting "
-                "to %d." % (score, phred_range[0], phred_range[1], phred_range[1]),
+                "to %d." % (score, lo, hi, hi),
                 UserWarning,
             )
-            score = phred_range[1]
-        qual_chars.append(chr(score + phred_offset))
-    return "".join(qual_chars)
+        arr = np.minimum(arr, hi)
+    return (
+        (arr.astype(np.uint8, copy=False) + np.uint8(phred_offset))
+        .tobytes()
+        .decode("ascii")
+    )
 
 
 def _get_phred_offset_and_range(variant, phred_offset, errors):
@@ -196,18 +202,21 @@ def _format_fasta_like_records(
         else:
             header = id_
 
-        has_quality = (
-            seq.has_positional_metadata() and "quality" in seq.positional_metadata
-        )
-        if require_qual and not has_quality:
+        # Avoid per-record pandas.Series construction when quality is the sole column.
+        qual = None
+        if seq.has_positional_metadata():
+            pm = seq.positional_metadata
+            cols = pm.columns
+            if len(cols) == 1 and cols[0] == "quality":
+                qual = pm.to_numpy(copy=False)[:, 0]
+            elif "quality" in cols:
+                qual = pm["quality"].to_numpy(copy=False)
+
+        if require_qual and qual is None:
             raise ValueError(
                 "Cannot write %s sequence because it does not have quality "
                 "scores associated with it." % cardinal_to_ordinal(idx + 1)
             )
-
-        qual = None
-        if has_quality:
-            qual = seq.positional_metadata["quality"].values
 
         if lowercase is not None:
             seq_str = seq.lowercase(lowercase)
