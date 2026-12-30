@@ -585,3 +585,48 @@ cdef floating _sum(floating[:] x) noexcept nogil:
     for i in range(n):
         total += x[i]
     return <floating>total
+
+
+def anosim_rank_sum_condensed_cy(
+    const double[::1] centered_ranks,
+    const cnp.int32_t[::1] offsets,
+    cnp.int32_t[::1] order_buf,
+    cnp.int32_t[::1] heads_buf,
+    const cnp.int32_t[::1] grouping,
+):
+    """Sum centered condensed ranks over within-group pairs for one grouping.
+
+    Preconditions: ``grouping`` holds contiguous group codes in
+    ``[0, len(offsets) - 1)`` matching the cumulative group ``offsets``
+    (``offsets[-1] == len(grouping)``). ``order_buf`` and ``heads_buf`` are
+    scratch space.
+    """
+    cdef Py_ssize_t n = grouping.shape[0]
+    cdef Py_ssize_t num_groups = offsets.shape[0] - 1
+    cdef Py_ssize_t g, i, a, b, start, end
+    cdef cnp.int64_t u, n64 = n, row_base
+    cdef double total = 0.0
+
+    assert n >= 2 and num_groups >= 1 and offsets[num_groups] == n
+    assert centered_ranks.shape[0] == (<cnp.int64_t>n * (<cnp.int64_t>n - 1)) // 2
+    assert order_buf.shape[0] >= n and heads_buf.shape[0] >= num_groups
+
+    with nogil:
+        # Stable counting sort keeps member indices strictly increasing (u < v),
+        # so row_base + v addresses the upper-triangular condensed vector directly.
+        for g in range(num_groups):
+            heads_buf[g] = offsets[g]
+        for i in range(n):
+            g = grouping[i]
+            order_buf[heads_buf[g]] = <cnp.int32_t>i
+            heads_buf[g] += 1
+
+        for g in range(num_groups):
+            start = offsets[g]
+            end = offsets[g + 1]
+            for a in range(start, end - 1):
+                u = order_buf[a]
+                row_base = u * n64 - ((u + 2) * (u + 1)) // 2
+                for b in range(a + 1, end):
+                    total += centered_ranks[row_base + order_buf[b]]
+    return total
