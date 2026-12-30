@@ -45,6 +45,7 @@ class AceTests(unittest.TestCase):
             [1.0, np.nan],
             [1.0, np.inf],
             [-1.0, 2.0],
+            [2.0**63, 2.0],
         ]
 
         for counts in invalid_counts:
