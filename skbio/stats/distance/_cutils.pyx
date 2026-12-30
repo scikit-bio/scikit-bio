@@ -272,7 +272,7 @@ def mantel_perm_pearsonr_cy(TReal[:, ::1] x_data, intp_t[:, ::1] perm_order,
     cdef TReal mul = 1.0/normxm
     cdef TReal add = -xmean/normxm
 
-    cdef TReal my_ps
+    cdef double my_ps
     cdef TReal yval
     cdef TReal xval
 
@@ -342,7 +342,7 @@ def mantel_perm_pearsonr_condensed_cy(TReal[::1] x_data_condensed,
     cdef TReal mul = 1.0/normxm
     cdef TReal add = -xmean/normxm
 
-    cdef TReal my_ps
+    cdef double my_ps
     cdef TReal yval
     cdef TReal xval
 

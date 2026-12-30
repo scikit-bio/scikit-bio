@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from itertools import combinations
+from math import sqrt
 from warnings import warn
 from typing import TYPE_CHECKING
 
@@ -730,6 +731,14 @@ def _device(arr):
     return getattr(arr, "device", None)
 
 
+def _dot_fp64(x, y):
+    """Dot product summed in float64."""
+    # float32 sums are not accurate enough for large matrices
+    if x.dtype == np.float64:
+        return np.dot(x, y)
+    return np.einsum("i,i->", x, y, dtype=np.float64)
+
+
 def _mantel_stats_pearson_flat(x, y_flat, permutations, seed=None, engine=None):
     """Compute original and permuted stats using pearsonr.
 
@@ -771,14 +780,14 @@ def _mantel_stats_pearson_flat(x, y_flat, permutations, seed=None, engine=None):
     # inline pearsonr, condensed from scipy.stats.pearsonr
     xmean = x_flat.mean()
     xm = x_flat - xmean
-    normxm = np.linalg.norm(xm)
+    normxm = sqrt(_dot_fp64(xm, xm))
     xm_normalized = xm / normxm
     del xm
     del x_flat
 
     ymean = y_flat.mean()
     ym = y_flat - ymean
-    normym = np.linalg.norm(ym)
+    normym = sqrt(_dot_fp64(ym, ym))
     ym_normalized = ym / normym
     del ym
 
@@ -789,7 +798,7 @@ def _mantel_stats_pearson_flat(x, y_flat, permutations, seed=None, engine=None):
         # might result in large errors in r.
         warn(NearConstantInputWarning())
 
-    orig_stat = np.dot(xm_normalized, ym_normalized)
+    orig_stat = _dot_fp64(xm_normalized, ym_normalized)
 
     # Presumably, if abs(orig_stat) > 1, then it is only some small artifact of
     # floating point arithmetic.
