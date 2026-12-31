@@ -47,6 +47,7 @@
 
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
+* Fixed `PairAlignPath.from_cigar` raising an error when `starts` is a NumPy array, such as the `starts` attribute of another path ([#2846](https://github.com/scikit-bio/scikit-bio/issues/2846)).
 
 ### Performance enhancements
 

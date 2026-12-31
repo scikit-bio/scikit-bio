@@ -784,6 +784,16 @@ class TestPairAlignPath(unittest.TestCase):
         npt.assert_array_equal(lengths, path.lengths)
         npt.assert_array_equal(states, np.squeeze(path.states))
 
+        # test start positions given as different array-likes
+        for starts in ([3, 5], (3, 5), np.array([3, 5])):
+            path = PairAlignPath.from_cigar("1I3M2D", starts=starts)
+            npt.assert_array_equal(path.starts, [3, 5])
+
+        # test round trip with the start positions of an existing path
+        obs = PairAlignPath.from_cigar(path.to_cigar(), starts=path.starts)
+        npt.assert_array_equal(obs.starts, path.starts)
+        npt.assert_array_equal(obs.to_bits(), path.to_bits())
+
         # test empty cigar string
         msg = "CIGAR string must not be empty."
         with self.assertRaises(ValueError) as cm:
