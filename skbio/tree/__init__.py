@@ -51,6 +51,7 @@ Algorithms for improving an existing phylogenetic tree via rearrangement.
    :toctree: generated/
 
     nni
+    spr
 
 
 Tree Comparison
@@ -632,7 +633,7 @@ Likewise, we can calculate this metric between multiple trees using :func:`path_
 from ._tree import TreeNode
 from ._upgma import upgma
 from ._nj import nj, bionj
-from ._me import gme, bme, nni
+from ._me import gme, bme, nni, spr
 from ._majority_rule import majority_rule
 from ._compare import rf_dists, wrf_dists, path_dists
 from ._exception import (
@@ -652,6 +653,7 @@ __all__ = [
     "gme",
     "bme",
     "nni",
+    "spr",
     "rf_dists",
     "wrf_dists",
     "path_dists",

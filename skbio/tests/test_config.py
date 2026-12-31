@@ -6,14 +6,18 @@
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import asyncio
+import threading
 from unittest import TestCase, main
 from unittest.mock import patch
 
 import numpy as np
 from numpy.testing import assert_allclose
+import pandas as pd
 
-from skbio import get_config, set_config
+from skbio import config_context, get_config, set_config
 from skbio.stats.ordination import pcoa, center_distance_matrix
+from skbio.table._tabular import _create_table
 from skbio._config import _resolve_engine
 from skbio.util import numba_code
 
@@ -190,6 +194,255 @@ class TestResolveEngine(TestCase):
     def test_fast_target_must_be_supported(self):
         with self.assertRaisesRegex(ValueError, "engine='numba' is not supported"):
             _resolve_engine("fast", ("cython",), fast="numba")
+
+
+class TestConfigContext(TestCase):
+    def setUp(self):
+        self.original = get_config()
+        set_config("compute_engine", "cython")
+        set_config("table_output", "pandas")
+
+    def tearDown(self):
+        for option, value in self.original.items():
+            set_config(option, value)
+
+    def test_override_scope(self):
+        with config_context(compute_engine="numba"):
+            self.assertEqual(get_config("compute_engine"), "numba")
+            self.assertEqual(
+                get_config(), {"compute_engine": "numba", "table_output": "pandas"}
+            )
+        self.assertEqual(
+            get_config(), {"compute_engine": "cython", "table_output": "pandas"}
+        )
+
+        # Multiple overrides and inheritance of non-default global values.
+        with config_context(compute_engine="fast", table_output="numpy"):
+            self.assertEqual(
+                get_config(), {"compute_engine": "fast", "table_output": "numpy"}
+            )
+        set_config("table_output", "numpy")
+        with config_context(compute_engine="fast"):
+            self.assertEqual(
+                get_config(), {"compute_engine": "fast", "table_output": "numpy"}
+            )
+        self.assertEqual(
+            get_config(), {"compute_engine": "cython", "table_output": "numpy"}
+        )
+
+    def test_nested(self):
+        with config_context(compute_engine="fast", table_output="numpy"):
+            with config_context(compute_engine="numba"):
+                self.assertEqual(
+                    get_config(), {"compute_engine": "numba", "table_output": "numpy"}
+                )
+            self.assertEqual(
+                get_config(), {"compute_engine": "fast", "table_output": "numpy"}
+            )
+        self.assertEqual(
+            get_config(), {"compute_engine": "cython", "table_output": "pandas"}
+        )
+
+    def test_exception_restores(self):
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            with config_context(compute_engine="numba", table_output="numpy"):
+                raise RuntimeError("boom")
+        self.assertEqual(
+            get_config(), {"compute_engine": "cython", "table_output": "pandas"}
+        )
+
+        with config_context(compute_engine="fast"):
+            with self.assertRaisesRegex(RuntimeError, "inner"):
+                with config_context(compute_engine="numba", table_output="numpy"):
+                    raise RuntimeError("inner")
+            self.assertEqual(
+                get_config(), {"compute_engine": "fast", "table_output": "pandas"}
+            )
+
+        # Follow-up block starts from clean state after exceptions.
+        with config_context(table_output="numpy"):
+            self.assertEqual(
+                get_config(), {"compute_engine": "cython", "table_output": "numpy"}
+            )
+        self.assertEqual(
+            get_config(), {"compute_engine": "cython", "table_output": "pandas"}
+        )
+
+    def test_empty_noop(self):
+        before = get_config()
+        with config_context():
+            self.assertEqual(get_config(), before)
+        with config_context(compute_engine="fast"):
+            with config_context():
+                self.assertEqual(get_config("compute_engine"), "fast")
+        self.assertEqual(get_config(), before)
+
+    def test_invalid_atomic(self):
+        for active in ({}, {"compute_engine": "fast"}):
+            with config_context(**active):
+                before = get_config()
+                with self.assertRaisesRegex(KeyError, "Unknown option: 'nonsense'."):
+                    with config_context(table_output="numpy", nonsense="value"):
+                        pass
+                self.assertEqual(get_config(), before)
+
+                with self.assertRaisesRegex(
+                    ValueError, "Unsupported value 'julia' for 'compute_engine'."
+                ):
+                    with config_context(table_output="numpy", compute_engine="julia"):
+                        pass
+                self.assertEqual(get_config(), before)
+
+    def test_get_all_copy(self):
+        with config_context(compute_engine="numba"):
+            options = get_config()
+            options["compute_engine"] = "fast"
+            options["table_output"] = "numpy"
+            options["unknown"] = "value"
+            self.assertEqual(
+                get_config(), {"compute_engine": "numba", "table_output": "pandas"}
+            )
+        self.assertEqual(
+            get_config(), {"compute_engine": "cython", "table_output": "pandas"}
+        )
+
+    def test_set_config_inside(self):
+        with config_context(compute_engine="numba"):
+            set_config("compute_engine", "fast")
+            set_config("table_output", "numpy")
+            # Overridden key stays masked; unoverridden key reflects update.
+            self.assertEqual(
+                get_config(), {"compute_engine": "numba", "table_output": "numpy"}
+            )
+        self.assertEqual(
+            get_config(), {"compute_engine": "fast", "table_output": "numpy"}
+        )
+
+    def test_resolve_engine(self):
+        # Explicit argument > context > global.
+        with config_context(compute_engine="numba"):
+            self.assertEqual(_resolve_engine("cython", ("cython", "numba")), "cython")
+
+        set_config("compute_engine", "numba")
+        with config_context(compute_engine="cython"):
+            self.assertEqual(_resolve_engine(None, ("cython", "numba")), "cython")
+
+        set_config("compute_engine", "cython")
+        with config_context(compute_engine="fast"):
+            with self.assertRaisesRegex(
+                ValueError, "engine='SantaGoesSkiing' is not supported"
+            ):
+                _resolve_engine(None, ("cython", "numba"), fast="SantaGoesSkiing")
+            self.assertEqual(
+                _resolve_engine(None, ("cython", "numba"), fast="cython"), "cython"
+            )
+        self.assertEqual(
+            _resolve_engine(None, ("cython", "numba"), fast="SantaGoesSkiing"),
+            "cython",
+        )
+
+    def test_thread_isolation(self):
+        entered = threading.Barrier(3, timeout=5)
+        checked = threading.Barrier(3, timeout=5)
+        errors = []
+        baseline = {"compute_engine": "cython", "table_output": "pandas"}
+
+        def worker(engine, table):
+            try:
+                with config_context(compute_engine=engine, table_output=table):
+                    entered.wait()
+                    self.assertEqual(
+                        get_config(), {"compute_engine": engine, "table_output": table}
+                    )
+                    checked.wait()
+                self.assertEqual(get_config(), baseline)
+            except BaseException as exc:
+                errors.append(exc)
+                entered.abort()
+                checked.abort()
+
+        threads = [
+            threading.Thread(target=worker, args=("numba", "numpy")),
+            threading.Thread(target=worker, args=("fast", "polars")),
+        ]
+        for t in threads:
+            t.start()
+        try:
+            entered.wait()
+            self.assertEqual(get_config(), baseline)
+            checked.wait()
+        finally:
+            for t in threads:
+                t.join(timeout=5)
+
+        if errors:
+            raise errors[0]
+        self.assertEqual(get_config(), baseline)
+
+    def test_asyncio_isolation(self):
+        async def run_concurrent():
+            e1, e2, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+            async def worker(engine, own_ev, wait_ev, signal_done=None):
+                self.assertEqual(get_config("table_output"), "numpy")
+                with config_context(compute_engine=engine):
+                    own_ev.set()
+                    await wait_ev.wait()
+                    self.assertEqual(
+                        get_config(),
+                        {"compute_engine": engine, "table_output": "numpy"},
+                    )
+                    if signal_done is not None:
+                        signal_done.set()
+                self.assertEqual(
+                    get_config(), {"compute_engine": "cython", "table_output": "numpy"}
+                )
+
+            with config_context(table_output="numpy"):
+                await asyncio.gather(
+                    worker("numba", e1, e2, done),
+                    worker("fast", e2, done),
+                )
+                self.assertEqual(
+                    get_config(), {"compute_engine": "cython", "table_output": "numpy"}
+                )
+
+        asyncio.run(run_concurrent())
+        self.assertEqual(
+            get_config(), {"compute_engine": "cython", "table_output": "pandas"}
+        )
+
+    def test_center_explicit_arg(self):
+        data = np.array([[0.0, 2.0], [2.0, 0.0]])
+        with config_context(compute_engine="numba"):
+            result = center_distance_matrix(data, engine="cython")
+        assert_allclose(result, [[1.0, -1.0], [-1.0, 1.0]])
+
+    @numba_code
+    def test_center_dispatch(self):
+        data = np.array([[0.0, 2.0], [2.0, 0.0]])
+        cy_target = "skbio.stats.ordination._utils.center_distance_matrix_cy"
+        with patch(cy_target) as mock_cy:
+            with config_context(compute_engine="numba"):
+                result = center_distance_matrix(data)
+                mock_cy.assert_not_called()
+                assert_allclose(result, [[1.0, -1.0], [-1.0, 1.0]])
+                center_distance_matrix(data, engine="cython")
+                self.assertEqual(mock_cy.call_count, 1)
+            center_distance_matrix(data)
+            self.assertEqual(mock_cy.call_count, 2)
+
+    def test_table_output(self):
+        data = np.array([[0.0, 1.0, 2.0], [1.0, 0.0, 1.0], [2.0, 1.0, 0.0]])
+        self.assertIsInstance(pcoa(data).samples, pd.DataFrame)
+        with config_context(table_output="numpy"):
+            res = pcoa(data)
+            self.assertIsInstance(res.samples, np.ndarray)
+            self.assertIsInstance(res.eigvals, np.ndarray)
+            self.assertIsInstance(
+                _create_table([[1, 2]], backend="pandas"), pd.DataFrame
+            )
+        self.assertIsInstance(pcoa(data).samples, pd.DataFrame)
 
 
 if __name__ == "__main__":

@@ -912,7 +912,9 @@ def _mantel_stats_spearman(x, y, permutations, seed=None, engine=None):
     x_rank = scipy.stats.rankdata(x_flat)
     del x_flat
 
-    x_rank_matrix = DistanceMatrix(x_rank, x.ids)
+    # only the numba kernel is faster on the condensed form
+    condensed = engine == "numba" and x._flags["CONDENSED"]
+    x_rank_matrix = DistanceMatrix(x_rank, x.ids, condensed=condensed)
     del x_rank
 
     # for our purposes, spearman is just pearson on rankdata

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from functools import partial
+from numbers import Integral
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -563,14 +564,22 @@ def permdisp(
         if not _aac.is_numpy_array(distmat.data):
             device_buf = distmat.data
 
+        pcoa_dimensions = (
+            min(dimensions, sample_size)
+            if isinstance(dimensions, Integral) and dimensions > 0
+            else dimensions
+        )
+
         if method == "eigh":
-            sample_data, axis_signs = _pcoa_signed(distmat, dimensions, warn_neg_eigval)
+            sample_data, axis_signs = _pcoa_signed(
+                distmat, pcoa_dimensions, warn_neg_eigval
+            )
             ordination = None
         else:
             ordination = pcoa(
                 distmat,
                 method=method,
-                dimensions=dimensions,
+                dimensions=pcoa_dimensions,
                 seed=seed,
                 warn_neg_eigval=warn_neg_eigval,
             )

@@ -36,12 +36,12 @@ def substitute(match):
 cwd = os.getcwd()
 os.chdir(os.path.join(os.path.dirname(__file__), rootdir))
 
-with open(sitemap, 'r') as f:
+with open(sitemap, 'r', encoding="utf-8") as f:
     content = f.read()
 
 content = pattern.sub(substitute, content)
 
-with open(sitemap, 'w') as f:
+with open(sitemap, 'w', encoding="utf-8") as f:
     f.write(content)
 
 os.chdir(cwd)
