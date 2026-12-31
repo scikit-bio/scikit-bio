@@ -230,6 +230,31 @@ class LladserTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _lladser_ci_from_r(r=500, t=10, f=10)
 
+    def test_lladser_accepts_integer_valued_floats(self):
+        counts = np.array([10.0, 4.0, 3.0, 2.0, 1.0])
+
+        result = lladser_pe(counts, r=3, seed=42)
+        self.assertIsInstance(result, (float, np.floating))
+
+        result = lladser_ci(counts, r=4, seed=42)
+        self.assertEqual(len(result), 2)
+
+    def test_lladser_rejects_invalid_counts(self):
+        invalid_counts = [
+            [1.5, 2.0],
+            [1.0, np.nan],
+            [1.0, np.inf],
+            [-1.0, 2.0],
+        ]
+
+        for counts in invalid_counts:
+            with self.subTest(counts=counts):
+                with self.assertRaises(ValueError):
+                    lladser_pe(counts, r=2, seed=42)
+
+                with self.assertRaises(ValueError):
+                    lladser_ci(counts, r=2, seed=42)
+
 
 if __name__ == '__main__':
     unittest.main()
