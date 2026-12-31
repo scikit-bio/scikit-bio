@@ -2627,6 +2627,35 @@ class SymmetricMatrixArrayAPITests(TestCase, ArrayAPITestMixin):
         self.data = a
 
     @array_backends("numpy", "jax", "torch", "cupy")
+    def test_getitem_row_condensed_backend(self, xp, device):
+        full = np.array([[4.0, 1.0, 2.0], [1.0, 5.0, 3.0], [2.0, 3.0, 6.0]])
+        ids = list("abc")
+        sm = SymmetricMatrix(self.make_array(xp, device, full), ids, condensed=True)
+        for i, id_ in enumerate(ids):
+            row = sm[id_]
+            self.assert_type_preserved(row, xp, device)
+            self.assert_close(row, full[i])
+
+        # scalar diagonal
+        vec = self.make_array(xp, device, [1.0, 2.0, 3.0])
+        sm = SymmetricMatrix(vec, ids, diagonal=7.0, condensed=True)
+        self.assert_close(sm["b"], [1.0, 7.0, 3.0])
+
+        # single object
+        sm = SymmetricMatrix(self.make_array(xp, device, [[4.0]]), condensed=True)
+        self.assert_close(sm["0"], [4.0])
+
+    @array_backends("numpy", "jax", "torch", "cupy")
+    def test_within_between_condensed_backend(self, xp, device):
+        full = np.array([[4.0, 1.0, 2.0], [1.0, 5.0, 3.0], [2.0, 3.0, 6.0]])
+        arr = self.make_array(xp, device, full)
+        sm = SymmetricMatrix(arr, list("abc"), condensed=True)
+        obs = sm.within(["a", "c"])["value"].to_numpy(dtype=float)
+        npt.assert_allclose(obs, [4.0, 2.0, 2.0, 6.0])
+        obs = sm.between(["b"], ["a", "c"])["value"].to_numpy(dtype=float)
+        npt.assert_allclose(obs, [1.0, 3.0])
+
+    @array_backends("numpy", "jax", "torch", "cupy")
     def test_condensed_2d_preserves_diagonal(self, xp, device):
         # Building condensed from a 2-D buffer stores the diagonal separately;
         # redundant_form must reconstruct it (the diagonal is materialized to
