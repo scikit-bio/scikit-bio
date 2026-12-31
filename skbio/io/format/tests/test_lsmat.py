@@ -206,6 +206,20 @@ class PairwiseAndDistanceMatrixReaderWriterTests(LSMatTestData):
             fh.close()
             self.assertEqual(obs, LSMat_3x3_CSV)
 
+    def test_write_condensed(self):
+        ids = ['a', 'b', 'c']
+        dm = DistanceMatrix([1, 2, 3], ids, condensed=True)
+        sm = SymmetricMatrix([1, 2, 3], ids, condensed=True, diagonal=[4, 5, 6])
+        for fn, obj, exp in (
+            (_distance_matrix_to_lsmat, dm,
+             "\ta\tb\tc\na\t0.0\t1.0\t2.0\nb\t1.0\t0.0\t3.0\nc\t2.0\t3.0\t0.0\n"),
+            (_symmetric_matrix_to_lsmat, sm,
+             "\ta\tb\tc\na\t4.0\t1.0\t2.0\nb\t1.0\t5.0\t3.0\nc\t2.0\t3.0\t6.0\n"),
+        ):
+            fh = io.StringIO()
+            fn(obj, fh)
+            self.assertEqual(fh.getvalue(), exp)
+
     def test_roundtrip_read_write(self):
         for reader_fn, writer_fn, fhs in ((_lsmat_to_pairwise_matrix,
                                            _pairwise_matrix_to_lsmat,
