@@ -876,6 +876,31 @@ class SymmetricMatrixTestBase(PairwiseMatrixTestData):
                     npt.assert_array_equal(obs.redundant_form(), [[0, 1], [1, 0]])
                     self.assertEqual(obs.ids, ("a", "b"))
 
+    def test_eq_condensed_diagonal(self):
+        data, ids = [1, 2, 3], list("abc")
+
+        def make(diagonal):
+            return SymmetricMatrix(data, ids, diagonal=diagonal, condensed=True)
+
+        # same off-diagonal values but different diagonals
+        self.assertFalse(make([4, 5, 6]) == make([4, 5, 7]))
+        self.assertTrue(make([4, 5, 6]) != make([4, 5, 7]))
+        self.assertFalse(make(4) == make(5))
+        self.assertFalse(make([4, 5, 6]) == make(4))
+
+        # same diagonals
+        self.assertTrue(make([4, 5, 6]) == make([4, 5, 6]))
+        self.assertTrue(make([4, 5, 6]) == make([4, 5, 6]).copy())
+        self.assertTrue(make(4) == make(4))
+        self.assertTrue(make([4, 4, 4]) == make(4))
+
+        # a distance matrix has a zero diagonal
+        dm = DistanceMatrix(data, ids, condensed=True)
+        self.assertTrue(make(None) == dm)
+        self.assertTrue(dm == make([0, 0, 0]))
+        self.assertFalse(make([4, 5, 6]) == dm)
+        self.assertFalse(dm == make([4, 5, 6]))
+
     def test_get_element_from_condensed(self):
         # check that it gets diagonal values correct
         exp = 70
