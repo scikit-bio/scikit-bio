@@ -395,6 +395,9 @@ class IORegistry:
         ----------
         file : openable (filepath, URL, filehandle, etc.)
             The file to sniff. Something that is understood by :func:`skbio.io.open`.
+        into : type, optional
+            Restrict format detection to formats with a registered reader for
+            this type. By default, all eligible formats are considered.
         kwargs : dict, optional
             Keyword arguments will be passed to :func:`skbio.io.open`. ``newline``
             cannot be provided.
@@ -413,6 +416,18 @@ class IORegistry:
             more than one sniffer.
         TypeError
             If ``newline`` is provided in ``kwargs``.
+
+        Examples
+        --------
+        To identify a tree file, restrict detection to formats that can
+        be read as a TreeNode.
+
+        >>> from io import StringIO
+        >>> from skbio import TreeNode
+        >>> from skbio.io import sniff
+        >>> tree_format, options = sniff(StringIO("(a,b);"), into=TreeNode)
+        >>> tree_format
+        'newick'
 
         """
         if "newline" in kwargs:
@@ -489,7 +504,7 @@ class IORegistry:
             The file to read. Something that is understood by :func:`skbio.io.open`.
         format : str, optional
             The format of the file if known. If None, the format will be inferred from
-            the file.
+            the file among formats with a reader for ``into``.
         into : type or None, optional
             The object which will be returned. If None, a generator will be returned.
         verify : bool, optional
