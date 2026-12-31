@@ -98,7 +98,7 @@ def _validate_integer_counts_vector(counts):
         raise ValueError("Counts must be finite.")
     if np.any(counts % 1 != 0):
         raise ValueError("Counts must be whole numbers.")
-    if np.any(counts >= 2**63):
+    if int(counts.max(initial=0)) > np.iinfo(int).max:
         raise ValueError("Counts are too large.")
     return counts.astype(int)
 

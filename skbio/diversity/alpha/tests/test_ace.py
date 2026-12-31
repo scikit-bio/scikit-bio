@@ -7,6 +7,7 @@
 # ----------------------------------------------------------------------------
 
 import unittest
+import warnings
 
 import numpy as np
 import numpy.testing as npt
@@ -41,6 +42,13 @@ class AceTests(unittest.TestCase):
     def test_ace_accepts_integer_valued_floats(self):
         counts = np.array([12.0, 2.0, 8.0])
         npt.assert_almost_equal(ace(counts), 3.0)
+
+    def test_ace_float16_without_overflow_warning(self):
+        counts = np.array([12, 2, 8], dtype=np.float16)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            npt.assert_almost_equal(ace(counts), 3.0)
     
     def test_ace_with_table_input(self):
         counts = np.array([12, 2, 8])
