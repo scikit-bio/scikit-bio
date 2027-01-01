@@ -214,17 +214,17 @@ class PowerAnalysisTest(TestCase):
 
     def test_confidence_bound_default(self):
         # Sets the know confidence bound
-        known = 2.2830070
+        known = 2.1658506
         test = confidence_bound(self.s1)
         npt.assert_almost_equal(test, known, 3)
 
     def test_confidence_bound_df(self):
-        known = 2.15109
+        known = 2.0407076
         test = confidence_bound(self.s1, df=15)
         npt.assert_almost_equal(known, test, 3)
 
     def test_confidence_bound_alpha(self):
-        known = 3.2797886
+        known = 3.1114806
         test = confidence_bound(self.s1, alpha=0.01)
         npt.assert_almost_equal(known, test, 3)
 
@@ -236,7 +236,7 @@ class PowerAnalysisTest(TestCase):
                             [1, 3.1, 2.93],
                             [3, np.nan, 3.00]])
         # Sets the know value
-        known = np.array([2.2284, 0.2573, 0.08573])
+        known = np.array([1.9632, 0.2905, 0.0755])
         # Tests the function
         test = confidence_bound(samples, axis=0)
         npt.assert_almost_equal(known, test, 3)
@@ -249,10 +249,18 @@ class PowerAnalysisTest(TestCase):
                             [1, 3.1, 2.93],
                             [3, np.nan, 3.00]])
         # Sest the known value
-        known = 0.52852
+        known = 0.50930
         # Tests the output
         test = confidence_bound(samples, axis=None)
         npt.assert_almost_equal(known, test, 3)
+
+    def test_confidence_bound_nan_other_column(self):
+        # A nan in one column must not change the bound of another column
+        samples = np.array([[4, 3.2], [2, 2.8], [5, 2.9], [1, 3.1],
+                            [3, np.nan]])
+        test = confidence_bound(samples, axis=0)
+        npt.assert_allclose(test[0], confidence_bound(samples[:, 0]))
+        npt.assert_allclose(test[1], confidence_bound(samples[:4, 1]))
 
     def test__calculate_power(self):
         # Sets up the values to test

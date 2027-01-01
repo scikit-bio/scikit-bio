@@ -600,15 +600,7 @@ def confidence_bound(vec, alpha=0.05, df=None, axis=None):
     """
     # Determines the number of non-nan counts
     vec = np.asarray(vec)
-    vec_shape = vec.shape
-    if axis is None and len(vec_shape) == 1:
-        num_counts = vec_shape[0] - np.isnan(vec).sum()
-    elif axis is None:
-        num_counts = vec_shape[0] * vec_shape[1] - np.isnan(vec).sum()
-    else:
-        num_counts = vec_shape[axis] - np.isnan(vec).sum() / (
-            vec_shape[0] * vec_shape[1]
-        )
+    num_counts = np.sum(~np.isnan(vec), axis=axis)
 
     # Gets the df if not supplied
     if df is None:
@@ -619,7 +611,7 @@ def confidence_bound(vec, alpha=0.05, df=None, axis=None):
     # added to match the scipy default of `bias=False`.
     bound = (
         np.nanstd(vec, axis=axis, ddof=1)
-        / np.sqrt(num_counts - 1)
+        / np.sqrt(num_counts)
         * scipy.stats.t.ppf(1 - alpha / 2, df)
     )
 
