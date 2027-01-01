@@ -1052,7 +1052,8 @@ def pielou_e(counts, base=None):
     Raises
     ------
     ValueError
-        If ``base`` is not positive or is equal to 1.
+        If ``base`` is used and is not finite, not positive, or equal to 1.
+        Early returns skip validation of ``base``.
 
     See Also
     --------
@@ -1268,7 +1269,8 @@ def shannon(counts, base=None, exp=False):
     Raises
     ------
     ValueError
-        If ``base`` is not positive or is equal to 1 (when ``exp`` is False).
+        If ``base`` is used and is not finite, not positive, or equal to 1.
+        Validation is skipped when ``exp`` is True.
 
     Notes
     -----
