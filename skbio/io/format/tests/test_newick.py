@@ -8,6 +8,7 @@
 
 import io
 import unittest
+import warnings
 
 import numpy as np
 import numpy.testing as npt
@@ -356,6 +357,41 @@ class TestNewick(unittest.TestCase):
         fh2.close()
         fh.close()
 
+    def test_newick_to_tree_node_convert_underscores_warning(self):
+        # Unquoted underscores under default (None) convert and warn once.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            tree = _newick_to_tree_node(io.StringIO("(a_b:0.1, c_d:0.2)r_x;"))
+        self.assertEqual([t.name for t in tree.tips()], ["a b", "c d"])
+        self.assertEqual(tree.name, "r x")
+        deps = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+        self.assertEqual(len(deps), 1)
+
+        # Explicit True/False, quoted underscores, and plain labels stay silent.
+        cases = [
+            ("(a_b, c_d)r;", True, ["a b", "c d"]),
+            ("(a_b, c_d)r;", False, ["a_b", "c_d"]),
+            ("('a_b', c)r;", None, ["a_b", "c"]),
+            ("(a, b)r;", None, ["a", "b"]),
+        ]
+        for nwk, flag, exp in cases:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", DeprecationWarning)
+                tree = _newick_to_tree_node(
+                    io.StringIO(nwk), convert_underscores=flag
+                )
+            self.assertEqual([t.name for t in tree.tips()], exp)
+            deps = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+            self.assertEqual(len(deps), 0, f"Unexpected warning for {nwk!r}, {flag!r}")
+
+    def test_newick_sniffer_does_not_warn_on_underscores(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            res = _newick_sniffer(io.StringIO("(a_b, c_d)r;"))
+        self.assertEqual(res, (True, {}))
+        deps = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+        self.assertEqual(len(deps), 0)
+
     def test_newick_sniffer_valid_files(self):
         for _, newicks in self.trees_newick_lists:
             for newick in newicks:
@@ -491,21 +527,41 @@ class TestNewickBPTree(unittest.TestCase):
         from skbio.tree.bp._bp_io import parse_newick
 
         s = "('a_b':1,c_d:2)r;"
-        # default (True): a quoted label is literal, an unquoted '_' -> space
-        obs = self._read_bp(s)
+        # default (None): quoted label is literal, unquoted '_' -> space + 1 warning
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            obs = self._read_bp(s)
         self.assertIn("a_b", self._names(obs))
         self.assertIn("c d", self._names(obs))
-        # opt out: underscores preserved literally
-        off = parse_newick(s, convert_underscores=False)
+        deps = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+        self.assertEqual(len(deps), 1)
+        # explicit True/False: silent
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            on = parse_newick(s, convert_underscores=True)
+            off = parse_newick(s, convert_underscores=False)
+        self.assertIn("c d", self._names(on))
         self.assertIn("a_b", self._names(off))
         self.assertIn("c_d", self._names(off))
+        deps = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+        self.assertEqual(len(deps), 0)
 
     def test_convert_underscores_via_registry(self):
         s = "(c_d:2,e:1)r;"
-        conv = BPTree.read([s], format="newick")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            conv = BPTree.read([s], format="newick")
         self.assertIn("c d", self._names(conv))
-        lit = BPTree.read([s], format="newick", convert_underscores=False)
+        deps = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+        self.assertEqual(len(deps), 1)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            lit = BPTree.read([s], format="newick", convert_underscores=False)
+            exp = BPTree.read([s], format="newick", convert_underscores=True)
         self.assertIn("c_d", self._names(lit))
+        self.assertIn("c d", self._names(exp))
+        deps = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+        self.assertEqual(len(deps), 0)
 
     def test_invalid_missing_semicolon(self):
         with self.assertRaises(NewickFormatError):
