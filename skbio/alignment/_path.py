@@ -1286,7 +1286,7 @@ class PairAlignPath(AlignPath):
             except UnicodeEncodeError:
                 raise ValueError("CIGAR string contains invalid character(s).")
         lens, gaps = _parse_cigar(cigar)
-        return cls(lens, gaps, starts=(starts or [0, 0]))
+        return cls(lens, gaps, starts=[0, 0] if starts is None else starts)
 
 
 def _parse_cigar(cigar: bytes) -> tuple[NDArray, NDArray]:
