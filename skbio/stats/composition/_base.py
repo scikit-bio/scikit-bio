@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from math import isfinite
+from numbers import Real
 from sys import modules
 from warnings import warn
 from typing import Any, TYPE_CHECKING
@@ -194,7 +196,8 @@ def multi_replace(
     Raises
     ------
     ValueError
-        If negative proportions are created due to a large ``delta``.
+        If ``delta`` is not a positive finite number, or if non-positive
+        proportions are created due to a large ``delta``.
 
     References
     ----------
@@ -211,6 +214,15 @@ def multi_replace(
            [ 0.0625,  0.4375,  0.4375,  0.0625]])
 
     """
+    if delta is not None:
+        if (
+            isinstance(delta, bool)
+            or not isinstance(delta, Real)
+            or not isfinite(delta)
+            or delta <= 0
+        ):
+            raise ValueError("`delta` must be a positive finite number.")
+        delta = float(delta)
     xp, mat = ingest_array(mat)
     if validate:
         _check_composition(xp, mat, axis=axis)
@@ -224,10 +236,10 @@ def multi_replace(
         delta = (1.0 / num_feats) ** 2
 
     zcnts = 1 - tot * delta
-    if xp.any(zcnts < 0):
+    if xp.any(zcnts <= 0):
         raise ValueError(
-            "Multiplicative replacement created negative proportions. Consider "
-            "using a smaller `delta`."
+            "Multiplicative replacement created non-positive proportions. "
+            "Consider using a smaller `delta`."
         )
     return xp.where(z_mat, delta, zcnts * mat).squeeze()
 
