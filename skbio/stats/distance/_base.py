@@ -1008,6 +1008,12 @@ class PairwiseMatrix(SkbioObject, PlottableMixin):
                 equal = False
             elif not np.array_equal(self._data, other.data):
                 equal = False
+            # Condensed data don't include the diagonal, which is stored separately
+            # as either a scalar or an array.
+            elif self._flags["CONDENSED"] and not np.array_equal(
+                *np.broadcast_arrays(self._diagonal, other._diagonal)
+            ):
+                equal = False
         except AttributeError:
             equal = False
 
