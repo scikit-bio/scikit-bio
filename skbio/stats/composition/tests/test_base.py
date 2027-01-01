@@ -483,6 +483,19 @@ class CompositionTests(TestCase, ArrayAPITestMixin):
         with self.assertRaisesRegex(ValueError, msg):
             obs = multi_replace(closure(self.cdata4), delta=2.0)
 
+        # delta must be positive and finite; a negative delta would
+        # otherwise create negative proportions
+        for delta in (-0.1, 0, np.nan, np.inf):
+            with self.assertRaisesRegex(
+                ValueError, "`delta` must be a positive finite number"
+            ):
+                multi_replace(closure(self.cdata4), delta=delta)
+
+        # delta that exactly exhausts the composition would turn the
+        # originally positive components into zeros
+        with self.assertRaisesRegex(ValueError, msg):
+            multi_replace(closure(self.cdata4), delta=1.0)
+
         self.assertRaises(ValueError, multi_replace, self.bad1)
 
         # make sure that inplace modification is not occurring
