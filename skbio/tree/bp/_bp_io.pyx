@@ -16,6 +16,7 @@ from ._bp import BPTree
 import numpy as np
 import pandas as pd
 import json
+import warnings
 cimport numpy as cnp
 cimport cython
 
@@ -49,7 +50,8 @@ cdef inline cnp.int32_t number_from_edge(unicode token):
     return np.int32(token[split_idx + 1:end])
 
 
-cdef inline unicode _unquote_name(unicode token, bint convert_underscores):
+cdef inline unicode _unquote_name(unicode token, bint convert_underscores,
+                                  bint *converted):
     """Recover a node name from a raw token, as the TreeNode reader does.
 
     Each single quote opens or closes a quoted part and is dropped, and a quote
@@ -65,7 +67,11 @@ cdef inline unicode _unquote_name(unicode token, bint convert_underscores):
 
     token = token.strip()
     if u"'" not in token:
-        return token.replace(u'_', u' ') if convert_underscores else token
+        if convert_underscores:
+            if converted != NULL and u'_' in token:
+                converted[0] = True
+            return token.replace(u'_', u' ')
+        return token
 
     out = []
     for c in token:
@@ -77,6 +83,8 @@ cdef inline unicode _unquote_name(unicode token, bint convert_underscores):
     name = u''.join(out)
     # ``dropped``: the last character is a quote that closes a quoted part
     if convert_underscores and not dropped:
+        if converted != NULL and u'_' in name:
+            converted[0] = True
         name = name.replace(u'_', u' ')
     return name
 
@@ -163,7 +171,8 @@ cdef bint _set_node_metadata(Py_ssize_t ptr, unicode token,
                              cnp.ndarray[object, ndim=1] names,
                              cnp.ndarray[cnp.double_t, ndim=1] lengths,
                              cnp.ndarray[cnp.int32_t, ndim=1] edges,
-                             bint convert_underscores) except -1:
+                             bint convert_underscores,
+                             bint *converted_underscore) except -1:
     """Inplace update of names, lengths, and edges given token details.
 
     Returns whether the token gives an edge number (which may be 0).
@@ -189,7 +198,7 @@ cdef bint _set_node_metadata(Py_ssize_t ptr, unicode token,
         split_idx = _find_length_colon(token)
         if split_idx != -1:
             # name:length[{edge}]
-            name = _unquote_name(token[:split_idx], convert_underscores)
+            name = _unquote_name(token[:split_idx], convert_underscores, converted_underscore)
             token_parsed = token[split_idx + 1:]
             length = length_from_edge(token_parsed)
             edge = number_from_edge(token_parsed)
@@ -201,11 +210,11 @@ cdef bint _set_node_metadata(Py_ssize_t ptr, unicode token,
                 # A ``{`` inside a quoted label (e.g. "'a{3}'") is literal and is
                 # not matched here, so it stays part of the name.
                 if curly > 0:
-                    name = _unquote_name(token[:curly], convert_underscores)
+                    name = _unquote_name(token[:curly], convert_underscores, converted_underscore)
                 edge = number_from_edge(token[curly:])
                 edge_given = True
             else:
-                name = _unquote_name(token, convert_underscores)
+                name = _unquote_name(token, convert_underscores, converted_underscore)
 
     # Whitespace around a branch-length ``:`` (e.g. ") :0.1") can leave an
     # empty name once unquoted; an unnamed node is None, not "".
@@ -312,7 +321,7 @@ def write_newick(object tree, object output, bint include_edge):
     output.write(';\n')
 
 
-cpdef parse_newick(unicode data, bint convert_underscores=True):
+cpdef parse_newick(unicode data, object convert_underscores=None):
     """Parse a Newick string into a BPTree.
 
     Parameters
@@ -322,9 +331,16 @@ cpdef parse_newick(unicode data, bint convert_underscores=True):
         lengths and ``{}``-delimited edge numbers are parsed if present, and
         ``[]`` comments are ignored.
     convert_underscores : bool, optional
-        If ``True`` (default), underscores in unquoted labels are converted to
-        spaces, matching the TreeNode Newick reader. Quoted labels are always
-        taken literally.
+        If ``True``, underscores in unquoted labels are converted to spaces,
+        matching the TreeNode Newick reader. Quoted labels are always taken
+        literally. If ``None`` (current default), underscores are still
+        converted for backward compatibility, and a ``DeprecationWarning`` is
+        emitted when any unquoted underscore is converted.
+
+        .. versionchanged:: 0.7.5
+            Defaulting ``convert_underscores`` to ``True`` is deprecated and
+            will change to ``False`` in a future major release. Pass ``True``
+            or ``False`` explicitly to silence the warning.
 
     Returns
     -------
@@ -345,12 +361,21 @@ cpdef parse_newick(unicode data, bint convert_underscores=True):
     cdef:
         Py_ssize_t ptr, last, size, token_ptr, tmp, datalen
         bint expect_child, has_edges = False
+        bint do_convert = False, warn_on_convert = False, did_convert = False
+        bint *conv_ptr
         unicode token
         list stack
         cnp.ndarray[cnp.uint8_t, ndim=1] topology
         cnp.ndarray[object, ndim=1] names
         cnp.ndarray[cnp.double_t, ndim=1] lengths
         cnp.ndarray[cnp.int32_t, ndim=1] edges
+
+    if convert_underscores is None:
+        do_convert = True
+        warn_on_convert = True
+    else:
+        do_convert = bool(convert_underscores)
+        warn_on_convert = False
 
     data = _strip_comments(data.strip()).strip()
     if not data.endswith(';'):
@@ -415,12 +440,26 @@ cpdef parse_newick(unicode data, bint convert_underscores=True):
             ptr += 1
             last = stack.pop()
         elif not token.isspace():
+            if warn_on_convert and not did_convert:
+                conv_ptr = &did_convert
+            else:
+                conv_ptr = NULL
             if _set_node_metadata(last, token, names, lengths, edges,
-                                  convert_underscores):
+                                  do_convert, conv_ptr):
                 has_edges = True
 
     if len(stack) != 0 or ptr != size:
         raise ValueError("Unbalanced parentheses in newick string")
+
+    if did_convert:
+        warnings.warn(
+            "Converting underscores to spaces in unquoted Newick labels by "
+            "default is deprecated and will default to False in a future major "
+            "release. Pass `convert_underscores=True` to keep converting "
+            "underscores or `convert_underscores=False` to preserve them.",
+            DeprecationWarning,
+            stacklevel=1,
+        )
 
     # without edge numbers in the string, the tree gets no edge-number lookup
     return BPTree(topology, lengths, names, edges if has_edges else None)

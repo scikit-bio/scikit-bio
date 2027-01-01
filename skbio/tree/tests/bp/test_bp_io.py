@@ -9,6 +9,7 @@
 import os
 import re
 import io
+import warnings
 from unittest import TestCase, main
 
 import numpy as np
@@ -100,6 +101,37 @@ class NewickTests(TestCase):
         obs = skbio.TreeNode.from_bptree(parse_newick(buf.read()))
         for o in obs.traverse():
             self.assertEqual(o.edge_num, 0)
+
+    def test_parse_newick_convert_underscores_warning(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            obs = parse_newick("(a_b:1, c_d:2)r_x;")
+        self.assertEqual(obs.name(1), "a b")
+        self.assertEqual(obs.name(3), "c d")
+        self.assertEqual(obs.name(0), "r x")
+        deps = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+        self.assertEqual(len(deps), 1)
+
+        # Quoted underscores, plain labels, and explicit flags stay silent.
+        for nwk, flag in [
+            ("('a_b':1, c:2)r;", None),
+            ("(a:1, b:2)r;", None),
+            ("(a_b:1, c_d:2)r;", True),
+            ("(a_b:1, c_d:2)r;", False),
+        ]:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", DeprecationWarning)
+                parse_newick(nwk, convert_underscores=flag)
+            deps = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+            self.assertEqual(len(deps), 0, f"Unexpected warning for {nwk!r}, {flag!r}")
+
+        # Malformed Newick raises ValueError without emitting a warning.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            with self.assertRaises(ValueError):
+                parse_newick("(a_b, (c);")
+        deps = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+        self.assertEqual(len(deps), 0)
 
     def test_parse_newick_singlenode_bug(self):
         test = 'i:1;'

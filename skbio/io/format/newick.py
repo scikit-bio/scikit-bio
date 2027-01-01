@@ -163,12 +163,20 @@ will always be rooted at the ``newick`` root (``;``).
 
 Format Parameters
 -----------------
-The only supported format parameter is `convert_underscores`. This is `True` by
-default. When `False`, underscores found in unescaped labels will not be
-converted to spaces. This is useful when reading the output of an external
-program in which the underscores were not escaped. This parameter only affects
-`read` operations. It does not exist for `write` operations; they will always
-properly escape underscores.
+The only supported format parameter is `convert_underscores`. Currently, when
+left unspecified (`None`), underscores found in unquoted labels are converted
+to spaces (legacy behavior, equivalent to `True`) and a ``DeprecationWarning``
+is emitted if any underscore is converted. When `False`, underscores found in
+unescaped labels will not be converted to spaces. This is useful when reading
+the output of an external program in which the underscores were not escaped.
+Pass `convert_underscores` explicitly (`True` or `False`) to silence the
+warning. This parameter only affects `read` operations. It does not exist for
+`write` operations; they will always properly escape underscores.
+
+.. versionchanged:: 0.7.5
+    Defaulting `convert_underscores` to `True` is deprecated and will change
+    to `False` in a future major release. Pass `convert_underscores=True` or
+    `convert_underscores=False` explicitly to silence the warning.
 
 Balanced parentheses trees
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -182,9 +190,9 @@ scalability. For throughput on trees with millions to billions of nodes, the
 in :mod:`skbio.tree.bp`.
 
 .. note:: The ``BPTree`` reader uses its own compiled newick scanner rather
-   than the tokenizer described above, but it honors ``convert_underscores``
-   the same way (default ``True``): underscores in unquoted labels are read as
-   spaces unless ``convert_underscores=False`` is passed.
+   than the tokenizer described above, and it honors ``convert_underscores``
+   the same way (including the ``DeprecationWarning`` when left as ``None``
+   and unquoted underscores are converted).
 
 Examples
 --------
@@ -208,7 +216,7 @@ This is a simple Newick string.
 This is a complex Newick string.
 
 >>> f = StringIO("[example](a:0.1, 'b_b''':0.2, (c:0.3, d_d:0.4)e:0.5)f:0.0;")
->>> tree = read(f, format="newick", into=TreeNode)
+>>> tree = read(f, format="newick", into=TreeNode, convert_underscores=True)
 >>> f.close()
 >>> print(tree.ascii_art())
           /-a
@@ -238,10 +246,19 @@ References
 # The full license is in the file LICENSE.txt, distributed with this software.
 # ----------------------------------------------------------------------------
 
+import warnings
+
 from skbio.io import create_format, NewickFormatError
 from skbio.tree import TreeNode, BPTree
 
 newick = create_format("newick")
+
+_CONVERT_UNDERSCORES_MSG = (
+    "Converting underscores to spaces in unquoted Newick labels by default "
+    "is deprecated and will default to False in a future major release. "
+    "Pass `convert_underscores=True` to keep converting underscores or "
+    "`convert_underscores=False` to preserve them."
+)
 
 
 @newick.sniffer()
@@ -261,7 +278,7 @@ def _newick_sniffer(fh):
     indent = 0
     try:
         # 100 tokens ought to be enough for anybody.
-        for token, _ in zip(_tokenize_newick(fh), range(100)):
+        for token, _ in zip(_tokenize_newick(fh, convert_underscores=True), range(100)):
             if token not in operators:
                 pass
             elif token == "," and last_token != ":" and indent > 0:
@@ -286,7 +303,7 @@ def _newick_sniffer(fh):
 
 
 @newick.reader(TreeNode)
-def _newick_to_tree_node(fh, cls=None, convert_underscores=True):
+def _newick_to_tree_node(fh, cls=None, convert_underscores=None):
     if cls is None:
         cls = TreeNode
     tree_stack = []
@@ -393,7 +410,14 @@ def _tree_node_to_newick(obj, fh):
     fh.write(";\n")
 
 
-def _tokenize_newick(fh, convert_underscores=True):
+def _tokenize_newick(fh, convert_underscores=None):
+    if convert_underscores is None:
+        do_convert = True
+        warn_on_convert = True
+    else:
+        do_convert = bool(convert_underscores)
+        warn_on_convert = False
+    warned = False
     structure_tokens = set("(),;:")
     not_escaped = True
     label_start = False
@@ -450,12 +474,19 @@ def _tokenize_newick(fh, convert_underscores=True):
                 # either None or the last non-whitespace character.
                 # last_non_ws_char is None when we have just escaped an escape
                 # and at the first iteration.
-                if last_non_ws_char == "'" or not convert_underscores:
+                if last_non_ws_char == "'" or not do_convert:
                     # Make no modifications.
                     yield metadata
                 elif metadata:
                     # Underscores are considered to be spaces when not in an
                     # escaped literal string.
+                    if warn_on_convert and not warned and "_" in metadata:
+                        warnings.warn(
+                            _CONVERT_UNDERSCORES_MSG,
+                            DeprecationWarning,
+                            stacklevel=3,
+                        )
+                        warned = True
                     yield metadata.replace("_", " ")
                 # Clear our buffer for the next metadata token and yield our
                 # current structure token.
@@ -522,7 +553,7 @@ def _tokenize_newick(fh, convert_underscores=True):
 
 
 @newick.reader(BPTree)
-def _newick_to_bp(fh, cls=None, convert_underscores=True):
+def _newick_to_bp(fh, cls=None, convert_underscores=None):
     from skbio.tree.bp._bp_io import parse_newick
 
     # The compiled parser scans the whole string at once, so materialize the

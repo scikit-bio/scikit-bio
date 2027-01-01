@@ -115,6 +115,7 @@
 * Clarified the notion of "internal node" in `TreeNode`, which are nodes with at least one child. The root of a tree is an internal node as long as it has any children. Fixed `TreeNode.__repr__` internal node count to match this definition.
 * Added examples to the documentation of `permanova` and `pcoa`. Revised the examples of the documentation of `permdisp`, `dirmult_ttest` and `dirmult_lme` ([#2710](https://github.com/scikit-bio/scikit-bio/pull/2710)).
 * Updated the contributor guide for adding a module to show how to run its tests with pytest.
+* Deprecated converting underscores to spaces in unquoted Newick labels by default (`convert_underscores=None`). `TreeNode.read`, `BPTree.read`, and `skbio.tree.bp.parse_newick` now emit a `DeprecationWarning` once per read when unquoted underscores are converted, ahead of changing the default to `False` in a future major release ([#2349](https://github.com/scikit-bio/scikit-bio/issues/2349)).
 
 
 ## Version 0.7.4
