@@ -2045,9 +2045,11 @@ class SymmetricMatrix(PairwiseMatrix):
         # or j_ids is empty.
         values = [np.array([])]
         if self._flags["CONDENSED"]:
+            # The result is a pandas object, so values are needed in NumPy.
+            data = _to_numpy(self._data)
             diagonal = getattr(self, "_diagonal", 0.0)
-            if diag_is_array := isinstance(diagonal, np.ndarray):
-                diag_arr = diagonal
+            if diag_is_array := not np.isscalar(diagonal):
+                diag_arr = _to_numpy(diagonal)
             n = self.shape[0]
 
             # precompute to avoid repeated calculations
@@ -2064,13 +2066,13 @@ class SymmetricMatrix(PairwiseMatrix):
                 diag_ = diag_arr[i_idx] if diag_is_array else diagonal
                 i.extend([self.ids[i_idx]] * j_length)
                 j.extend(j_labels)
-                subset_values = np.zeros(j_length, dtype=self._data.dtype)
+                subset_values = np.zeros(j_length, dtype=data.dtype)
                 for idx, j_idx in enumerate(j_indices):
                     if i_idx == j_idx:
                         subset_values[idx] = diag_
                     else:
                         key = (min(i_idx, j_idx), max(i_idx, j_idx))
-                        subset_values[idx] = self._data[condensed_indices[key]]
+                        subset_values[idx] = data[condensed_indices[key]]
                 values.append(subset_values)
         # redundant form
         else:
@@ -2806,6 +2808,20 @@ def _get_row_from_condensed(
         The row data for the desired index.
 
     """
+    if _aac.is_array_api_obj(condensed_data) and not _aac.is_numpy_array(
+        condensed_data
+    ):
+        # Gather the off-diagonal values on the input's device and insert the diagonal
+        # value, without in-place assignment, which not all backends support.
+        xp = _aac.array_namespace(condensed_data)
+        dev = getattr(condensed_data, "device", None)
+        others = np.delete(np.arange(n), row_idx)
+        idx = np.asarray(_condensed_index(others, row_idx, n), dtype=np.int64)
+        vals = condensed_data[xp.asarray(idx, device=dev)]
+        diag = diagonal if np.isscalar(diagonal) else diagonal[row_idx]
+        diag = xp.asarray(diag, dtype=condensed_data.dtype, device=dev)
+        return xp.concat([vals[:row_idx], xp.reshape(diag, (1,)), vals[row_idx:]])
+
     row = np.empty(n, dtype=condensed_data.dtype)
 
     # fill in diagonal value
