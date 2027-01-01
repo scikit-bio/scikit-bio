@@ -19,16 +19,18 @@ _PARALLEL_MIN_N = 256
 
 
 def _as_c_contiguous_symmetric(mat):
-    """Return a C-contiguous NumPy array for a symmetric matrix.
+    """Return a writable C-contiguous NumPy array for a symmetric matrix.
 
-    A Fortran-contiguous 2-D matrix is transposed zero-copy via ``mat.T``;
-    any other non-C-contiguous layout falls back to a C-contiguous copy.
+    A writable C-contiguous array is returned as-is. A writable
+    Fortran-contiguous 2-D matrix is transposed zero-copy via ``mat.T``;
+    all other inputs (including read-only buffers) fall back to a writable
+    C-contiguous copy.
     """
-    if mat.flags.c_contiguous:
+    if mat.flags.writeable and mat.flags.c_contiguous:
         return mat
-    if mat.ndim == 2 and mat.flags.f_contiguous:
+    if mat.flags.writeable and mat.ndim == 2 and mat.flags.f_contiguous:
         return mat.T
-    return np.asarray(mat, order="C")
+    return np.array(mat, order="C", copy=True)
 
 
 def is_symmetric_and_hollow(mat):

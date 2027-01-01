@@ -178,6 +178,25 @@ class UtilsTests(TestCase):
         self.assertListEqual(is_symmetric_and_hollow(asym_f), [False, True])
         self.assertListEqual(is_symmetric_and_hollow(buf[::2, ::2]), [True, True])
 
+        # Read-only F-contiguous and C-contiguous must return writable copies
+        ro_f = np.asfortranarray(mat)
+        ro_f.setflags(write=False)
+        res_ro_f = _as_c_contiguous_symmetric(ro_f)
+        self.assertTrue(res_ro_f.flags.c_contiguous)
+        self.assertTrue(res_ro_f.flags.writeable)
+        self.assertFalse(np.shares_memory(ro_f, res_ro_f))
+        npt.assert_array_equal(res_ro_f, mat)
+        self.assertListEqual(is_symmetric_and_hollow(ro_f), [True, True])
+
+        ro_c = mat.copy(order="C")
+        ro_c.setflags(write=False)
+        res_ro_c = _as_c_contiguous_symmetric(ro_c)
+        self.assertTrue(res_ro_c.flags.c_contiguous)
+        self.assertTrue(res_ro_c.flags.writeable)
+        self.assertFalse(np.shares_memory(ro_c, res_ro_c))
+        npt.assert_array_equal(res_ro_c, mat)
+        self.assertListEqual(is_symmetric_and_hollow(ro_c), [True, True])
+
 
 if __name__ == '__main__':
     main()
