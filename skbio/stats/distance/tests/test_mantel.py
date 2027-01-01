@@ -1618,6 +1618,34 @@ class MantelGpuHostTests(TestCase):
         self.assertFalse(np.isnan(r))
         self.assertTrue(np.isnan(p))
 
+    def test_mantel_non_c_contiguous(self):
+        base = np.array([
+            [0.0, 1.0, 2.0, 3.0],
+            [1.0, 0.0, 4.0, 5.0],
+            [2.0, 4.0, 0.0, 6.0],
+            [3.0, 5.0, 6.0, 0.0],
+        ])
+        ids = ["a", "b", "c", "d"]
+        dm_c = DistanceMatrix(base, ids)
+        exp = mantel(dm_c, dm_c, permutations=23, seed=0)
+
+        f_arr = np.asfortranarray(base)
+        dm_f = DistanceMatrix(f_arr, ids)
+        self.assertTrue(np.shares_memory(f_arr, dm_f.data))
+        self.assertEqual(mantel(dm_f, dm_c, permutations=23, seed=0), exp)
+
+        buf = np.zeros((8, 8))
+        buf[::2, ::2] = base
+        dm_s = DistanceMatrix(buf[::2, ::2], ids)
+        self.assertTrue(np.shares_memory(buf, dm_s.data))
+        self.assertEqual(mantel(dm_s, dm_c, permutations=23, seed=0), exp)
+
+        c_buf = np.zeros(12)
+        c_buf[::2] = dm_c.condensed_form()
+        dm_1d = DistanceMatrix(c_buf[::2], ids, condensed=True)
+        self.assertTrue(np.shares_memory(c_buf, dm_1d.data))
+        self.assertEqual(mantel(dm_1d, dm_c, permutations=23, seed=0), exp)
+
 
 if __name__ == '__main__':
     main()

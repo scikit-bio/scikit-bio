@@ -11,6 +11,7 @@
 * Sped up `permdisp` with `test="median"` by declaring the helper functions of its geometric-median kernel `geomedian_axis_one` (`skbio.stats.distance._cutils`) `noexcept`, with bounds checking and wraparound disabled, which removes a GIL acquisition per helper call and the per-access bounds checks from the Weiszfeld iteration. The kernel is about 1.05–1.3× faster across shapes and dtypes, with bit-identical results.
 * `DistanceMatrix` construction, `DistanceMatrix.permute` and the `mantel` Kendall tau permutations no longer use OpenMP threads for matrices smaller than 256 samples, where starting the threads cost more than the computation, especially on a busy machine ([#2747](https://github.com/scikit-bio/scikit-bio/pull/2747)).
 * The Numba `mantel` with `method="spearman"` now keeps the ranks of a condensed `DistanceMatrix` condensed, so it uses the same condensed kernel as `method="pearson"` ([#2792](https://github.com/scikit-bio/scikit-bio/pull/2792)).
+- `DistanceMatrix.__init__` now preserves writable non-C-contiguous NumPy arrays (such as Fortran-contiguous arrays, strided views, and writable memmaps) without copying them. Distance-matrix Cython wrappers (`is_symmetric_and_hollow`, `SymmetricMatrix.permute`, `SymmetricMatrix`/`DistanceMatrix.filter`, `mantel`, and `permanova`) handle contiguity locally and transpose writable symmetric Fortran-contiguous matrices zero-copy via `.T` ([#2781](https://github.com/scikit-bio/scikit-bio/issues/2781)). Read-only NumPy buffers continue to be copied pending mutable-memoryview relaxation.
 
 ### Features
 
