@@ -45,6 +45,7 @@
 
 ### Bug Fixes
 
+* Fixed `skbio.stats.power.confidence_bound` dividing by `sqrt(n - 1)` instead of `sqrt(n)`, which made the bounds too wide, and counting `nan` values over the whole array instead of per row or column when `axis` is given ([#2839](https://github.com/scikit-bio/scikit-bio/issues/2839)).
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
 
