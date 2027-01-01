@@ -47,6 +47,7 @@
 
 * Fixed `skbio.tree.nni` failing on 3-taxon trees (with `balanced=True`) and corrupting rooted trees whose first taxon in the distance matrix is directly attached to a binary root.
 * Fixed `permdisp` rejecting distance matrices with fewer than ten samples when its positive `dimensions` default exceeds the matrix size; it now caps PCoA dimensions to the number of samples ([#2723](https://github.com/scikit-bio/scikit-bio/issues/2723)).
+* Fixed writing a condensed `DistanceMatrix` or `SymmetricMatrix` in the `lsmat` format, which raised an error, and in the `binary_dm` format, which produced a file that is not recognized as `binary_dm` and lacks the diagonal ([#2845](https://github.com/scikit-bio/scikit-bio/issues/2845)).
 
 ### Performance enhancements
 

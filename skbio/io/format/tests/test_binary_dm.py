@@ -115,6 +115,19 @@ class BinaryMatrixTests(unittest.TestCase):
         obs = io_read(self.rw_fname,into=SymmetricMatrix)
         self.assertEqual(obs, exp)
 
+    def test_io_mat_to_h5py_mat_condensed(self):
+        # The file always stores the full (N, N) matrix, including the diagonal.
+        dm = DistanceMatrix([1, 2, 3], self.ids, condensed=True)
+        sm = SymmetricMatrix([1, 2, 3], self.ids, condensed=True, diagonal=[4, 5, 6])
+        for mat, exp in (
+            (dm, [[0, 1, 2], [1, 0, 3], [2, 3, 0]]),
+            (sm, [[4, 1, 2], [1, 5, 3], [2, 3, 6]]),
+        ):
+            mat.write(self.rw_fname, format='binary_dm')
+            obs = io_read(self.rw_fname, into=type(mat))
+            npt.assert_equal(obs.data, exp)
+            self.assertEqual(obs.ids, mat.ids)
+
     def test_io_mat_to_h5py_mat_pairwise(self):
         # PairwiseMatrix
         mat = PairwiseMatrix(self.mat, self.ids)

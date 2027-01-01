@@ -269,10 +269,12 @@ def _matrix_to_lsmat(obj, fh, delimiter):
     fh.write(_format_ids(ids, delimiter))
     fh.write("\n")
 
-    for id_, vals in zip(ids, obj.data):
+    # Look up rows by ID, as iterating over `obj.data` doesn't yield rows if the matrix
+    # is in condensed form.
+    for id_ in ids:
         fh.write("%s" % id_)
         fh.write(delimiter)
-        fh.write(delimiter.join(np.asarray(vals, dtype=str)))
+        fh.write(delimiter.join(np.asarray(obj[id_], dtype=str)))
         fh.write("\n")
 
 

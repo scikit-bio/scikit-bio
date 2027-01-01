@@ -180,7 +180,7 @@ def _skbio_mat_to_h5py_mat(obj, f):
     b_ids = [x.encode("utf-8") for x in obj.ids]
     np_ids = np.array(b_ids)
     f.create_dataset("order", data=np_ids)
-    f.create_dataset("matrix", data=obj.data)
+    f.create_dataset("matrix", data=obj.redundant_form())
 
 
 def _get_header(fh):
