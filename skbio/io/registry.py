@@ -448,11 +448,11 @@ class IORegistry:
                 if into is not None:
                     text_lookup = self._reduce_formats(text_lookup, into)
                 matches += self._find_matches(fh, text_lookup, **kwargs)
-                fh.seek(backup)
             elif not is_binary_file:
                 raise ValueError("Cannot decode text source (%r) as binary." % file)
             # else we are a binary_file and our encoding did not exclude binary
             # so we have already handled that condition
+            fh.seek(backup)
 
         if len(matches) > 1:
             raise UnrecognizedFormatError(

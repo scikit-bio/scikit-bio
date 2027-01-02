@@ -706,6 +706,26 @@ class TestSniff(RegistryTest):
         fmt, _ = self.registry.sniff(self.fp1)
         self.assertEqual(fmt, 'binf')
 
+    def test_binary_only_sniff_preserves_position(self):
+        binary_format = self.registry.create_format('binary_format', encoding='binary')
+
+        @binary_format.sniffer()
+        def sniffer(fh):
+            return fh.read(1) == b'a', {}
+
+        for data, expected in ((b'abcd', 'binary_format'), (b'zbcd', None)):
+            with self.subTest(data=data):
+                fh = io.BytesIO(data)
+                fh.seek(2)
+                if expected is None:
+                    with self.assertRaises(UnrecognizedFormatError):
+                        self.registry.sniff(fh, encoding='binary')
+                else:
+                    self.assertEqual(
+                        self.registry.sniff(fh, encoding='binary'), (expected, {})
+                    )
+                self.assertEqual(fh.tell(), 2)
+
     def test_text_sniffer(self):
         textf = self.registry.create_format('textf', encoding=None)
 
